@@ -12,19 +12,46 @@ local M = {}
 ---@field desc string? dimmed, after the label
 ---@field action fun()|false false: a separator / heading row
 
--- Border and title in `color` on the picker's outer box.
+-- Columns around the rows: the list's sign/prefix gutter plus breathing room.
+local PAD_X = 8
+-- Rows besides the items: prompt line, its separator, and one spare row.
+local PAD_Y = 3
+
+-- The "select" preset, sized to its content (it defaults to 80-100 columns and 40%
+-- of the screen, too big for a handful of short rows), with the border and title in
+-- `color` when given.
+---@param title string
+---@param rows string[] display text of every row
 ---@param color string?
-local function layout_with_border(color)
-	local layout = { preset = "select" }
+function M.fit_layout(title, rows, color)
+	local widest = vim.fn.strdisplaywidth(title) + 4
+	for _, row in ipairs(rows) do
+		widest = math.max(widest, vim.fn.strdisplaywidth(row))
+	end
+	local width = math.min(widest + PAD_X, math.max(20, vim.o.columns - 4))
+	local height = math.min(#rows + PAD_Y, math.max(5, math.floor(vim.o.lines * 0.6)))
+
+	local box = {
+		width = width,
+		min_width = width,
+		max_width = width,
+		height = height,
+		min_height = height,
+		max_height = height,
+	}
 	if color then
 		local hl = ui.fg(color)
-		layout.layout = {
-			wo = {
-				winhighlight = "FloatBorder:" .. hl .. ",FloatTitle:" .. hl,
-			},
-		}
+		box.wo = { winhighlight = "FloatBorder:" .. hl .. ",FloatTitle:" .. hl }
 	end
-	return layout
+	return { preset = "select", layout = box }
+end
+
+---@param chunks { [1]: string }[]
+---@return string
+local function chunks_text(chunks)
+	return table.concat(vim.tbl_map(function(c)
+		return c[1]
+	end, chunks))
 end
 
 ---@param title string
@@ -41,29 +68,33 @@ function M.open(title, items, opts)
 		})
 	end
 
+	local function format(item)
+		local entry = item.menu_item
+		if entry.action == false then
+			return { { entry.label, "Comment" } }
+		end
+		local hl = ui.fg(entry.color, "Normal")
+		local chunks = {}
+		if entry.icon then
+			table.insert(chunks, { entry.icon .. "  ", hl })
+		end
+		table.insert(chunks, { entry.label, hl })
+		if entry.desc then
+			table.insert(chunks, { "  " .. entry.desc, "Comment" })
+		end
+		return chunks
+	end
+
 	local confirmed = false
 	Snacks.picker.pick({
 		source = "prs_menu",
 		title = title,
 		items = picker_items,
-		layout = layout_with_border(opts.border_color),
+		layout = M.fit_layout(title, vim.tbl_map(function(item)
+			return chunks_text(format(item))
+		end, picker_items), opts.border_color),
 		sort = { fields = { "score:desc", "idx" } },
-		format = function(item)
-			local entry = item.menu_item
-			if entry.action == false then
-				return { { entry.label, "Comment" } }
-			end
-			local hl = ui.fg(entry.color, "Normal")
-			local chunks = {}
-			if entry.icon then
-				table.insert(chunks, { entry.icon .. "  ", hl })
-			end
-			table.insert(chunks, { entry.label, hl })
-			if entry.desc then
-				table.insert(chunks, { "  " .. entry.desc, "Comment" })
-			end
-			return chunks
-		end,
+		format = format,
 		confirm = function(picker, item)
 			if not item or item.menu_item.action == false then
 				return
@@ -108,24 +139,29 @@ function M.choose(title, choices, opts, on_done)
 		})
 	end
 
+	local function format(item)
+		local choice = item.choice
+		local chunks = {}
+		if choice.color then
+			table.insert(chunks, { "● ", ui.fg(choice.color) })
+		end
+		table.insert(chunks, { choice.label or choice.value })
+		if choice.desc then
+			table.insert(chunks, { "  " .. choice.desc, "Comment" })
+		end
+		return chunks
+	end
+
+	local full_title = title .. (opts.multi and "  <Tab> toggle · <CR> apply" or "")
 	Snacks.picker.pick({
 		source = "prs_choose",
-		title = title .. (opts.multi and "  <Tab> toggle · <CR> apply" or ""),
+		title = full_title,
 		items = items,
-		layout = layout_with_border(opts.border_color),
+		layout = M.fit_layout(full_title, vim.tbl_map(function(item)
+			return chunks_text(format(item))
+		end, items), opts.border_color),
 		sort = { fields = { "score:desc", "idx" } },
-		format = function(item)
-			local choice = item.choice
-			local chunks = {}
-			if choice.color then
-				table.insert(chunks, { "● ", ui.fg(choice.color) })
-			end
-			table.insert(chunks, { choice.label or choice.value })
-			if choice.desc then
-				table.insert(chunks, { "  " .. choice.desc, "Comment" })
-			end
-			return chunks
-		end,
+		format = format,
 		on_show = function(picker)
 			if not opts.multi then
 				return

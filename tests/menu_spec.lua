@@ -71,6 +71,31 @@ describe("menu.open", function()
 		assert.is_true(cancelled)
 	end)
 
+	it("sizes the window to its rows, not the preset's 80-100 columns", function()
+		menu.open("Short", {
+			{ label = "One", action = function() end },
+			{ label = "Two", desc = "longer description", action = function() end },
+		})
+		local picker = helpers.picker(2)
+		vim.wait(100)
+		local width = vim.api.nvim_win_get_width(picker.list.win.win)
+		local height = vim.api.nvim_win_get_height(picker.list.win.win)
+		assert.is_true(width < 40, "width " .. width)
+		assert.is_true(width >= #"Two  longer description", "width " .. width)
+		assert.is_true(height >= 2 and height <= 3, "height " .. height)
+	end)
+
+	it("caps the height of long lists", function()
+		local items = {}
+		for i = 1, 200 do
+			table.insert(items, { label = "branch-" .. i, action = function() end })
+		end
+		menu.open("Many", items)
+		local picker = helpers.picker(200)
+		vim.wait(100)
+		assert.is_true(vim.api.nvim_win_get_height(picker.list.win.win) <= math.floor(vim.o.lines * 0.6))
+	end)
+
 	it("colors the outer border", function()
 		menu.open("Test", { { label = "Go", action = function() end } }, { border_color = "#123456" })
 		helpers.picker(1)

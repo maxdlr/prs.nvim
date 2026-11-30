@@ -141,11 +141,46 @@ function M.thread_location(thread)
 	return string.format("%s:%d", thread.path, line)
 end
 
+local THREAD_STYLES = {
+	open = { icon = "○", text = "Open", color = "#D29922" },
+	resolved = { icon = "✓", text = "Resolved", color = "#3FB950" },
+}
+
+---@param thread PrsThread
+---@return { icon: string, text: string, color: string }
+function M.thread_style(thread)
+	return thread.is_resolved and THREAD_STYLES.resolved or THREAD_STYLES.open
+end
+
+-- Collapsed unless toggled: resolved threads start collapsed (threads.collapse_resolved),
+-- open ones expanded. `expanded[id]` is the user's toggle, true or false.
+---@param thread PrsThread
+---@param expanded table<string, boolean>?
+---@return boolean
+function M.thread_collapsed(thread, expanded)
+	local toggled = expanded and expanded[thread.id]
+	if toggled ~= nil then
+		return not toggled
+	end
+	return thread.is_resolved and config.options.threads.collapse_resolved
+end
+
+-- First line of a comment, shortened, for a collapsed thread's header.
+---@param body string
+---@return string
+function M.summary(body)
+	local line = vim.trim(vim.split(body, "\n", { plain = true })[1] or "")
+	if vim.fn.strchars(line) > 60 then
+		line = vim.fn.strcharpart(line, 0, 59) .. "…"
+	end
+	return line
+end
+
 ---@param pr PrsPullRequest
 ---@param opts { editable: boolean?, values: table<string, string>?, expanded: table<string, boolean>?, preview: boolean? }?
 ---  editable: produce editable regions for the title and body.
 ---  values: field -> buffer text overriding the PR's (unsaved edits).
----  expanded: thread id -> true for resolved threads the user unfolded.
+---  expanded: thread id -> the user's fold toggle (true: expanded, false: collapsed).
 ---  preview: skip the threads and conversation (list preview).
 ---@return PrsLayout
 function M.layout(pr, opts)
@@ -352,24 +387,34 @@ function M.layout(pr, opts)
 		blank()
 	end
 
-	local thread_hl = "Comment"
 	for _, thread in ipairs(pr.threads) do
-		local collapsed = thread.is_resolved and config.options.threads.collapse_resolved and not expanded[thread.id]
-		local header_row = add({ { "### " .. (collapsed and "▸ " or "") .. M.thread_location(thread) } }, thread_hl)
+		local collapsed = M.thread_collapsed(thread, expanded)
+		local style = M.thread_style(thread)
+		local thread_hl = ui.fg(style.color)
+
+		-- Header: fold marker + location. A resolved thread's location is dimmed, so
+		-- the open ones stand out when scanning the section.
+		local header_row = add({
+			{ "### " },
+			{ collapsed and "▸ " or "▾ ", thread_hl },
+			{ M.thread_location(thread), thread.is_resolved and "Comment" or nil },
+		}, thread_hl)
 		table.insert(sections, { kind = "thread", row = header_row, thread = thread })
 
-		local tags = {}
-		if thread.is_resolved then
-			table.insert(tags, { "  ✓ resolved", "DiagnosticOk" })
-		end
+		local tags = { { "  " } }
+		vim.list_extend(tags, ui.pill(style.icon .. " " .. style.text, style.color))
 		if thread.is_outdated then
 			table.insert(tags, { "  outdated", "DiagnosticWarn" })
 		end
 		local count = #thread.comments
 		table.insert(tags, { string.format("  %d comment%s", count, count == 1 and "" or "s"), "Comment" })
 		if collapsed then
-			table.insert(tags, { "  (za to expand)", "Comment" })
+			local first = thread.comments[1]
+			if first then
+				table.insert(tags, { "  @" .. first.author .. ": " .. M.summary(first.body), "Comment" })
+			end
 		end
+		table.insert(tags, { collapsed and "  za expand" or "  za collapse", "NonText" })
 		mark(header_row, 0, { virt_text = tags, virt_text_pos = "eol" })
 
 		if not collapsed then

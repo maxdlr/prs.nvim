@@ -234,6 +234,32 @@ function M.checkout(session)
 	end)
 end
 
+-- Resolves or unresolves a review thread, then shows it in its new state: collapsed
+-- once resolved, expanded once reopened (any earlier fold toggle is dropped).
+---@param session PrsSession
+---@param thread PrsThread
+---@param resolved boolean
+function M.set_resolved(session, thread, resolved)
+	pr_api.set_thread_resolved(thread.id, resolved, function(is_resolved, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		for _, t in ipairs(session.pr.threads) do
+			if t.id == thread.id then
+				t.is_resolved = is_resolved
+			end
+		end
+		session.expanded[thread.id] = nil
+		view().rerender(session, thread.id)
+		notify.notify(
+			"Thread",
+			string.format("%s %s", require("prs.render").thread_location(thread), is_resolved and "resolved" or "reopened"),
+			vim.log.levels.INFO
+		)
+	end)
+end
+
 ---@param session PrsSession
 function M.open(session)
 	local pr = session.pr
@@ -242,14 +268,39 @@ function M.open(session)
 
 	local items = {}
 	if thread then
-		table.insert(items, {
-			icon = "",
-			label = "Open thread file",
-			color = "#86B7FF",
-			desc = require("prs.render").thread_location(thread),
-			action = function()
-				require("prs.diff").open_thread(pr, thread)
-			end,
+		local render = require("prs.render")
+		local collapsed = render.thread_collapsed(thread, session.expanded)
+		vim.list_extend(items, {
+			{
+				icon = thread.is_resolved and "" or "",
+				label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
+				color = thread.is_resolved and "#D29922" or "#3FB950",
+				desc = render.thread_location(thread),
+				action = function()
+					M.set_resolved(session, thread, not thread.is_resolved)
+				end,
+			},
+			{
+				icon = collapsed and "" or "",
+				label = collapsed and "Expand thread" or "Collapse thread",
+				color = "#86B7FF",
+				desc = "za",
+				action = function()
+					-- The menu took the cursor away: put it back on the thread first.
+					session.expanded[thread.id] = collapsed
+					view().rerender(session, thread.id)
+				end,
+			},
+			{
+				icon = "",
+				label = "Open thread file",
+				color = "#86B7FF",
+				desc = "gf",
+				action = function()
+					require("prs.diff").open_thread(pr, thread)
+				end,
+			},
+			{ label = "─────────── pr", action = false },
 		})
 	end
 

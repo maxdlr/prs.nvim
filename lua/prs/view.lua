@@ -3,7 +3,6 @@
 -- else is read-only (see prs.regions for how that's enforced). Metadata is edited
 -- from the <CR> menu (see prs.actions).
 
-local config = require("prs.config")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -304,23 +303,35 @@ local function jump_thread(session, direction)
 	notify.notify("Threads", direction > 0 and "no next thread" or "no previous thread", vim.log.levels.INFO)
 end
 
+-- Re-renders from the PR already loaded (no fetch), e.g. after a fold toggle or a
+-- thread state change. With `thread_id`, the cursor lands on that thread's header.
 ---@param session PrsSession
-local function toggle_thread(session)
+---@param thread_id string?
+function M.rerender(session, thread_id)
+	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
+		return
+	end
+	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true })
+	if not thread_id or vim.api.nvim_get_current_buf() ~= session.buf then
+		return
+	end
+	for _, section in ipairs(session.sections) do
+		if section.thread and section.thread.id == thread_id then
+			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
+		end
+	end
+end
+
+-- Expands or collapses the thread under the cursor.
+---@param session PrsSession
+---@return boolean toggled false when the cursor isn't on a thread
+function M.toggle_thread(session)
 	local thread = M.thread_at_cursor(session)
 	if not thread then
 		return false
 	end
-	if not thread.is_resolved or not config.options.threads.collapse_resolved then
-		return false
-	end
-	session.expanded[thread.id] = not session.expanded[thread.id] or nil
-	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true })
-	-- Keep the cursor on the thread header it toggled.
-	for _, section in ipairs(session.sections) do
-		if section.thread and section.thread.id == thread.id then
-			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
-		end
-	end
+	session.expanded[thread.id] = render.thread_collapsed(thread, session.expanded)
+	M.rerender(session, thread.id)
 	return true
 end
 
@@ -417,10 +428,10 @@ local function set_keymaps(session)
 
 	-- Not an expr mapping: those can't change the buffer (textlock).
 	map("n", "za", function()
-		if not toggle_thread(session) then
+		if not M.toggle_thread(session) then
 			pcall(vim.cmd, "normal! za")
 		end
-	end, "Expand/collapse resolved thread")
+	end, "Expand/collapse review thread")
 
 	-- The title is a single line.
 	local function guard_single_line(key)
