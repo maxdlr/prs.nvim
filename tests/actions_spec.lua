@@ -207,14 +207,18 @@ describe("PR actions", function()
 			end
 		end)
 
-		it("leads with the thread's file when the cursor is on a thread", function()
+		it("leads with the thread's actions when the cursor is on a thread", function()
+			session.expanded = {}
 			restores[#restores + 1] = helpers.stub(view, {
 				thread_at_cursor = function()
 					return session.pr.threads[1]
 				end,
 			})
 			actions.open(session)
-			assert.equals("Open thread file", opened.items[1].label)
+			assert.same(
+				{ "Resolve thread", "Collapse thread", "Open thread file" },
+				{ opened.items[1].label, opened.items[2].label, opened.items[3].label }
+			)
 			assert.equals("src/a.lua:12", opened.items[1].desc)
 		end)
 	end)

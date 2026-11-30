@@ -2,7 +2,8 @@
 --   make e2e
 --
 -- Reads go to GitHub for real (needs `gh auth login`). Anything that would change
--- something (pr edit / ready / checkout / create) is intercepted by a write guard and
+-- something (pr edit / ready / checkout / create, GraphQL mutations such as resolving
+-- a thread) is intercepted by a write guard and
 -- recorded instead, so write flows run end to end against real data and we assert
 -- the exact command they would have sent. Nothing on GitHub is modified.
 --
@@ -34,11 +35,27 @@ gh.system = function(cmd, opts, on_exit)
 			is_write = true
 		end
 	end
+	-- GraphQL mutations (resolve/unresolve a thread) go through `gh api graphql` like
+	-- reads do: catch them by their query, and answer like GitHub would.
+	local stdout = ""
+	for i, arg in ipairs(cmd) do
+		if arg:match("^query=%s*mutation") then
+			is_write = true
+			local name = arg:match("(%a+ReviewThread)%(") or "unknown"
+			local id = ""
+			for j = i, #cmd do
+				id = cmd[j]:match("^id=(.+)$") or id
+			end
+			stdout = vim.json.encode({
+				data = { [name] = { thread = { id = id, isResolved = name == "resolveReviewThread" } } },
+			})
+		end
+	end
 	if not is_write then
 		return real_system(cmd, opts, on_exit)
 	end
 	table.insert(intercepted, { cmd = vim.deepcopy(cmd), stdin = opts and opts.stdin })
-	local result = { code = 0, stdout = "", stderr = "" }
+	local result = { code = 0, stdout = stdout, stderr = "" }
 	if on_exit then
 		vim.schedule(function()
 			on_exit(result)
@@ -204,6 +221,75 @@ check("gf on a thread opens a read-only snapshot of its file (not a clone of thi
 	eq(vim.api.nvim_get_current_line(), hunk_last, "line under cursor matches the diff hunk")
 	log("    " .. name)
 	vim.api.nvim_set_current_buf(threads_buf)
+end)
+
+check("za collapses an open thread and expands it back", function()
+	local session = view.session(threads_buf)
+	vim.api.nvim_set_current_buf(threads_buf)
+	local thread
+	for _, t in ipairs(session.pr.threads) do
+		if not t.is_resolved then
+			thread = t
+			break
+		end
+	end
+	expect(thread, "no open thread on this PR")
+	local function goto_header()
+		for _, section in ipairs(session.sections) do
+			if section.thread and section.thread.id == thread.id then
+				local row = vim.api.nvim_buf_get_extmark_by_id(session.buf, view.SECTION_NS, section.mark, {})[1]
+				vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+			end
+		end
+	end
+	goto_header()
+	expect(vim.api.nvim_get_current_line():match("^### ▾"), "open thread not expanded: " .. vim.api.nvim_get_current_line())
+	key("za")
+	expect(vim.api.nvim_get_current_line():match("^### ▸"), "not collapsed: " .. vim.api.nvim_get_current_line())
+	key("za")
+	expect(vim.api.nvim_get_current_line():match("^### ▾"), "not expanded back")
+end)
+
+check("Resolve thread sends the mutation (intercepted), then collapses and marks it", function()
+	local session = view.session(threads_buf)
+	vim.api.nvim_set_current_buf(threads_buf)
+	vim.api.nvim_win_set_cursor(0, { 1, 0 })
+	key("]t")
+	local thread = view.thread_at_cursor(session)
+	expect(thread and not thread.is_resolved, "first thread should be open")
+	local open_before = #vim.tbl_filter(function(t)
+		return not t.is_resolved
+	end, session.pr.threads)
+
+	key("<CR>")
+	local p = picker(5)
+	eq(p:items()[1].menu_item.label, "Resolve thread", "first menu item")
+	p.list:view(1)
+	p:action("confirm")
+	expect(wait_for(function()
+		return #intercepted > 0 and vim.api.nvim_get_current_line():match("^### ▸")
+	end, 5000), "thread not collapsed after resolving")
+
+	local sent = cmdline(intercepted[1].cmd)
+	expect(sent:match("resolveReviewThread") and not sent:match("unresolve"), "mutation: " .. sent)
+	expect(sent:find("id=" .. thread.id, 1, true), "thread id not sent")
+	expect(find_row(string.format("%d open · ", open_before - 1)), "section counts not updated")
+	log("    " .. vim.api.nvim_get_current_line())
+end)
+
+check("Unresolve thread on the collapsed thread reopens and expands it", function()
+	local session = view.session(threads_buf)
+	local thread = view.thread_at_cursor(session)
+	expect(thread and thread.is_resolved, "cursor should still be on the resolved thread")
+	key("<CR>")
+	local p = picker(5)
+	eq(p:items()[1].menu_item.label, "Unresolve thread", "first menu item")
+	p.list:view(1)
+	p:action("confirm")
+	expect(wait_for(function()
+		return #intercepted > 0 and vim.api.nvim_get_current_line():match("^### ▾")
+	end, 5000), "thread not expanded after unresolving")
+	expect(cmdline(intercepted[1].cmd):match("unresolveReviewThread"), "mutation")
 end)
 
 check("<CR> menu offers the PR actions (and no merge/close)", function()

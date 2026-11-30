@@ -6,7 +6,8 @@ Manage pull requests from Neovim, from a developer's point of view.
   review the diff, copy the URL.
 - **A PR buffer** where you edit the title and description in place, like any text,
   autosaved. Metadata (assignees, reviewers, labels, base, draft state) lives in the
-  `<CR>` menu. Review threads and the conversation are shown, read-only.
+  `<CR>` menu. Review threads can be resolved and unresolved; their comments and the
+  conversation are read-only.
 - **A review diff picker**: one entry per hunk, with its review threads in the
   preview. `<CR>` opens the real file in Neovim at that hunk.
 
@@ -95,11 +96,11 @@ https://github.com/owner/repo/pull/42
 …
 
 ## Review threads  2 open · 1 resolved
-### src/auth.lua:42
+### ▾ src/auth.lua:42         ○ Open   2 comments  za collapse
 ```diff (hunk excerpt)
 @alice · 2d ago
 …
-### ▸ src/session.lua:10   ✓ resolved  (za to expand)
+### ▸ src/session.lua:10      ✓ Resolved   1 comment  @bob: Done  za expand
 
 ## Conversation  3
 ~~~
@@ -109,7 +110,7 @@ https://github.com/owner/repo/pull/42
 | `<CR>`    | Actions menu (below)                                                |
 | `]t` `[t` | Next / previous review thread                                       |
 | `gf`      | On a thread: open its file at its line. Elsewhere: the usual `gf`. |
-| `za`      | On a resolved thread: expand / collapse it                          |
+| `za`      | On a thread (header or anywhere in it): expand / collapse it        |
 | `go`      | Open the URL under the cursor                                       |
 | `:w`      | Save pending edits now                                              |
 
@@ -120,10 +121,18 @@ you stop typing (title and description in one `gh pr edit`), on `:w`, when you
 leave the buffer, and when Neovim exits. The end of the title line shows the state:
 `● unsaved`, `… saving`, `✓ saved`, `✗ not saved`.
 
+**Review threads.** Open threads (orange `○ Open`) are expanded: the end of the diff
+they're on, then each comment. Resolved threads (green `✓ Resolved`, location dimmed)
+are collapsed to one line with the first comment as a summary; `za` expands one to
+read it and collapses it back. Set `threads.collapse_resolved = false` to keep them
+expanded.
+
 **`<CR>` menu:**
 
-- *Open thread file* (when the cursor is on a thread), *Diff*, *Checks* (failing
-  first, `<CR>` opens the run), *Checkout branch*
+- On a thread (collapsed or expanded): *Resolve thread* / *Unresolve thread*,
+  *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the thread
+  and marks it resolved; unresolving expands it again.
+- *Diff*, *Checks* (failing first, `<CR>` opens the run), *Checkout branch*
 - *Convert to draft* / *Mark ready for review*
 - *Assignees*, *Reviewers*, *Labels*: multi-select, current values pre-selected.
   `<Tab>` toggles, `<CR>` applies. Users are the repo's assignable users.
@@ -203,8 +212,8 @@ require('prs').setup({
 
 ## Scope
 
-- Review threads and comments are **read-only**: no replying, resolving or
-  submitting reviews yet.
+- Review comments are **read-only**: threads can be resolved and unresolved, but not
+  replied to, and reviews can't be submitted yet.
 - No merging or closing.
 - Up to 100 review threads, comments and checks are loaded per PR.
 - Assignable users and labels are cached for the session; PRs are always re-fetched.

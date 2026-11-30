@@ -375,6 +375,33 @@ function M.set_draft(repo, number, draft, callback)
 	end)
 end
 
+local RESOLVE = [[
+mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }
+]]
+local UNRESOLVE = [[
+mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }
+]]
+
+-- Resolves or unresolves a review thread. Calls back with the thread's new state.
+---@param thread_id string GraphQL node id ("PRRT_...")
+---@param resolved boolean
+---@param callback fun(is_resolved: boolean?, err: PrsError?)
+function M.set_thread_resolved(thread_id, resolved, callback)
+	gh.graphql(resolved and RESOLVE or UNRESOLVE, { id = thread_id }, function(data, err)
+		if err then
+			callback(nil, err)
+			return
+		end
+		local payload = data and (data.resolveReviewThread or data.unresolveReviewThread)
+		local thread = payload and payload.thread
+		if not thread then
+			callback(nil, { category = "Response Error", message = "unexpected response to the thread update" })
+			return
+		end
+		callback(thread.isResolved == true, nil)
+	end)
+end
+
 ---@param cwd string Local clone to check out in
 function M.checkout(repo, number, cwd, callback)
 	gh.run(pr_args(repo, number, { "checkout" }), { cwd = cwd }, function(_, err)

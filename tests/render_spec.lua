@@ -51,7 +51,7 @@ describe("render.layout", function()
 		local layout = render.layout(helpers.pr())
 		local lines = layout.lines
 		assert.truthy(helpers.find_row(lines, "## Review threads"))
-		local open = helpers.find_row(lines, "### src/a.lua:12")
+		local open = helpers.find_row(lines, "### ▾ src/a.lua:12")
 		assert.truthy(open)
 		assert.equals("```diff", lines[open + 2])
 		assert.truthy(helpers.find_row(lines, "Why b?"))
@@ -67,7 +67,7 @@ describe("render.layout", function()
 
 	it("expands a resolved thread on request", function()
 		local lines = render.layout(helpers.pr(), { expanded = { T2 = true } }).lines
-		assert.truthy(helpers.find_row(lines, "### src/b.lua:3"))
+		assert.truthy(helpers.find_row(lines, "### ▾ src/b.lua:3"))
 		assert.truthy(helpers.find_row(lines, "Done"))
 	end)
 
