@@ -1,0 +1,607 @@
+-- The PR buffer (`prs://owner/repo/123`): a markdown buffer where the title and
+-- description are edited in place and autosaved (see prs.autosave), and everything
+-- else is read-only (see prs.regions for how that's enforced). Metadata is edited
+-- from the <CR> menu (see prs.actions).
+
+local config = require("prs.config")
+local notify = require("prs.notify")
+local pr_api = require("prs.pr")
+local render = require("prs.render")
+local regions = require("prs.regions")
+local autosave = require("prs.autosave")
+local ui = require("prs.ui")
+
+local M = {}
+
+M.NAMESPACE = vim.api.nvim_create_namespace("prs_view")
+M.SECTION_NS = vim.api.nvim_create_namespace("prs_sections")
+M.FILETYPE = "prs"
+M.SCHEME = "prs://"
+
+---@type { repo: string, number: integer }?
+local last_viewed = nil
+
+---@type table<integer, PrsSession>
+local sessions = {}
+---@type table<string, integer> "owner/repo#123" -> buf
+local buffers_by_pr = {}
+
+local function pr_key(repo, number)
+	return string.format("%s#%d", repo, number)
+end
+
+---@return { repo: string, number: integer }?
+function M.last_viewed()
+	return last_viewed
+end
+
+---@param buf integer?
+---@return PrsSession?
+function M.session(buf)
+	return sessions[buf or vim.api.nvim_get_current_buf()]
+end
+
+---@param repo string
+---@param number integer
+---@return string
+function M.buffer_name(repo, number)
+	return string.format("%s%s/%d", M.SCHEME, repo, number)
+end
+
+---@param name string
+---@return string? repo, integer? number
+function M.parse_name(name)
+	local repo, number = name:match("^prs://([^/]+/[^/]+)/(%d+)$")
+	if not repo then
+		return nil
+	end
+	return repo, tonumber(number)
+end
+
+---@param session PrsSession
+local function current_cursor(session)
+	if vim.api.nvim_get_current_buf() ~= session.buf then
+		return nil
+	end
+	local pos = vim.api.nvim_win_get_cursor(0)
+	return pos[1] - 1, pos[2]
+end
+
+local on_change
+
+-- Only allow changes while the cursor is inside an editable region.
+---@param session PrsSession
+local function update_gate(session)
+	if session.closed or session.rendering then
+		return
+	end
+	-- A change can reach us before its TextChanged (InsertEnter right after `o` added
+	-- a line): process it first, so the regions are where the cursor expects them.
+	if vim.api.nvim_buf_get_changedtick(session.buf) ~= session.tick then
+		on_change(session)
+	end
+	local row, col = current_cursor(session)
+	if not row then
+		return
+	end
+	local inside = regions.at(session.buf, session.regions, row, col) ~= nil
+	if vim.bo[session.buf].modifiable ~= inside then
+		vim.bo[session.buf].modifiable = inside
+	end
+end
+
+---@param session PrsSession
+---@param pr PrsPullRequest
+---@param opts { values: table<string, string>?, preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean? }?
+---  values: buffer text per field, overriding the PR's values.
+---  preserve_dirty: keep the text of fields with unsaved edits instead of the PR's.
+---  keep_undo: join the re-render with the previous undo step (restores after a
+---    read-only violation) instead of clearing the undo history (fresh data from
+---    GitHub: undoing past it would re-send stale text).
+---  keep_baseline: don't reset baselines from `pr` (it isn't newer data).
+local function render_into(session, pr, opts)
+	opts = opts or {}
+	local buf = session.buf
+	local values = opts.values or {}
+	if opts.preserve_dirty then
+		for _, region in ipairs(session.regions) do
+			local text = regions.text(buf, region)
+			if text ~= session.baseline[region.field] then
+				values[region.field] = text
+			end
+		end
+	end
+
+	local layout = render.layout(pr, { editable = true, values = values, expanded = session.expanded })
+	local row, col = current_cursor(session)
+
+	session.rendering = true
+	vim.bo[buf].modifiable = true
+	vim.bo[buf].readonly = false
+	if opts.keep_undo then
+		vim.api.nvim_buf_call(buf, function()
+			pcall(vim.cmd, "undojoin")
+		end)
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
+	else
+		-- Documented way to clear the undo history (:h clear-undo).
+		local undolevels = vim.api.nvim_get_option_value("undolevels", { buf = buf })
+		vim.api.nvim_set_option_value("undolevels", -1, { buf = buf })
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
+		vim.api.nvim_set_option_value("undolevels", undolevels, { buf = buf })
+	end
+
+	vim.api.nvim_buf_clear_namespace(buf, M.NAMESPACE, 0, -1)
+	vim.api.nvim_buf_clear_namespace(buf, M.SECTION_NS, 0, -1)
+	render.apply_extmarks(buf, M.NAMESPACE, layout.extmarks)
+	session.sections = {}
+	for _, section in ipairs(layout.sections) do
+		local mark = vim.api.nvim_buf_set_extmark(buf, M.SECTION_NS, section.row, 0, { right_gravity = false })
+		table.insert(session.sections, { kind = section.kind, thread = section.thread, mark = mark })
+	end
+
+	session.regions = regions.attach(buf, layout.regions)
+	if not opts.keep_baseline then
+		session.baseline = {}
+		for _, spec in ipairs(layout.regions) do
+			session.baseline[spec.field] = spec.baseline
+		end
+	end
+	session.pr = pr
+	session.static = regions.static_text(buf, session.regions)
+	regions.decorate(buf, session.regions)
+
+	if row then
+		local line_count = vim.api.nvim_buf_line_count(buf)
+		row = math.min(row, line_count - 1)
+		local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+		pcall(vim.api.nvim_win_set_cursor, 0, { row + 1, math.min(col, #line) })
+	end
+
+	session.tick = vim.api.nvim_buf_get_changedtick(buf)
+	session.line_count = vim.api.nvim_buf_line_count(buf)
+	session.rendering = false
+	update_gate(session)
+	autosave.refresh_status(session)
+end
+
+-- Something outside the editable regions changed (or the title gained a line
+-- break): rebuild the static parts around the regions' current text. The user's
+-- edits inside regions survive; the stray change is dropped.
+---@param session PrsSession
+local function restore(session)
+	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
+		return
+	end
+	local values = regions.values(session.buf, session.regions)
+	render_into(session, session.pr, { values = values, keep_undo = true, keep_baseline = true })
+	notify.notify("Read-only", "only the title and description can be edited, change reverted", vim.log.levels.WARN)
+	autosave.changed(session)
+end
+
+---@param session PrsSession
+local function violates_structure(session)
+	if regions.static_text(session.buf, session.regions) ~= session.static then
+		return true
+	end
+	for _, region in ipairs(session.regions) do
+		if region.single_line then
+			local sr, _, er = regions.range(session.buf, region)
+			if er > sr then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Some legitimate edits leave the region extmarks slightly off (see regions.normalize
+-- and regions.absorb). Tries each fix in turn and keeps the first one that makes the
+-- static text match again; nothing is changed if none does.
+---@param session PrsSession
+---@param added integer Lines added since the last good state
+---@return boolean repaired
+local function repair(session, added)
+	local buf, regs = session.buf, session.regions
+	local snapshot = regions.snapshot(buf, regs)
+	local attempts = {
+		function()
+			regions.normalize(buf, regs)
+		end,
+		function()
+			regions.absorb(buf, regs, session.static, added)
+		end,
+	}
+	for _, attempt in ipairs(attempts) do
+		attempt()
+		if not violates_structure(session) then
+			return true
+		end
+		regions.restore_ranges(buf, regs, snapshot)
+	end
+	return false
+end
+
+---@param session PrsSession
+function on_change(session)
+	if session.rendering or session.closed then
+		return
+	end
+	local tick = vim.api.nvim_buf_get_changedtick(session.buf)
+	if tick == session.tick then
+		return
+	end
+	session.tick = tick
+
+	local buf = session.buf
+	local line_count = vim.api.nvim_buf_line_count(buf)
+	if violates_structure(session) and not repair(session, line_count - session.line_count) then
+		vim.schedule(function()
+			restore(session)
+		end)
+		return
+	end
+	session.line_count = line_count
+	regions.decorate(session.buf, session.regions)
+	autosave.changed(session)
+end
+
+---@param session PrsSession
+---@param section table
+---@return integer? row
+local function section_row(session, section)
+	local pos = vim.api.nvim_buf_get_extmark_by_id(session.buf, M.SECTION_NS, section.mark, {})
+	return pos[1]
+end
+
+-- The section the cursor is in (the last one starting at or above it).
+---@param session PrsSession
+---@return table? section { kind, thread? }
+function M.section_at_cursor(session)
+	local row = current_cursor(session)
+	if not row then
+		return nil
+	end
+	local found
+	for _, section in ipairs(session.sections or {}) do
+		local start = section_row(session, section)
+		if start and start <= row then
+			found = section
+		end
+	end
+	return found
+end
+
+---@param session PrsSession
+---@return PrsThread?
+function M.thread_at_cursor(session)
+	local section = M.section_at_cursor(session)
+	return section and section.kind == "thread" and section.thread or nil
+end
+
+---@param session PrsSession
+---@param direction 1|-1
+local function jump_thread(session, direction)
+	local row = current_cursor(session)
+	if not row then
+		return
+	end
+	local rows = {}
+	for _, section in ipairs(session.sections) do
+		if section.kind == "thread" then
+			table.insert(rows, section_row(session, section))
+		end
+	end
+	if direction < 0 then
+		rows = vim.fn.reverse(rows)
+	end
+	for _, r in ipairs(rows) do
+		if (direction > 0 and r > row) or (direction < 0 and r < row) then
+			vim.api.nvim_win_set_cursor(0, { r + 1, 0 })
+			return
+		end
+	end
+	notify.notify("Threads", direction > 0 and "no next thread" or "no previous thread", vim.log.levels.INFO)
+end
+
+---@param session PrsSession
+local function toggle_thread(session)
+	local thread = M.thread_at_cursor(session)
+	if not thread then
+		return false
+	end
+	if not thread.is_resolved or not config.options.threads.collapse_resolved then
+		return false
+	end
+	session.expanded[thread.id] = not session.expanded[thread.id] or nil
+	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true })
+	-- Keep the cursor on the thread header it toggled.
+	for _, section in ipairs(session.sections) do
+		if section.thread and section.thread.id == thread.id then
+			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
+		end
+	end
+	return true
+end
+
+-- Moves the cursor into a field's region and starts insert mode there.
+---@param session PrsSession
+---@param field 'title'|'body'
+function M.focus_field(session, field)
+	for _, region in ipairs(session.regions) do
+		if region.field == field then
+			vim.schedule(function()
+				if session.closed or vim.api.nvim_get_current_buf() ~= session.buf then
+					return
+				end
+				local _, _, er, ec = regions.range(session.buf, region)
+				vim.api.nvim_win_set_cursor(0, { er + 1, ec })
+				update_gate(session)
+				vim.cmd("startinsert!")
+			end)
+			return
+		end
+	end
+end
+
+-- Reloads the PR from GitHub. Unsaved edits are saved first and kept.
+---@param session PrsSession
+---@param opts { quiet: boolean? }?
+function M.refresh(session, opts)
+	opts = opts or {}
+	if autosave.is_dirty(session) then
+		autosave.flush_sync(session)
+	end
+	pr_api.fetch(session.repo, session.number, function(pr, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		if session.closed then
+			return
+		end
+		render_into(session, pr, { preserve_dirty = true })
+		autosave.reset_status(session)
+		if not opts.quiet then
+			notify.notify("Refreshed", string.format("#%d reloaded", pr.number), vim.log.levels.INFO)
+		end
+	end)
+end
+
+---@param session PrsSession
+local function region_at_cursor(session)
+	local row, col = current_cursor(session)
+	if not row then
+		return nil
+	end
+	return regions.at(session.buf, session.regions, row, col), row, col
+end
+
+---@param session PrsSession
+local function set_keymaps(session)
+	local buf = session.buf
+	local function map(mode, lhs, rhs, desc, expr)
+		vim.keymap.set(mode, lhs, rhs, { buffer = buf, desc = desc, expr = expr, nowait = true })
+	end
+
+	map("n", "<CR>", function()
+		require("prs.actions").open(session)
+	end, "PR actions")
+
+	map("n", "go", function()
+		local url = ui.url_under_cursor()
+		if not url then
+			notify.notify("No URL", "no URL under cursor", vim.log.levels.INFO)
+			return
+		end
+		vim.ui.open(url)
+	end, "Open URL under cursor")
+
+	map("n", "gf", function()
+		local thread = M.thread_at_cursor(session)
+		if not thread then
+			return "gf"
+		end
+		vim.schedule(function()
+			require("prs.diff").open_thread(session.pr, thread)
+		end)
+		return ""
+	end, "Open the review thread's file / goto file", true)
+
+	map("n", "]t", function()
+		jump_thread(session, 1)
+	end, "Next review thread")
+	map("n", "[t", function()
+		jump_thread(session, -1)
+	end, "Previous review thread")
+
+	-- Not an expr mapping: those can't change the buffer (textlock).
+	map("n", "za", function()
+		if not toggle_thread(session) then
+			pcall(vim.cmd, "normal! za")
+		end
+	end, "Expand/collapse resolved thread")
+
+	-- The title is a single line.
+	local function guard_single_line(key)
+		return function()
+			local region = region_at_cursor(session)
+			if region and region.single_line then
+				return ""
+			end
+			return key
+		end
+	end
+	map("n", "o", guard_single_line("o"), "Open line below", true)
+	map("n", "O", guard_single_line("O"), "Open line above", true)
+	map("i", "<CR>", guard_single_line("<CR>"), "New line", true)
+
+	-- Don't join a field with the read-only text around it.
+	map("i", "<BS>", function()
+		local region, row, col = region_at_cursor(session)
+		if region and regions.is_at_start(buf, region, row, col) then
+			return ""
+		end
+		return "<BS>"
+	end, "Backspace", true)
+	map("i", "<Del>", function()
+		local region, row, col = region_at_cursor(session)
+		if region and regions.is_at_end(buf, region, row, col) then
+			return ""
+		end
+		return "<Del>"
+	end, "Delete", true)
+end
+
+---@param session PrsSession
+local function close_session(session)
+	if session.closed then
+		return
+	end
+	if autosave.is_dirty(session) then
+		autosave.flush_sync(session)
+	end
+	autosave.close(session)
+	sessions[session.buf] = nil
+	local key = pr_key(session.repo, session.number)
+	if buffers_by_pr[key] == session.buf then
+		buffers_by_pr[key] = nil
+	end
+	pcall(vim.api.nvim_del_augroup_by_name, "prs_buffer_" .. session.buf)
+end
+
+---@param session PrsSession
+local function set_autocmds(session)
+	local buf = session.buf
+	local group = vim.api.nvim_create_augroup("prs_buffer_" .. buf, { clear = true })
+	local function on(events, fn)
+		vim.api.nvim_create_autocmd(events, { group = group, buffer = buf, callback = fn })
+	end
+
+	on({ "TextChanged", "TextChangedI", "TextChangedP" }, function()
+		on_change(session)
+	end)
+	on({ "CursorMoved", "CursorMovedI", "BufEnter", "InsertEnter" }, function()
+		update_gate(session)
+	end)
+	on("BufWriteCmd", function()
+		autosave.flush_sync(session)
+	end)
+	-- Deferred a tick: when the buffer is being deleted, BufUnload runs right after and
+	-- saves synchronously; the deferred flush then sees the closed session and skips.
+	on({ "BufLeave", "BufHidden" }, function()
+		vim.schedule(function()
+			if not session.closed and autosave.is_dirty(session) then
+				autosave.flush(session)
+			end
+		end)
+	end)
+	on({ "BufUnload", "BufWipeout" }, function()
+		close_session(session)
+	end)
+end
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+	group = vim.api.nvim_create_augroup("prs_view", { clear = true }),
+	callback = function()
+		for _, session in pairs(sessions) do
+			if not session.closed and autosave.is_dirty(session) then
+				autosave.flush_sync(session)
+			end
+		end
+	end,
+})
+
+-- Own filetype, highlighted with the markdown treesitter parser: markdown highlighting
+-- without the user's markdown linters, LSPs, formatters and renderers attaching. A
+-- formatter rewriting the buffer on `:w` would fight the read-only structure.
+---@param buf integer
+local function set_filetype(buf)
+	pcall(vim.treesitter.language.register, "markdown", M.FILETYPE)
+	vim.bo[buf].filetype = M.FILETYPE
+	vim.b[buf].disable_autoformat = true
+	vim.b[buf].autoformat = false
+	if not pcall(vim.treesitter.start, buf, "markdown") then
+		vim.bo[buf].syntax = "markdown"
+	end
+end
+
+---@param pr PrsPullRequest
+---@param buf integer? Reuse this buffer (`:e prs://...`)
+---@return PrsSession
+local function create_session(pr, buf)
+	buf = buf or vim.api.nvim_create_buf(true, false)
+	-- acwrite: `:w` runs BufWriteCmd (save now), and 'modified' tracks unsaved edits.
+	vim.bo[buf].buftype = "acwrite"
+	vim.bo[buf].bufhidden = "hide"
+	vim.bo[buf].swapfile = false
+	local name = M.buffer_name(pr.repo, pr.number)
+	if vim.api.nvim_buf_get_name(buf) ~= name then
+		pcall(vim.api.nvim_buf_set_name, buf, name)
+	end
+	set_filetype(buf)
+
+	---@type PrsSession
+	local session = {
+		buf = buf,
+		repo = pr.repo,
+		number = pr.number,
+		pr = pr,
+		regions = {},
+		baseline = {},
+		sections = {},
+		expanded = {},
+		saving = false,
+		pending = false,
+		has_saved = false,
+		closed = false,
+	}
+	sessions[buf] = session
+	buffers_by_pr[pr_key(pr.repo, pr.number)] = buf
+
+	render_into(session, pr)
+	set_keymaps(session)
+	set_autocmds(session)
+	return session
+end
+
+---@param repo string owner/name
+---@param number integer
+---@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean? }?
+function M.open(repo, number, opts)
+	opts = opts or {}
+	number = tonumber(number) --[[@as integer]]
+	if not opts.quiet then
+		notify.notify("Loading", string.format("fetching %s#%d…", repo, number), vim.log.levels.INFO, { id = "prs_loading" })
+	end
+	pr_api.fetch(repo, number, function(pr, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		last_viewed = { repo = pr.repo, number = pr.number }
+
+		local buf = buffers_by_pr[pr_key(pr.repo, pr.number)]
+		local session = buf and sessions[buf]
+		if session and vim.api.nvim_buf_is_valid(buf) then
+			render_into(session, pr, { preserve_dirty = true })
+			autosave.reset_status(session)
+		else
+			-- `opts.buf` was created by `:e prs://...`; drop it if the PR already has one.
+			if opts.buf and buf and vim.api.nvim_buf_is_valid(buf) then
+				opts.buf = nil
+			end
+			session = create_session(pr, opts.buf)
+		end
+
+		if vim.api.nvim_get_current_buf() ~= session.buf then
+			vim.api.nvim_set_current_buf(session.buf)
+		end
+		update_gate(session)
+		if opts.focus_field then
+			M.focus_field(session, opts.focus_field)
+		end
+	end)
+end
+
+return M

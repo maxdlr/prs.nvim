@@ -1,0 +1,153 @@
+local notify = require("prs.notify").notify
+
+---@class PrsListConfig
+---@field name string Shown as the picker title and used by `require("prs").list(name)`
+---@field state 'open'|'closed'|'merged'|'all'?
+---@field search string? GitHub search query, e.g. "review-requested:@me"
+---@field author string? e.g. "@me"
+---@field head string? Head branch; "@branch" is the current branch
+---@field draft boolean? false hides drafts
+
+---@class PrsCreateConfig
+---@field draft boolean
+---@field assignee string? Passed to --assignee, e.g. "@me"
+---@field template string? Body template path, relative to the repo root
+
+---@class PrsAutosaveConfig
+---@field enabled boolean
+---@field debounce_ms integer
+
+---@class PrsStyleConfig
+---@field section_border_character string
+---@field editable_border_color string
+
+---@class PrsThreadsConfig
+---@field collapse_resolved boolean
+---@field hunk_lines integer Lines of diff context shown above a thread
+
+---@class PrsConfig
+---@field protected_branches string[] Branches where "View" won't look for a PR
+---@field create PrsCreateConfig
+---@field lists PrsListConfig[]
+---@field menu { border_color: string?, actions: string[] }
+---@field autosave PrsAutosaveConfig
+---@field style PrsStyleConfig
+---@field threads PrsThreadsConfig
+---@field limit integer Max PRs fetched per list
+
+local M = {}
+
+M.ACTIONS = {
+	"create",
+	"view",
+	"find",
+	"list",
+	"list_review",
+	"list_branch",
+	"resume",
+	"diff",
+	"open",
+	"url",
+	"repo",
+}
+
+---@type PrsConfig
+local defaults = {
+	protected_branches = { "main", "master" },
+	create = {
+		draft = true,
+		assignee = "@me",
+		template = ".github/pull_request_template.md",
+	},
+	lists = {
+		{ name = "Open", state = "open" },
+		{ name = "Review requested", state = "open", search = "review-requested:@me" },
+		{ name = "Branch", state = "all", head = "@branch" },
+	},
+	menu = {
+		border_color = "#A1C7FF",
+		actions = vim.deepcopy(M.ACTIONS),
+	},
+	autosave = { enabled = true, debounce_ms = 1000 },
+	style = {
+		section_border_character = "▌ ",
+		editable_border_color = "#FFA500",
+	},
+	threads = {
+		collapse_resolved = true,
+		hunk_lines = 6,
+	},
+	limit = 100,
+}
+
+M.options = vim.deepcopy(defaults)
+
+local function validate(options)
+	local known = {}
+	for _, action in ipairs(M.ACTIONS) do
+		known[action] = true
+	end
+	local actions = {}
+	for _, action in ipairs(options.menu.actions or {}) do
+		if known[action] then
+			table.insert(actions, action)
+		else
+			notify("Config Error", string.format('unknown menu action "%s"', tostring(action)), vim.log.levels.WARN)
+		end
+	end
+	options.menu.actions = actions
+
+	local lists = {}
+	for _, list in ipairs(options.lists or {}) do
+		if type(list) == "table" and type(list.name) == "string" and list.name ~= "" then
+			table.insert(lists, list)
+		else
+			notify("Config Error", "every `lists` entry needs a `name`", vim.log.levels.WARN)
+		end
+	end
+	options.lists = lists
+end
+
+---@param opts PrsConfig?
+function M.setup(opts)
+	local options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+	-- Lists are replaced, never merged index by index with the defaults.
+	if opts and opts.lists then
+		options.lists = vim.deepcopy(opts.lists)
+	end
+	if opts and opts.menu and opts.menu.actions then
+		options.menu.actions = vim.deepcopy(opts.menu.actions)
+	end
+	validate(options)
+	M.options = options
+end
+
+---@param name string?
+---@return PrsListConfig?
+function M.get_list(name)
+	if not name then
+		return M.options.lists[1]
+	end
+	for _, list in ipairs(M.options.lists) do
+		if list.name == name then
+			return list
+		end
+	end
+	notify("Config Error", string.format('no list named "%s"', name), vim.log.levels.ERROR)
+	return nil
+end
+
+---@return string[]
+function M.list_names()
+	return vim.tbl_map(function(list)
+		return list.name
+	end, M.options.lists)
+end
+
+---@param branch string
+---@return boolean
+function M.is_protected(branch)
+	return vim.tbl_contains(M.options.protected_branches, branch)
+end
+
+return M

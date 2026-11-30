@@ -1,0 +1,184 @@
+-- Drives real Snacks pickers headlessly.
+local helpers = require("tests.helpers")
+local menu = require("prs.menu")
+
+describe("menu.open", function()
+	before_each(function()
+		helpers.snacks()
+	end)
+
+	after_each(function()
+		helpers.close_pickers()
+	end)
+
+	it("shows icon, label and description, and runs the confirmed action", function()
+		local ran
+		menu.open("Test", {
+			{ icon = "X", label = "First", desc = "one", color = "#ff0000", action = function()
+				ran = "first"
+			end },
+			{ label = "── section", action = false },
+			{ label = "Second", action = function()
+				ran = "second"
+			end },
+		})
+		local picker = helpers.picker(3)
+		assert.truthy(picker)
+		local formatted = picker.opts.format(picker:items()[1], picker)
+		assert.same({ "X  ", "First", "  one" }, vim.tbl_map(function(c)
+			return c[1]
+		end, formatted))
+		helpers.pick_item(picker, function(i)
+			return i.menu_item.label
+		end, "Second")
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return ran ~= nil
+		end)
+		assert.equals("second", ran)
+		assert.is_true(picker.closed)
+	end)
+
+	it("ignores confirming a separator", function()
+		local ran = false
+		menu.open("Test", {
+			{ label = "── section", action = false },
+			{ label = "Go", action = function()
+				ran = true
+			end },
+		})
+		local picker = helpers.picker(2)
+		helpers.pick_item(picker, function(i)
+			return i.menu_item.label
+		end, "── section")
+		helpers.picker_action(picker, "confirm")
+		assert.is_falsy(picker.closed)
+		assert.is_false(ran)
+	end)
+
+	it("calls on_cancel when closed without choosing", function()
+		local cancelled = false
+		menu.open("Test", { { label = "Go", action = function() end } }, {
+			on_cancel = function()
+				cancelled = true
+			end,
+		})
+		local picker = helpers.picker(1)
+		picker:close()
+		helpers.wait_for(function()
+			return cancelled
+		end)
+		assert.is_true(cancelled)
+	end)
+
+	it("colors the outer border", function()
+		menu.open("Test", { { label = "Go", action = function() end } }, { border_color = "#123456" })
+		helpers.picker(1)
+		local found = false
+		for _, win in ipairs(vim.api.nvim_list_wins()) do
+			if vim.wo[win].winhighlight:match("FloatBorder:PrsFg123456") then
+				found = true
+			end
+		end
+		assert.is_true(found)
+	end)
+end)
+
+describe("menu.choose", function()
+	local choices = {
+		{ value = "alice", label = "@alice" },
+		{ value = "bob", label = "@bob" },
+		{ value = "carl", label = "@carl" },
+	}
+
+	before_each(function()
+		helpers.snacks()
+	end)
+
+	after_each(function()
+		helpers.close_pickers()
+	end)
+
+	local function values_of(picker)
+		return vim.tbl_map(function(i)
+			return i.choice.value
+		end, picker:selected())
+	end
+
+	it("returns the current item in single mode", function()
+		local got
+		menu.choose("Pick", choices, {}, function(values)
+			got = values
+		end)
+		local picker = helpers.picker(3)
+		helpers.pick_item(picker, function(i)
+			return i.choice.value
+		end, "bob")
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.same({ "bob" }, got)
+	end)
+
+	it("preselects the current values in multi mode, and applies toggles", function()
+		local got
+		menu.choose("Pick", choices, { multi = true, selected = { "alice", "bob" } }, function(values)
+			got = values
+		end)
+		local picker = helpers.picker(3)
+		helpers.wait_for(function()
+			return #picker:selected() == 2
+		end)
+		assert.same({ "alice", "bob" }, values_of(picker))
+
+		-- Untoggle bob, toggle carl.
+		picker.list:select(helpers.pick_item(picker, function(i)
+			return i.choice.value
+		end, "bob"))
+		picker.list:select(helpers.pick_item(picker, function(i)
+			return i.choice.value
+		end, "carl"))
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		table.sort(got)
+		assert.same({ "alice", "carl" }, got)
+	end)
+
+	it("returns nothing when every preselected value is untoggled", function()
+		local got
+		menu.choose("Pick", choices, { multi = true, selected = { "alice" } }, function(values)
+			got = values
+		end)
+		local picker = helpers.picker(3)
+		helpers.wait_for(function()
+			return #picker:selected() == 1
+		end)
+		picker.list:select(helpers.pick_item(picker, function(i)
+			return i.choice.value
+		end, "alice"))
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.same({}, got)
+	end)
+
+	it("takes the current item when nothing was selected at all", function()
+		local got
+		menu.choose("Pick", choices, { multi = true }, function(values)
+			got = values
+		end)
+		local picker = helpers.picker(3)
+		helpers.pick_item(picker, function(i)
+			return i.choice.value
+		end, "carl")
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.same({ "carl" }, got)
+	end)
+end)

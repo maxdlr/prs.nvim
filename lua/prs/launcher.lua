@@ -1,0 +1,208 @@
+-- The launcher (`:Prs`, <leader>gp): targeted PR tasks for the current repo/branch.
+
+local config = require("prs.config")
+local context = require("prs.context")
+local gh = require("prs.gh")
+local menu = require("prs.menu")
+local notify = require("prs.notify")
+
+local M = {}
+
+local function view()
+	return require("prs.view")
+end
+
+-- Runs `fn` with the current branch's PR, or explains why there's none.
+---@param fn fun(current: PrsCurrent)
+local function with_current_pr(fn)
+	context.current(function(current, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		if not current.number then
+			local message = config.is_protected(current.branch) and string.format("you're on %s", current.branch)
+				or string.format("no PR for branch %s", current.branch)
+			notify.notify("No PR", message, vim.log.levels.INFO)
+			return
+		end
+		fn(current)
+	end)
+end
+
+function M.create()
+	context.repo(function(repo, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		gh.git({ "log", "-1", "--pretty=%s" }, { cwd = repo.root }, function(subject, log_err)
+			if log_err then
+				notify.error(log_err)
+				return
+			end
+			local opts = config.options.create
+			local args = { "pr", "create", "--title", vim.trim(subject) }
+			if opts.draft then
+				table.insert(args, "--draft")
+			end
+			if opts.assignee and opts.assignee ~= "" then
+				vim.list_extend(args, { "--assignee", opts.assignee })
+			end
+			local template = opts.template and (repo.root .. "/" .. opts.template)
+			if template and vim.uv.fs_stat(template) then
+				vim.list_extend(args, { "--body-file", template })
+			else
+				table.insert(args, "--fill")
+			end
+
+			notify.notify("Create", "creating PR…", vim.log.levels.INFO, { id = "prs_loading" })
+			gh.run(args, { cwd = repo.root }, function(stdout, create_err)
+				if create_err then
+					-- `a pull request for branch "x" into branch "main" already exists:`
+					if create_err.message:match("already exists") then
+						notify.notify("Create", "PR already exists, opening it", vim.log.levels.INFO)
+						M.view()
+						return
+					end
+					notify.error(create_err)
+					return
+				end
+				local number = tonumber((stdout or ""):match("/pull/(%d+)"))
+				notify.notify("Created", vim.trim(stdout or ""), vim.log.levels.INFO)
+				if number then
+					view().open(repo.name, number)
+				else
+					M.view()
+				end
+			end)
+		end)
+	end)
+end
+
+function M.view()
+	with_current_pr(function(current)
+		view().open(current.repo.name, current.number)
+	end)
+end
+
+function M.find()
+	context.repo(function(repo, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		vim.ui.input({ prompt = "PR number: " }, function(input)
+			local number = tonumber(vim.trim(input or ""):match("^#?(%d+)$"))
+			if number then
+				view().open(repo.name, number)
+			elseif input and input ~= "" then
+				notify.notify("Find", "not a PR number: " .. input, vim.log.levels.WARN)
+			end
+		end)
+	end)
+end
+
+function M.resume()
+	local last = view().last_viewed()
+	if last then
+		view().open(last.repo, last.number)
+		return
+	end
+	M.view()
+end
+
+function M.diff()
+	with_current_pr(function(current)
+		require("prs.diff").pick(current.repo.name, current.number)
+	end)
+end
+
+function M.open()
+	with_current_pr(function(current)
+		vim.ui.open(current.url)
+	end)
+end
+
+function M.url()
+	with_current_pr(function(current)
+		vim.fn.setreg("+", current.url)
+		notify.notify("Copied", current.url, vim.log.levels.INFO)
+	end)
+end
+
+function M.repo()
+	context.repo(function(repo, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		vim.ui.open(repo.url)
+	end)
+end
+
+---@param index integer 1-based index into config.lists
+local function list_at(index)
+	return function()
+		local list = config.options.lists[index]
+		if list then
+			require("prs.list").open(list.name)
+		else
+			notify.notify("Config Error", string.format("no list #%d in `lists`", index), vim.log.levels.WARN)
+		end
+	end
+end
+
+-- Launcher actions, by id (config `menu.actions` picks and orders them).
+---@type table<string, PrsMenuItem>
+M.ACTIONS = {
+	create = { icon = "", label = "Create", color = "#7AE35F", desc = "draft from the last commit", action = M.create },
+	view = { icon = "", label = "View", color = "#86B7FF", desc = "this branch's PR", action = M.view },
+	find = { icon = "", label = "Find PR", color = "#86B7FF", desc = "by number", action = M.find },
+	resume = { icon = "", label = "Resume", color = "#86B7FF", desc = "last viewed PR", action = M.resume },
+	diff = { icon = "", label = "Diff", color = "#86B7FF", desc = "review this branch's PR", action = M.diff },
+	list = { icon = "", label = "List", color = "#FFB443", action = list_at(1) },
+	list_review = { icon = "", label = "List", color = "#FFB443", action = list_at(2) },
+	list_branch = { icon = "", label = "List", color = "#FFB443", action = list_at(3) },
+	open = { icon = "", label = "Open", color = "#6BFFFF", desc = "in the browser", action = M.open },
+	url = { icon = "", label = "Url", color = "#D7FF36", desc = "copy", action = M.url },
+	repo = { icon = "", label = "Open repo", color = "#6BFFFF", desc = "in the browser", action = M.repo },
+}
+
+local LIST_INDEX = { list = 1, list_review = 2, list_branch = 3 }
+
+---@return PrsMenuItem[]
+function M.items()
+	local items = {}
+	for _, id in ipairs(config.options.menu.actions) do
+		local item = vim.deepcopy(M.ACTIONS[id])
+		item.action = M.ACTIONS[id].action
+		local list_index = LIST_INDEX[id]
+		if list_index then
+			local list = config.options.lists[list_index]
+			if list then
+				item.label = "List · " .. list.name
+				table.insert(items, item)
+			end
+		else
+			table.insert(items, item)
+		end
+	end
+	return items
+end
+
+function M.open_menu()
+	menu.open("PR", M.items(), { border_color = config.options.menu.border_color })
+end
+
+---@param id string
+function M.run(id)
+	local action = M.ACTIONS[id]
+	if not action then
+		notify.notify("Unknown Action", string.format('no action "%s"', id), vim.log.levels.ERROR)
+		return
+	end
+	action.action()
+end
+
+return M

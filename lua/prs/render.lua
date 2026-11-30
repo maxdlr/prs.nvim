@@ -1,0 +1,428 @@
+-- Pure layout: PR -> buffer lines + decoration extmarks + editable region specs +
+-- section anchors. Shared by the list preview (read-only) and the PR buffer. Never
+-- touches a buffer itself; see `apply_extmarks` and `prs.regions` for that.
+
+local config = require("prs.config")
+local ui = require("prs.ui")
+
+local M = {}
+
+M.UNTITLED = "(untitled)"
+M.NO_DESCRIPTION = "No description."
+
+local STATE_COLORS = {
+	DRAFT = "#8B949E",
+	OPEN = "#3FB950",
+	MERGED = "#A371F7",
+	CLOSED = "#F85149",
+}
+
+local REVIEW_STATES = {
+	APPROVED = { "✓", "DiagnosticOk", "approved" },
+	CHANGES_REQUESTED = { "✗", "DiagnosticError", "requested changes" },
+	COMMENTED = { "◆", "DiagnosticInfo", "commented" },
+	DISMISSED = { "–", "Comment", "dismissed" },
+	PENDING = { "…", "Comment", "pending" },
+	REQUESTED = { "○", "DiagnosticWarn", "requested" },
+}
+
+local CHECK_STATES = {
+	{ "success", "✓", "DiagnosticOk" },
+	{ "failure", "✗", "DiagnosticError" },
+	{ "pending", "●", "DiagnosticWarn" },
+	{ "skipped", "⊘", "Comment" },
+}
+
+local LABEL_WIDTH = 11
+
+---@class PrsRegionSpec
+---@field key string
+---@field field 'title'|'body'
+---@field kind 'inline'|'block'
+---@field start_row integer
+---@field start_col integer
+---@field end_row integer
+---@field end_col integer
+---@field baseline string
+---@field single_line boolean
+---@field placeholder string
+---@field hl string?
+---@field border { [1]: string, [2]: string }?
+
+---@class PrsSection
+---@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'
+---@field row integer
+---@field thread PrsThread?
+
+---@class PrsLayout
+---@field lines string[]
+---@field extmarks { line: integer, col: integer, opts: table }[]
+---@field regions PrsRegionSpec[]
+---@field sections PrsSection[]
+
+---@return string
+function M.border()
+	return config.options.style.section_border_character
+end
+
+---@return string
+function M.editable_border_hl()
+	return ui.fg(config.options.style.editable_border_color)
+end
+
+---@param pr PrsPullRequest
+---@return string
+function M.state_name(pr)
+	if pr.state == "OPEN" and pr.is_draft then
+		return "DRAFT"
+	end
+	return pr.state
+end
+
+---@param pr PrsPullRequest
+---@return string hex
+function M.state_color(pr)
+	return STATE_COLORS[M.state_name(pr)] or STATE_COLORS.OPEN
+end
+
+---@param state string
+function M.review_state(state)
+	return REVIEW_STATES[state] or REVIEW_STATES.COMMENTED
+end
+
+---@param checks PrsCheck[]
+---@return { [1]: string, [2]: string }[] chunks e.g. "✓ 12  ✗ 1"
+function M.checks_chunks(checks)
+	local counts = {}
+	for _, check in ipairs(checks) do
+		counts[check.state] = (counts[check.state] or 0) + 1
+	end
+	local chunks = {}
+	for _, spec in ipairs(CHECK_STATES) do
+		local count = counts[spec[1]]
+		if count then
+			if #chunks > 0 then
+				table.insert(chunks, { "  " })
+			end
+			table.insert(chunks, { spec[2] .. " " .. count, spec[3] })
+		end
+	end
+	return chunks
+end
+
+-- Last `n` lines of a hunk: the lines right above the commented line.
+---@param hunk string
+---@param n integer
+---@return string[]
+function M.hunk_tail(hunk, n)
+	local lines = vim.split(hunk, "\n", { plain = true })
+	if lines[#lines] == "" then
+		table.remove(lines)
+	end
+	if #lines > 0 and lines[1]:match("^@@") then
+		table.remove(lines, 1)
+	end
+	if #lines <= n then
+		return lines
+	end
+	return vim.list_slice(lines, #lines - n + 1, #lines)
+end
+
+---@param thread PrsThread
+---@return string
+function M.thread_location(thread)
+	local line = thread.line or thread.original_line
+	if not line then
+		return thread.path
+	end
+	if thread.start_line and thread.start_line ~= line then
+		return string.format("%s:%d-%d", thread.path, thread.start_line, line)
+	end
+	return string.format("%s:%d", thread.path, line)
+end
+
+---@param pr PrsPullRequest
+---@param opts { editable: boolean?, values: table<string, string>?, expanded: table<string, boolean>?, preview: boolean? }?
+---  editable: produce editable regions for the title and body.
+---  values: field -> buffer text overriding the PR's (unsaved edits).
+---  expanded: thread id -> true for resolved threads the user unfolded.
+---  preview: skip the threads and conversation (list preview).
+---@return PrsLayout
+function M.layout(pr, opts)
+	opts = opts or {}
+	local values = opts.values or {}
+	local expanded = opts.expanded or {}
+	local lines, extmarks, regions, sections = {}, {}, {}, {}
+	local border = M.border()
+	local editable_hl = M.editable_border_hl()
+
+	local function mark(row, col, mark_opts)
+		table.insert(extmarks, { line = row, col = col, opts = mark_opts })
+	end
+
+	local function border_mark(row, hl)
+		mark(row, 0, { virt_text = { { border, hl } }, virt_text_pos = "inline", right_gravity = false })
+	end
+
+	-- Appends a line built from { text, hl? } chunks; returns its row.
+	local function add(chunks, border_hl)
+		local text, col = {}, 0
+		local row = #lines
+		for _, chunk in ipairs(chunks) do
+			table.insert(text, chunk[1])
+			if chunk[2] and #chunk[1] > 0 then
+				mark(row, col, { end_col = col + #chunk[1], hl_group = chunk[2] })
+			end
+			col = col + #chunk[1]
+		end
+		table.insert(lines, table.concat(text))
+		if border_hl then
+			border_mark(row, border_hl)
+		end
+		return row
+	end
+
+	local function blank()
+		table.insert(lines, "")
+	end
+
+	local function label(name)
+		return { name .. string.rep(" ", math.max(1, LABEL_WIDTH - #name)), "Title" }
+	end
+
+	-- Title ------------------------------------------------------------------------
+	table.insert(sections, { kind = "title", row = 0 })
+	local title_baseline = pr.title:gsub("\n", " ")
+	local title = (values.title or title_baseline):gsub("\n", " ")
+	lines[1] = "# " .. title
+	if opts.editable then
+		table.insert(regions, {
+			key = "title",
+			field = "title",
+			kind = "inline",
+			start_row = 0,
+			start_col = 2,
+			end_row = 0,
+			end_col = 2 + #title,
+			baseline = title_baseline,
+			single_line = true,
+			placeholder = M.UNTITLED,
+		})
+		border_mark(0, editable_hl)
+	end
+	blank()
+
+	-- Header -----------------------------------------------------------------------
+	table.insert(sections, { kind = "meta", row = #lines })
+	local meta_hl = opts.editable and editable_hl or "Comment"
+	local state_row = add({
+		{ string.format("#%d", pr.number), "Number" },
+		{ "  " },
+		{ pr.base or "?", "Identifier" },
+		{ " ← ", "Comment" },
+		{ pr.head or "?", "Identifier" },
+		{ "  @" .. pr.author, "Special" },
+		{ "  " },
+		{ "+" .. pr.additions, "DiagnosticOk" },
+		{ " " },
+		{ "−" .. pr.deletions, "DiagnosticError" },
+		{ string.format("  %d file%s", pr.changed_files, pr.changed_files == 1 and "" or "s"), "Comment" },
+	}, meta_hl)
+	local state_chunks = ui.pill(M.state_name(pr), M.state_color(pr))
+	table.insert(state_chunks, { "  " })
+	mark(state_row, 0, { virt_text = state_chunks, virt_text_pos = "inline" })
+
+	-- Assignees
+	local assignee_chunks = { label("Assignees") }
+	if #pr.assignees == 0 then
+		table.insert(assignee_chunks, { "—", "Comment" })
+	end
+	for i, name in ipairs(pr.assignees) do
+		table.insert(assignee_chunks, { (i > 1 and "  " or "") .. "@" .. name, "Special" })
+	end
+	add(assignee_chunks, meta_hl)
+
+	-- Reviewers
+	local reviewer_chunks = { label("Reviewers") }
+	if #pr.reviewers == 0 then
+		table.insert(reviewer_chunks, { "—", "Comment" })
+	end
+	for i, reviewer in ipairs(pr.reviewers) do
+		local state = M.review_state(reviewer.state)
+		if i > 1 then
+			table.insert(reviewer_chunks, { "  " })
+		end
+		table.insert(reviewer_chunks, { state[1] .. " ", state[2] })
+		table.insert(reviewer_chunks, { (reviewer.team and "" or "@") .. reviewer.login, "Special" })
+	end
+	add(reviewer_chunks, meta_hl)
+
+	-- Labels: pills are virtual text after the label column.
+	local label_row = add({ label("Labels"), { #pr.labels == 0 and "—" or "", "Comment" } }, meta_hl)
+	if #pr.labels > 0 then
+		local pills = {}
+		for i, l in ipairs(pr.labels) do
+			if i > 1 then
+				table.insert(pills, { " " })
+			end
+			vim.list_extend(pills, ui.pill(l.name, "#" .. (l.color or "8B949E")))
+		end
+		mark(label_row, #lines[label_row + 1], { virt_text = pills, virt_text_pos = "inline" })
+	end
+
+	-- Checks + merge state
+	local status_chunks = { label("Checks") }
+	local check_chunks = M.checks_chunks(pr.checks)
+	if #check_chunks == 0 then
+		table.insert(status_chunks, { "—", "Comment" })
+	end
+	vim.list_extend(status_chunks, check_chunks)
+	if pr.state == "OPEN" then
+		if pr.mergeable == "CONFLICTING" then
+			table.insert(status_chunks, { "   ✗ conflicts", "DiagnosticError" })
+		elseif pr.mergeable == "MERGEABLE" then
+			table.insert(status_chunks, { "   ✓ no conflicts", "DiagnosticOk" })
+		end
+		local decision = pr.review_decision and REVIEW_STATES[pr.review_decision]
+		if pr.review_decision == "REVIEW_REQUIRED" then
+			table.insert(status_chunks, { "   ○ review required", "DiagnosticWarn" })
+		elseif decision then
+			table.insert(status_chunks, { "   " .. decision[1] .. " " .. decision[3], decision[2] })
+		end
+	end
+	add(status_chunks, meta_hl)
+	add({ { pr.url or "", "Comment" } }, meta_hl)
+	blank()
+
+	-- Description --------------------------------------------------------------------
+	table.insert(sections, { kind = "body", row = #lines })
+	local body_hl = opts.editable and editable_hl or "Comment"
+	add({ { "## Description" } }, body_hl)
+	add({}, body_hl)
+	local body_text = values.body or pr.body
+	local body_lines = vim.split(body_text, "\n", { plain = true })
+	local body_start = #lines
+	if opts.editable then
+		vim.list_extend(lines, body_lines)
+		table.insert(regions, {
+			key = "body",
+			field = "body",
+			kind = "block",
+			start_row = body_start,
+			start_col = 0,
+			end_row = #lines - 1,
+			end_col = #lines[#lines],
+			baseline = pr.body,
+			single_line = false,
+			placeholder = M.NO_DESCRIPTION,
+			-- Drawn per row by regions.decorate, since the body can gain lines.
+			border = { border, editable_hl },
+		})
+	elseif vim.trim(body_text) == "" then
+		add({ { M.NO_DESCRIPTION, "Comment" } }, body_hl)
+	else
+		for _, line in ipairs(body_lines) do
+			add({ { line } }, body_hl)
+		end
+	end
+	blank()
+
+	if opts.preview then
+		return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+	end
+
+	-- Review threads -----------------------------------------------------------------
+	local open, resolved = 0, 0
+	for _, thread in ipairs(pr.threads) do
+		if thread.is_resolved then
+			resolved = resolved + 1
+		else
+			open = open + 1
+		end
+	end
+
+	table.insert(sections, { kind = "threads", row = #lines })
+	add({
+		{ "## Review threads" },
+		{ string.format("  %d open · %d resolved", open, resolved), "Comment" },
+	})
+	blank()
+	if #pr.threads == 0 then
+		add({ { "No review threads.", "Comment" } })
+		blank()
+	end
+
+	local thread_hl = "Comment"
+	for _, thread in ipairs(pr.threads) do
+		local collapsed = thread.is_resolved and config.options.threads.collapse_resolved and not expanded[thread.id]
+		local header_row = add({ { "### " .. (collapsed and "▸ " or "") .. M.thread_location(thread) } }, thread_hl)
+		table.insert(sections, { kind = "thread", row = header_row, thread = thread })
+
+		local tags = {}
+		if thread.is_resolved then
+			table.insert(tags, { "  ✓ resolved", "DiagnosticOk" })
+		end
+		if thread.is_outdated then
+			table.insert(tags, { "  outdated", "DiagnosticWarn" })
+		end
+		local count = #thread.comments
+		table.insert(tags, { string.format("  %d comment%s", count, count == 1 and "" or "s"), "Comment" })
+		if collapsed then
+			table.insert(tags, { "  (za to expand)", "Comment" })
+		end
+		mark(header_row, 0, { virt_text = tags, virt_text_pos = "eol" })
+
+		if not collapsed then
+			add({ { "```diff" } }, thread_hl)
+			for _, hunk_line in ipairs(M.hunk_tail(thread.diff_hunk, config.options.threads.hunk_lines)) do
+				add({ { hunk_line } }, thread_hl)
+			end
+			add({ { "```" } }, thread_hl)
+			for _, comment in ipairs(thread.comments) do
+				add({}, thread_hl)
+				add({ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }, thread_hl)
+				for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
+					add({ { body_line } }, thread_hl)
+				end
+			end
+		end
+		blank()
+	end
+
+	-- Conversation -------------------------------------------------------------------
+	table.insert(sections, { kind = "conversation", row = #lines })
+	add({ { "## Conversation" }, { string.format("  %d", #pr.comments), "Comment" } })
+	blank()
+	if #pr.comments == 0 then
+		add({ { "No comments.", "Comment" } })
+		blank()
+	end
+	for _, comment in ipairs(pr.comments) do
+		local header = { { "@" .. comment.author, "Special" } }
+		if comment.state then
+			local state = M.review_state(comment.state)
+			table.insert(header, { "  " .. state[1] .. " " .. state[3], state[2] })
+		end
+		table.insert(header, { " · " .. ui.ago(comment.created_at), "Comment" })
+		add(header, "Comment")
+		if comment.body ~= "" then
+			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
+				add({ { body_line } }, "Comment")
+			end
+		end
+		blank()
+	end
+
+	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+end
+
+---@param buf integer
+---@param ns integer
+---@param extmarks { line: integer, col: integer, opts: table }[]
+function M.apply_extmarks(buf, ns, extmarks)
+	for _, m in ipairs(extmarks) do
+		pcall(vim.api.nvim_buf_set_extmark, buf, ns, m.line, m.col, m.opts)
+	end
+end
+
+return M
