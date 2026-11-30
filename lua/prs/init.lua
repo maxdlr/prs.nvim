@@ -2,9 +2,12 @@ local config = require("prs.config")
 
 local M = {}
 
+-- Returns the module, so `local prs = require("prs").setup()` works too.
 ---@param opts PrsConfig?
+---@return table
 function M.setup(opts)
 	config.setup(opts)
+	return M
 end
 
 -- The launcher menu, or one of its actions by id (see config.ACTIONS).
