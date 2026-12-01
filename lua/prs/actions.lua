@@ -412,13 +412,14 @@ function M.set_resolved(session, thread, resolved)
 			notify.error(err)
 			return
 		end
+		view().capture_folds(session)
 		for _, t in ipairs(session.pr.threads) do
 			if t.id == thread.id then
 				t.is_resolved = is_resolved
 			end
 		end
 		session.expanded[thread.id] = nil
-		view().rerender(session, thread.id)
+		view().rerender(session, thread.id, { capture = false })
 		notify.notify(
 			"Thread",
 			string.format("%s %s", require("prs.render").thread_location(thread), is_resolved and "resolved" or "reopened"),
@@ -435,6 +436,7 @@ function M.open(session)
 
 	local items = {}
 	if thread then
+		view().capture_folds(session)
 		local render = require("prs.render")
 		local collapsed = render.thread_collapsed(thread, session.expanded)
 		vim.list_extend(items, {
@@ -453,9 +455,7 @@ function M.open(session)
 				color = "#86B7FF",
 				desc = "za",
 				action = function()
-					-- The menu took the cursor away: put it back on the thread first.
-					session.expanded[thread.id] = collapsed
-					view().rerender(session, thread.id)
+					view().set_thread_open(session, thread.id, collapsed)
 				end,
 			},
 			{

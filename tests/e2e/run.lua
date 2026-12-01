@@ -243,11 +243,14 @@ check("za collapses an open thread and expands it back", function()
 		end
 	end
 	goto_header()
-	expect(vim.api.nvim_get_current_line():match("^### ▾"), "open thread not expanded: " .. vim.api.nvim_get_current_line())
+	local function folded()
+		return vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) ~= -1
+	end
+	expect(not folded(), "open thread not expanded: " .. vim.api.nvim_get_current_line())
 	key("za")
-	expect(vim.api.nvim_get_current_line():match("^### ▸"), "not collapsed: " .. vim.api.nvim_get_current_line())
+	expect(folded(), "not collapsed: " .. vim.api.nvim_get_current_line())
 	key("za")
-	expect(vim.api.nvim_get_current_line():match("^### ▾"), "not expanded back")
+	expect(not folded(), "not expanded back")
 end)
 
 check("Resolve thread sends the mutation (intercepted), then collapses and marks it", function()
@@ -267,7 +270,7 @@ check("Resolve thread sends the mutation (intercepted), then collapses and marks
 	p.list:view(1)
 	p:action("confirm")
 	expect(wait_for(function()
-		return #intercepted > 0 and vim.api.nvim_get_current_line():match("^### ▸")
+		return #intercepted > 0 and vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) ~= -1
 	end, 5000), "thread not collapsed after resolving")
 
 	local sent = cmdline(intercepted[1].cmd)
@@ -287,7 +290,7 @@ check("Unresolve thread on the collapsed thread reopens and expands it", functio
 	p.list:view(1)
 	p:action("confirm")
 	expect(wait_for(function()
-		return #intercepted > 0 and vim.api.nvim_get_current_line():match("^### ▾")
+		return #intercepted > 0 and vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) == -1
 	end, 5000), "thread not expanded after unresolving")
 	expect(cmdline(intercepted[1].cmd):match("unresolveReviewThread"), "mutation")
 end)
