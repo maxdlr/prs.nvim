@@ -67,25 +67,43 @@ describe("thread rendering", function()
 		return layout.lines[row + 1], tags, row
 	end
 
-	it("shows an open thread expanded, with an Open pill and a collapse hint", function()
+	it("shows an open thread with an Open pill, a marker and a collapse hint", function()
 		local layout = render.layout(helpers.pr())
-		local line, tags = header(layout, "src/a.lua:12")
-		assert.equals("### ▾ src/a.lua:12", line)
+		local line, tags, row = header(layout, "src/a.lua:12")
+		assert.equals("### src/a.lua:12", line)
 		assert.matches("○ Open", tags)
 		assert.matches("1 comment", tags)
 		assert.matches("za collapse", tags)
+		local marker
+		for _, m in ipairs(layout.extmarks) do
+			if m.line == row and m.col == 4 and m.opts.virt_text_pos == "inline" then
+				marker = m.opts.virt_text[1][1]
+			end
+		end
+		assert.equals("▾ ", marker)
 	end)
 
-	it("shows a resolved thread collapsed, with a Resolved pill, a summary and an expand hint", function()
+	it("keeps a resolved thread's whole text in the buffer, so a search can find it", function()
 		local layout = render.layout(helpers.pr())
-		local line, tags, row = header(layout, "src/b.lua:3")
-		assert.equals("### ▸ src/b.lua:3", line)
+		local line, tags = header(layout, "src/b.lua:3")
+		assert.equals("### src/b.lua:3", line)
 		assert.matches("✓ Resolved", tags)
-		assert.matches("@bob: Done", tags)
-		assert.matches("za expand", tags)
-		-- Nothing of the thread below its header.
-		assert.equals("", layout.lines[row + 2])
-		assert.is_nil(helpers.find_row(layout.lines, "Done"))
+		assert.truthy(helpers.find_row(layout.lines, "Done"))
+	end)
+
+	it("describes a collapsed thread's fold line with a Resolved pill, a summary and an expand hint", function()
+		local thread = helpers.pr().threads[2]
+		local text = table.concat(vim.tbl_map(function(chunk)
+			return chunk[1]
+		end, render.fold_chunks(thread)))
+		assert.matches("^│ ### ▸ src/b.lua:3", text)
+		assert.matches("✓ Resolved", text)
+		assert.matches("1 comment", text)
+		assert.matches("@bob: Done", text)
+		assert.matches("za expand", text)
+		for _, chunk in ipairs(render.fold_chunks(thread)) do
+			assert.is_string(chunk[2])
+		end
 	end)
 
 	it("dims a resolved thread's location and borders each state in its own color", function()
@@ -108,18 +126,74 @@ describe("thread rendering", function()
 		assert.are_not.equal(marks(open_row).border, marks(resolved_row).border)
 	end)
 
-	it("follows the user's fold toggles both ways", function()
-		local layout = render.layout(helpers.pr(), { expanded = { T1 = false, T2 = true } })
-		assert.truthy(helpers.find_row(layout.lines, "### ▸ src/a.lua:12"))
-		assert.truthy(helpers.find_row(layout.lines, "### ▾ src/b.lua:3"))
-		assert.truthy(helpers.find_row(layout.lines, "Done"))
-		assert.is_nil(helpers.find_row(layout.lines, "Why b?"))
+	it("lists one fold per thread, from its header to its last line", function()
+		local layout = render.layout(helpers.pr())
+		assert.equals(2, #layout.folds)
+		for _, fold in ipairs(layout.folds) do
+			assert.matches("^### ", layout.lines[fold.start_row + 1])
+			assert.are_not.equal("", layout.lines[fold.end_row + 1])
+			assert.equals("", layout.lines[fold.end_row + 2])
+		end
+		assert.equals("T1", layout.folds[1].thread.id)
+		assert.truthy(layout.folds[2].end_row > layout.folds[2].start_row)
+	end)
+
+	it("draws every thread as a box: rules above and below, a tinted left border on each row", function()
+		local layout = render.layout(helpers.pr())
+		local fold = layout.folds[1]
+		local above, below = 0, 0
+		local tinted, bordered = {}, {}
+		for _, m in ipairs(layout.extmarks) do
+			if m.opts.virt_lines then
+				local text = m.opts.virt_lines[1][1][1]
+				if m.opts.virt_lines_above and m.line == fold.start_row then
+					assert.equals("╭" .. string.rep("─", 72), text)
+					above = above + 1
+				elseif m.line == fold.end_row then
+					assert.equals("╰" .. string.rep("─", 72), text)
+					below = below + 1
+				end
+			end
+			if m.opts.line_hl_group then
+				tinted[m.line] = true
+			end
+			if m.opts.virt_text_pos == "inline" and m.col == 0 and m.opts.virt_text[1][1] == "│ " then
+				bordered[m.line] = true
+			end
+		end
+		assert.equals(1, above)
+		assert.equals(1, below)
+		for row = fold.start_row, fold.end_row do
+			assert.is_true(tinted[row], "row " .. row .. " not tinted")
+			assert.is_true(bordered[row], "row " .. row .. " has no border")
+		end
+		assert.is_nil(tinted[fold.end_row + 1])
+		assert.is_nil(bordered[fold.end_row + 1])
+	end)
+
+	it("tints open and resolved threads differently", function()
+		local layout = render.layout(helpers.pr())
+		local function tint(row)
+			for _, m in ipairs(layout.extmarks) do
+				if m.line == row and m.opts.line_hl_group then
+					return m.opts.line_hl_group
+				end
+			end
+		end
+		assert.are_not.equal(tint(layout.folds[1].start_row), tint(layout.folds[2].start_row))
+	end)
+
+	it("collapses resolved threads by default, and follows the user's toggles both ways", function()
+		local open, resolved = helpers.pr().threads[1], helpers.pr().threads[2]
+		assert.is_false(render.thread_collapsed(open))
+		assert.is_true(render.thread_collapsed(resolved))
+		assert.is_true(render.thread_collapsed(open, { T1 = false }))
+		assert.is_false(render.thread_collapsed(resolved, { T2 = true }))
 	end)
 
 	it("keeps resolved threads expanded when collapse_resolved is off", function()
 		helpers.setup({ threads = { collapse_resolved = false } })
-		local layout = render.layout(helpers.pr())
-		assert.truthy(helpers.find_row(layout.lines, "### ▾ src/b.lua:3"))
+		assert.is_false(render.thread_collapsed(helpers.pr().threads[2]))
 	end)
 
 	it("shortens long first comments in the summary", function()
@@ -194,29 +268,91 @@ describe("resolving in the PR buffer", function()
 		end
 	end)
 
-	it("za collapses an open thread and expands it back", function()
+	local function closed(location)
+		local row = helpers.find_row(lines(), location)
+		return vim.fn.foldclosed(row + 1) ~= -1
+	end
+
+	it("starts with open threads expanded and resolved ones folded, as one line", function()
+		assert.is_false(closed("src/a.lua:12"))
+		assert.is_true(closed("src/b.lua:3"))
+		local row = helpers.find_row(lines(), "src/b.lua:3")
+		local text = vim.fn.foldtextresult(row + 1)
+		assert.matches("^│ ### ▸ src/b.lua:3", text)
+		assert.matches("✓ Resolved", text)
+		assert.matches("@bob: Done", text)
+		assert.matches("za expand", text)
+	end)
+
+	it("draws an open thread as a box on screen and a folded one as a single line", function()
+		vim.o.lines = 60
+		vim.o.columns = 110
+		vim.cmd("redraw")
+		local screen = {}
+		for row = 1, 58 do
+			local cells = {}
+			for col = 1, 110 do
+				cells[col] = vim.fn.screenstring(row, col)
+			end
+			screen[row] = table.concat(cells)
+		end
+		local top = helpers.find_row(screen, "╭")
+		local header = helpers.find_row(screen, "### ▾ src/a.lua:12")
+		local bottom = helpers.find_row(screen, "╰")
+		assert.truthy(top and header and bottom)
+		assert.is_true(top < header and header < bottom)
+		local folded = helpers.find_row(screen, "│ ### ▸ src/b.lua:3")
+		assert.truthy(folded)
+		assert.is_nil(screen[folded + 2]:find("@bob", 1, true))
+	end)
+
+	it("za collapses an open thread and expands it back, without touching the text", function()
 		goto_thread("src/a.lua:12")
 		keys("za")
-		assert.equals("### ▸ src/a.lua:12", current())
-		assert.is_nil(helpers.find_row(lines(), "Why b?"))
-		keys("za")
-		assert.equals("### ▾ src/a.lua:12", current())
+		assert.is_true(closed("src/a.lua:12"))
 		assert.truthy(helpers.find_row(lines(), "Why b?"))
+		keys("za")
+		assert.is_false(closed("src/a.lua:12"))
 	end)
 
 	it("za expands a resolved thread to read it, and collapses it back", function()
 		goto_thread("src/b.lua:3")
 		keys("za")
-		assert.equals("### ▾ src/b.lua:3", current())
-		assert.truthy(helpers.find_row(lines(), "Done"))
+		assert.is_false(closed("src/b.lua:3"))
 		keys("za")
-		assert.equals("### ▸ src/b.lua:3", current())
+		assert.is_true(closed("src/b.lua:3"))
 	end)
 
 	it("za works from inside an expanded thread, not just on its header", function()
 		goto_thread("Why b?")
 		keys("za")
-		assert.equals("### ▸ src/a.lua:12", current())
+		assert.is_true(closed("src/a.lua:12"))
+	end)
+
+	it("/ finds text inside a folded resolved thread and opens it", function()
+		vim.api.nvim_win_set_cursor(0, { 1, 0 })
+		assert.is_true(closed("src/b.lua:3"))
+		keys("/Done<CR>")
+		assert.equals("Done", vim.api.nvim_get_current_line())
+		assert.is_false(closed("src/b.lua:3"))
+		assert.is_true(vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) == -1)
+		keys("<Esc>")
+		vim.cmd("nohlsearch")
+		view.rerender(session)
+		assert.is_false(closed("src/b.lua:3"))
+	end)
+
+	it("keeps other threads' folds as the user left them through a refresh", function()
+		goto_thread("src/b.lua:3")
+		keys("za")
+		goto_thread("src/a.lua:12")
+		keys("za")
+		view.refresh(session, { quiet = true })
+		helpers.wait_for(function()
+			return false
+		end, 50)
+		assert.is_false(closed("src/b.lua:3"))
+		assert.is_true(closed("src/a.lua:12"))
 	end)
 
 	it("offers Resolve on an open thread and Unresolve on a resolved one, collapsed or not", function()
@@ -243,37 +379,54 @@ describe("resolving in the PR buffer", function()
 		assert.is_false(vim.tbl_contains(menu_labels(), "Unresolve thread"))
 	end)
 
-	it("resolving collapses the thread, marks it resolved, and keeps the cursor on it", function()
+	it("resolving folds the thread, marks it resolved, and keeps the cursor on it", function()
 		goto_thread("Why b?")
 		actions.open(session)
 		opened_menu.items[1].action()
 		helpers.wait_for(function()
-			return current():match("▸") ~= nil
+			return #mutations == 1 and closed("src/a.lua:12")
 		end)
 		assert.same({ { id = "T1", resolved = true } }, mutations)
-		assert.equals("### ▸ src/a.lua:12", current())
-		assert.is_nil(helpers.find_row(lines(), "Why b?"))
+		assert.equals("### src/a.lua:12", current())
+		assert.truthy(helpers.find_row(lines(), "Why b?"))
 		assert.truthy(helpers.find_row(lines(), "## Review threads  0 open · 2 resolved"))
 		assert.matches("src/a.lua:12 resolved", notified[#notified].message)
 	end)
 
-	it("unresolving expands the thread again, even after a manual collapse", function()
+	it("resolving leaves the other threads' folds alone", function()
+		goto_thread("src/b.lua:3")
+		keys("za")
+		goto_thread("src/a.lua:12")
+		actions.open(session)
+		opened_menu.items[1].action()
+		helpers.wait_for(function()
+			return #mutations == 1 and closed("src/a.lua:12")
+		end)
+		assert.is_false(closed("src/b.lua:3"))
+	end)
+
+	it("unresolving opens the thread again, even after a manual collapse", function()
 		goto_thread("src/b.lua:3")
 		actions.open(session)
 		opened_menu.items[1].action()
 		helpers.wait_for(function()
-			return current():match("▾") ~= nil
+			return #mutations == 1 and not closed("src/b.lua:3")
 		end)
 		assert.same({ { id = "T2", resolved = false } }, mutations)
-		assert.truthy(helpers.find_row(lines(), "Done"))
 		assert.truthy(helpers.find_row(lines(), "## Review threads  2 open · 0 resolved"))
 	end)
 
-	it("Expand/Collapse thread from the menu toggles the fold", function()
+	it("Expand/Collapse thread from the menu folds the thread, wherever the cursor is", function()
 		goto_thread("src/b.lua:3")
 		actions.open(session)
+		vim.api.nvim_win_set_cursor(0, { 1, 0 })
 		opened_menu.items[2].action()
-		assert.equals("### ▾ src/b.lua:3", current())
+		assert.is_false(closed("src/b.lua:3"))
+		goto_thread("src/b.lua:3")
+		actions.open(session)
+		assert.equals("Collapse thread", menu_labels()[2])
+		opened_menu.items[2].action()
+		assert.is_true(closed("src/b.lua:3"))
 	end)
 
 	it("keeps unsaved description edits through a resolve", function()
@@ -295,7 +448,7 @@ describe("resolving in the PR buffer", function()
 		actions.open(session)
 		opened_menu.items[1].action()
 		helpers.wait_for(function()
-			return #mutations == 1 and current():match("▸") ~= nil
+			return #mutations == 1 and closed("src/a.lua:12")
 		end)
 		for _, r in ipairs(session.regions) do
 			if r.field == "body" then
@@ -314,7 +467,7 @@ describe("resolving in the PR buffer", function()
 		goto_thread("src/a.lua:12")
 		actions.open(session)
 		opened_menu.items[1].action()
-		assert.equals("### ▾ src/a.lua:12", current())
+		assert.is_false(closed("src/a.lua:12"))
 		assert.equals("Resource not accessible", notified[#notified].message)
 	end)
 end)

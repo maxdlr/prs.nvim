@@ -59,6 +59,46 @@ function M.bg(color)
 	return hl_cache[key]
 end
 
+local TINT_STRENGTH = 0.1
+
+---@param rgb integer
+---@return number r, number g, number b
+local function split_rgb(rgb)
+	return math.floor(rgb / 65536) % 256, math.floor(rgb / 256) % 256, rgb % 256
+end
+
+---@return integer rgb Background of the current colorscheme, or a neutral one
+local function base_background()
+	local ok, normal = pcall(vim.api.nvim_get_hl, 0, { name = "Normal", link = false })
+	if ok and normal and normal.bg then
+		return normal.bg
+	end
+	return vim.o.background == "light" and 0xffffff or 0x1e1e1e
+end
+
+-- Background-only group: `color` faintly mixed into the colorscheme's background, to
+-- tint a whole block without hurting the text's readability.
+---@param color string hex
+---@return string
+function M.tint(color)
+	local normalized = normalize_hex(color)
+	if not normalized then
+		return "Normal"
+	end
+	local key = "tint" .. normalized
+	if not hl_cache[key] then
+		local base_r, base_g, base_b = split_rgb(base_background())
+		local r, g, b = split_rgb(tonumber(normalized, 16))
+		local function mix(from, to)
+			return math.floor(from + (to - from) * TINT_STRENGTH + 0.5)
+		end
+		local mixed = string.format("#%02x%02x%02x", mix(base_r, r), mix(base_g, g), mix(base_b, b))
+		pcall(vim.api.nvim_set_hl, 0, "PrsTint" .. normalized, { bg = mixed })
+		hl_cache[key] = "PrsTint" .. normalized
+	end
+	return hl_cache[key]
+end
+
 -- Highlight groups are wiped by `:colorscheme`; recreate ours on the next use.
 vim.api.nvim_create_autocmd("ColorScheme", {
 	group = vim.api.nvim_create_augroup("prs_ui", { clear = true }),

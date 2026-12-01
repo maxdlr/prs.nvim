@@ -217,7 +217,7 @@ describe("PR buffer keystrokes", function()
 				opened = thread.id
 			end,
 		})
-		cursor(row_of("▾ src/a.lua:12") + 1, 0)
+		cursor(row_of("### src/a.lua:12") + 1, 0)
 		keys("gf")
 		helpers.wait_for(function()
 			return opened ~= nil

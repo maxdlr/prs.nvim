@@ -54,11 +54,17 @@ local LABEL_WIDTH = 11
 ---@field row integer
 ---@field thread PrsThread?
 
+---@class PrsFold
+---@field start_row integer
+---@field end_row integer
+---@field thread PrsThread
+
 ---@class PrsLayout
 ---@field lines string[]
 ---@field extmarks { line: integer, col: integer, opts: table }[]
 ---@field regions PrsRegionSpec[]
 ---@field sections PrsSection[]
+---@field folds PrsFold[] One per review thread: the rows to fold when it's collapsed
 
 ---@return string
 function M.border()
@@ -176,18 +182,59 @@ function M.summary(body)
 	return line
 end
 
+local THREAD_BORDER = "│ "
+local BOX_WIDTH = 72
+
+---@param thread PrsThread
+---@param collapsed boolean
+---@return { [1]: string, [2]: string? }[]
+local function thread_tags(thread, collapsed)
+	local style = M.thread_style(thread)
+	local tags = { { "  " } }
+	vim.list_extend(tags, ui.pill(style.icon .. " " .. style.text, style.color))
+	if thread.is_outdated then
+		table.insert(tags, { "  outdated", "DiagnosticWarn" })
+	end
+	local count = #thread.comments
+	table.insert(tags, { string.format("  %d comment%s", count, count == 1 and "" or "s"), "Comment" })
+	if collapsed then
+		local first = thread.comments[1]
+		if first then
+			table.insert(tags, { "  @" .. first.author .. ": " .. M.summary(first.body), "Comment" })
+		end
+	end
+	table.insert(tags, { collapsed and "  za expand" or "  za collapse", "NonText" })
+	return tags
+end
+
+-- What a closed fold shows in place of a thread (the fold line hides the header's
+-- extmarks, so the border, marker and tags are rebuilt here).
+---@param thread PrsThread
+---@return { [1]: string, [2]: string }[]
+function M.fold_chunks(thread)
+	local hl = ui.fg(M.thread_style(thread).color)
+	local chunks = {
+		{ THREAD_BORDER, hl },
+		{ "### ", "Normal" },
+		{ "▸ ", hl },
+		{ M.thread_location(thread), thread.is_resolved and "Comment" or "Normal" },
+	}
+	for _, chunk in ipairs(thread_tags(thread, true)) do
+		table.insert(chunks, { chunk[1], chunk[2] or "Normal" })
+	end
+	return chunks
+end
+
 ---@param pr PrsPullRequest
----@param opts { editable: boolean?, values: table<string, string>?, expanded: table<string, boolean>?, preview: boolean? }?
+---@param opts { editable: boolean?, values: table<string, string>?, preview: boolean? }?
 ---  editable: produce editable regions for the title and body.
 ---  values: field -> buffer text overriding the PR's (unsaved edits).
----  expanded: thread id -> the user's fold toggle (true: expanded, false: collapsed).
 ---  preview: skip the threads and conversation (list preview).
 ---@return PrsLayout
 function M.layout(pr, opts)
 	opts = opts or {}
 	local values = opts.values or {}
-	local expanded = opts.expanded or {}
-	local lines, extmarks, regions, sections = {}, {}, {}, {}
+	local lines, extmarks, regions, sections, folds = {}, {}, {}, {}, {}
 	local border = M.border()
 	local editable_hl = M.editable_border_hl()
 
@@ -195,12 +242,13 @@ function M.layout(pr, opts)
 		table.insert(extmarks, { line = row, col = col, opts = mark_opts })
 	end
 
-	local function border_mark(row, hl)
-		mark(row, 0, { virt_text = { { border, hl } }, virt_text_pos = "inline", right_gravity = false })
+	local function border_mark(row, hl, text)
+		mark(row, 0, { virt_text = { { text or border, hl } }, virt_text_pos = "inline", right_gravity = false })
 	end
 
 	-- Appends a line built from { text, hl? } chunks; returns its row.
-	local function add(chunks, border_hl)
+	-- `box`: { border: string, tint: string } to draw the line as part of a thread's box.
+	local function add(chunks, border_hl, box)
 		local text, col = {}, 0
 		local row = #lines
 		for _, chunk in ipairs(chunks) do
@@ -212,7 +260,10 @@ function M.layout(pr, opts)
 		end
 		table.insert(lines, table.concat(text))
 		if border_hl then
-			border_mark(row, border_hl)
+			border_mark(row, border_hl, box and box.border)
+		end
+		if box then
+			mark(row, 0, { line_hl_group = box.tint })
 		end
 		return row
 	end
@@ -363,7 +414,7 @@ function M.layout(pr, opts)
 	blank()
 
 	if opts.preview then
-		return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+		return { lines = lines, extmarks = extmarks, regions = regions, sections = sections, folds = folds }
 	end
 
 	-- Review threads -----------------------------------------------------------------
@@ -388,49 +439,38 @@ function M.layout(pr, opts)
 	end
 
 	for _, thread in ipairs(pr.threads) do
-		local collapsed = M.thread_collapsed(thread, expanded)
 		local style = M.thread_style(thread)
 		local thread_hl = ui.fg(style.color)
+		local box = { border = THREAD_BORDER, tint = ui.tint(style.color) }
+		local rule = string.rep("─", BOX_WIDTH)
 
-		-- Header: fold marker + location. A resolved thread's location is dimmed, so
-		-- the open ones stand out when scanning the section.
+		-- The whole thread is always in the buffer, so `/` finds text in collapsed ones;
+		-- collapsing is a closed fold (see prs.view). A resolved thread's location is
+		-- dimmed, so the open ones stand out when scanning the section.
 		local header_row = add({
 			{ "### " },
-			{ collapsed and "▸ " or "▾ ", thread_hl },
 			{ M.thread_location(thread), thread.is_resolved and "Comment" or nil },
-		}, thread_hl)
+		}, thread_hl, box)
 		table.insert(sections, { kind = "thread", row = header_row, thread = thread })
+		mark(header_row, 4, { virt_text = { { "▾ ", thread_hl } }, virt_text_pos = "inline" })
+		mark(header_row, 0, { virt_text = thread_tags(thread, false), virt_text_pos = "eol" })
+		mark(header_row, 0, { virt_lines = { { { "╭" .. rule, thread_hl } } }, virt_lines_above = true })
 
-		local tags = { { "  " } }
-		vim.list_extend(tags, ui.pill(style.icon .. " " .. style.text, style.color))
-		if thread.is_outdated then
-			table.insert(tags, { "  outdated", "DiagnosticWarn" })
+		add({ { "```diff" } }, thread_hl, box)
+		for _, hunk_line in ipairs(M.hunk_tail(thread.diff_hunk, config.options.threads.hunk_lines)) do
+			add({ { hunk_line } }, thread_hl, box)
 		end
-		local count = #thread.comments
-		table.insert(tags, { string.format("  %d comment%s", count, count == 1 and "" or "s"), "Comment" })
-		if collapsed then
-			local first = thread.comments[1]
-			if first then
-				table.insert(tags, { "  @" .. first.author .. ": " .. M.summary(first.body), "Comment" })
+		add({ { "```" } }, thread_hl, box)
+		for _, comment in ipairs(thread.comments) do
+			add({}, thread_hl, box)
+			add({ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }, thread_hl, box)
+			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
+				add({ { body_line } }, thread_hl, box)
 			end
 		end
-		table.insert(tags, { collapsed and "  za expand" or "  za collapse", "NonText" })
-		mark(header_row, 0, { virt_text = tags, virt_text_pos = "eol" })
-
-		if not collapsed then
-			add({ { "```diff" } }, thread_hl)
-			for _, hunk_line in ipairs(M.hunk_tail(thread.diff_hunk, config.options.threads.hunk_lines)) do
-				add({ { hunk_line } }, thread_hl)
-			end
-			add({ { "```" } }, thread_hl)
-			for _, comment in ipairs(thread.comments) do
-				add({}, thread_hl)
-				add({ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }, thread_hl)
-				for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
-					add({ { body_line } }, thread_hl)
-				end
-			end
-		end
+		local last_row = #lines - 1
+		mark(last_row, 0, { virt_lines = { { { "╰" .. rule, thread_hl } } } })
+		table.insert(folds, { start_row = header_row, end_row = last_row, thread = thread })
 		blank()
 	end
 
@@ -458,7 +498,7 @@ function M.layout(pr, opts)
 		blank()
 	end
 
-	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections, folds = folds }
 end
 
 ---@param buf integer

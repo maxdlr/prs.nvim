@@ -47,28 +47,22 @@ describe("render.layout", function()
 		assert.truthy(helpers.find_row(lines, "https://github.com/owner/repo/pull/7"))
 	end)
 
-	it("shows open threads with their hunk and comments, resolved ones collapsed", function()
+	it("shows every thread with its hunk and comments", function()
 		local layout = render.layout(helpers.pr())
 		local lines = layout.lines
 		assert.truthy(helpers.find_row(lines, "## Review threads"))
-		local open = helpers.find_row(lines, "### ▾ src/a.lua:12")
+		local open = helpers.find_row(lines, "### src/a.lua:12")
 		assert.truthy(open)
 		assert.equals("```diff", lines[open + 2])
 		assert.truthy(helpers.find_row(lines, "Why b?"))
-		assert.truthy(helpers.find_row(lines, "### ▸ src/b.lua:3"))
-		assert.is_nil(helpers.find_row(lines, "Done"))
+		assert.truthy(helpers.find_row(lines, "### src/b.lua:3"))
+		assert.truthy(helpers.find_row(lines, "Done"))
 
 		local thread_sections = vim.tbl_filter(function(s)
 			return s.kind == "thread"
 		end, layout.sections)
 		assert.equals(2, #thread_sections)
 		assert.equals(open, thread_sections[1].row)
-	end)
-
-	it("expands a resolved thread on request", function()
-		local lines = render.layout(helpers.pr(), { expanded = { T2 = true } }).lines
-		assert.truthy(helpers.find_row(lines, "### ▾ src/b.lua:3"))
-		assert.truthy(helpers.find_row(lines, "Done"))
 	end)
 
 	it("lists the conversation", function()

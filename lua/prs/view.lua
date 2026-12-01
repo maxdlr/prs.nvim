@@ -89,17 +89,55 @@ local function update_gate(session)
 	end
 end
 
+local FOLDTEXT = "v:lua.require'prs.view'.foldtext()"
+
+-- Threads are manual folds over their rows: closed = collapsed. Manual, so the user's
+-- own `zo`/`zc` survive until the next render, which re-reads them (capture_folds).
+---@param win integer
+---@param session PrsSession
+local function apply_folds_in(win, session)
+	vim.api.nvim_win_call(win, function()
+		vim.wo[win].foldmethod = "manual"
+		vim.wo[win].foldenable = true
+		vim.wo[win].foldtext = FOLDTEXT
+		vim.wo[win].foldminlines = 0
+		if not vim.wo[win].winhighlight:find("Folded:", 1, true) then
+			vim.opt_local.winhighlight:append("Folded:Normal")
+		end
+		vim.opt_local.fillchars:append({ fold = " " })
+		vim.cmd("normal! zE")
+		for _, fold in ipairs(session.folds or {}) do
+			vim.cmd(string.format("%d,%dfold", fold.start_row + 1, fold.end_row + 1))
+			if not render.thread_collapsed(fold.thread, session.expanded) then
+				vim.cmd(string.format("%dfoldopen", fold.start_row + 1))
+			end
+		end
+	end)
+end
+
+---@param session PrsSession
+local function apply_folds(session)
+	for _, win in ipairs(vim.fn.win_findbuf(session.buf)) do
+		apply_folds_in(win, session)
+	end
+end
+
 ---@param session PrsSession
 ---@param pr PrsPullRequest
----@param opts { values: table<string, string>?, preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean? }?
+---@param opts { values: table<string, string>?, preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean?, capture: boolean? }?
 ---  values: buffer text per field, overriding the PR's values.
 ---  preserve_dirty: keep the text of fields with unsaved edits instead of the PR's.
 ---  keep_undo: join the re-render with the previous undo step (restores after a
 ---    read-only violation) instead of clearing the undo history (fresh data from
 ---    GitHub: undoing past it would re-send stale text).
 ---  keep_baseline: don't reset baselines from `pr` (it isn't newer data).
+---  capture: false to skip reading the threads' fold state first (the caller just set
+---    `session.expanded` to what it wants).
 local function render_into(session, pr, opts)
 	opts = opts or {}
+	if opts.capture ~= false then
+		M.capture_folds(session)
+	end
 	local buf = session.buf
 	local values = opts.values or {}
 	if opts.preserve_dirty then
@@ -111,7 +149,7 @@ local function render_into(session, pr, opts)
 		end
 	end
 
-	local layout = render.layout(pr, { editable = true, values = values, expanded = session.expanded })
+	local layout = render.layout(pr, { editable = true, values = values })
 	local row, col = current_cursor(session)
 
 	session.rendering = true
@@ -147,6 +185,8 @@ local function render_into(session, pr, opts)
 		end
 	end
 	session.pr = pr
+	session.folds = layout.folds
+	apply_folds(session)
 	session.static = regions.static_text(buf, session.regions)
 	regions.decorate(buf, session.regions)
 
@@ -253,6 +293,67 @@ local function section_row(session, section)
 	return pos[1]
 end
 
+---@return integer? win A window showing the session's buffer, the current one first
+local function window_of(session)
+	local wins = vim.fn.win_findbuf(session.buf)
+	if vim.tbl_contains(wins, vim.api.nvim_get_current_win()) then
+		return vim.api.nvim_get_current_win()
+	end
+	return wins[1]
+end
+
+-- Reads which threads are open or closed in the window into `session.expanded`, so a
+-- re-render (or the <CR> menu) starts from what the user sees.
+---@param session PrsSession
+function M.capture_folds(session)
+	local win = window_of(session)
+	if not win then
+		return
+	end
+	local expanded = {}
+	vim.api.nvim_win_call(win, function()
+		for _, section in ipairs(session.sections or {}) do
+			local row = section.kind == "thread" and section_row(session, section)
+			if row then
+				expanded[section.thread.id] = vim.fn.foldclosed(row + 1) == -1
+			end
+		end
+	end)
+	session.expanded = expanded
+end
+
+-- Opens or closes one thread's fold, wherever the cursor is.
+---@param session PrsSession
+---@param thread_id string
+---@param open boolean
+function M.set_thread_open(session, thread_id, open)
+	session.expanded[thread_id] = open
+	for _, win in ipairs(vim.fn.win_findbuf(session.buf)) do
+		vim.api.nvim_win_call(win, function()
+			for _, section in ipairs(session.sections) do
+				if section.thread and section.thread.id == thread_id then
+					pcall(vim.cmd, string.format("%d%s", section_row(session, section) + 1, open and "foldopen" or "foldclose"))
+				end
+			end
+		end)
+	end
+end
+
+-- 'foldtext' of a closed thread: the header as it looks when collapsed.
+---@return table
+function M.foldtext()
+	local session = sessions[vim.api.nvim_get_current_buf()]
+	if session then
+		local start = vim.v.foldstart - 1
+		for _, section in ipairs(session.sections) do
+			if section.kind == "thread" and section_row(session, section) == start then
+				return render.fold_chunks(section.thread)
+			end
+		end
+	end
+	return { { vim.fn.foldtext() } }
+end
+
 -- The section the cursor is in (the last one starting at or above it).
 ---@param session PrsSession
 ---@return table? section { kind, thread? }
@@ -303,15 +404,16 @@ local function jump_thread(session, direction)
 	notify.notify("Threads", direction > 0 and "no next thread" or "no previous thread", vim.log.levels.INFO)
 end
 
--- Re-renders from the PR already loaded (no fetch), e.g. after a fold toggle or a
--- thread state change. With `thread_id`, the cursor lands on that thread's header.
+-- Re-renders from the PR already loaded (no fetch), e.g. after a thread state change.
+-- With `thread_id`, the cursor lands on that thread's header.
 ---@param session PrsSession
 ---@param thread_id string?
-function M.rerender(session, thread_id)
+---@param opts { capture: boolean? }?
+function M.rerender(session, thread_id, opts)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
-	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true })
+	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true, capture = (opts or {}).capture })
 	if not thread_id or vim.api.nvim_get_current_buf() ~= session.buf then
 		return
 	end
@@ -320,19 +422,6 @@ function M.rerender(session, thread_id)
 			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
 		end
 	end
-end
-
--- Expands or collapses the thread under the cursor.
----@param session PrsSession
----@return boolean toggled false when the cursor isn't on a thread
-function M.toggle_thread(session)
-	local thread = M.thread_at_cursor(session)
-	if not thread then
-		return false
-	end
-	session.expanded[thread.id] = render.thread_collapsed(thread, session.expanded)
-	M.rerender(session, thread.id)
-	return true
 end
 
 -- Moves the cursor into a field's region and starts insert mode there.
@@ -426,13 +515,6 @@ local function set_keymaps(session)
 		jump_thread(session, -1)
 	end, "Previous review thread")
 
-	-- Not an expr mapping: those can't change the buffer (textlock).
-	map("n", "za", function()
-		if not M.toggle_thread(session) then
-			pcall(vim.cmd, "normal! za")
-		end
-	end, "Expand/collapse review thread")
-
 	-- The title is a single line.
 	local function guard_single_line(key)
 		return function()
@@ -509,6 +591,14 @@ local function set_autocmds(session)
 	end)
 	on({ "BufUnload", "BufWipeout" }, function()
 		close_session(session)
+	end)
+	on("BufWinEnter", function()
+		apply_folds_in(vim.api.nvim_get_current_win(), session)
+	end)
+	on("BufWinLeave", function()
+		if not session.closed then
+			M.capture_folds(session)
+		end
 	end)
 end
 
