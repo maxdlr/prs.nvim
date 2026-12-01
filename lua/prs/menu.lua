@@ -56,7 +56,7 @@ end
 
 ---@param title string
 ---@param items PrsMenuItem[]
----@param opts { border_color: string?, on_cancel: fun()? }?
+---@param opts { border_color: string?, on_cancel: fun()?, focus: integer? }? focus: 1-based index of the row the cursor starts on
 function M.open(title, items, opts)
 	opts = opts or {}
 	local picker_items = {}
@@ -103,12 +103,34 @@ function M.open(title, items, opts)
 			picker:close()
 			vim.schedule(item.menu_item.action)
 		end,
+		on_show = function(picker)
+			if opts.focus then
+				picker.list:view(opts.focus)
+			end
+		end,
 		on_close = function()
 			if not confirmed and opts.on_cancel then
 				vim.schedule(opts.on_cancel)
 			end
 		end,
 	})
+end
+
+---Confirmation modal: `lines` explain what happens, the cursor starts on "Cancel" so
+---a stray <CR> never confirms.
+---@param title string
+---@param lines string[]
+---@param confirm_label string
+---@param on_confirm fun()
+function M.confirm(title, lines, confirm_label, on_confirm)
+	local items = {}
+	for _, line in ipairs(lines) do
+		table.insert(items, { label = line, action = false })
+	end
+	table.insert(items, { label = "───────────", action = false })
+	table.insert(items, { icon = "", label = "Cancel", color = "#8B949E", action = function() end })
+	table.insert(items, { icon = "", label = confirm_label, color = "#F85149", action = on_confirm })
+	M.open(title, items, { focus = #lines + 2 })
 end
 
 ---@class PrsChoice

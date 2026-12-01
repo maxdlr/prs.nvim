@@ -70,6 +70,8 @@ query($owner: String!, $name: String!, $number: Int!) {
 ---@field name string
 ---@field state 'success'|'failure'|'pending'|'skipped'
 ---@field url string?
+---@field run_id string? GitHub Actions workflow run, when the check is an Actions job
+---@field job_id string?
 
 ---@class PrsPullRequest
 ---@field repo string owner/name
@@ -142,7 +144,14 @@ local function normalize_check(node)
 	if node.status == "COMPLETED" then
 		state = CHECK_RUN_STATES[node.conclusion] or "failure"
 	end
-	return { name = node.name, state = state, url = node.detailsUrl }
+	local url = node.detailsUrl
+	return {
+		name = node.name,
+		state = state,
+		url = url,
+		run_id = url and url:match("/actions/runs/(%d+)") or nil,
+		job_id = url and url:match("/actions/runs/%d+/job/(%d+)") or nil,
+	}
 end
 
 ---@param raw table GraphQL pullRequest node
@@ -371,6 +380,77 @@ end
 function M.set_draft(repo, number, draft, callback)
 	local args = draft and { "ready", "--undo" } or { "ready" }
 	gh.run(pr_args(repo, number, args), nil, function(_, err)
+		callback(err == nil, err)
+	end)
+end
+
+---Log of one Actions check: the failed steps only when the check failed, the whole job
+---otherwise. Needs `check.run_id`.
+---@param check PrsCheck
+---@param callback fun(log: string?, err: PrsError?)
+function M.check_log(repo, check, callback)
+	local args = { "run", "view", check.run_id, "-R", repo }
+	if check.job_id then
+		vim.list_extend(args, { "--job", check.job_id })
+	end
+	table.insert(args, check.state == "failure" and "--log-failed" or "--log")
+	gh.run(args, nil, callback)
+end
+
+---Re-runs the failed jobs of a workflow run; jobs that passed are kept.
+function M.rerun_failed(repo, run_id, callback)
+	gh.run({ "run", "rerun", run_id, "-R", repo, "--failed" }, nil, function(_, err)
+		callback(err == nil, err)
+	end)
+end
+
+local MERGE_METHODS_QUERY = [[
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
+}
+]]
+
+---@alias PrsMergeMethod 'merge'|'squash'|'rebase'
+
+---Merge methods the repo allows, in the order merge, squash, rebase. Not cached:
+---repo settings can change during a session.
+---@param callback fun(methods: PrsMergeMethod[]?, err: PrsError?)
+function M.merge_methods(repo, callback)
+	local owner, name = split_repo(repo)
+	gh.graphql(MERGE_METHODS_QUERY, { owner = owner, name = name }, function(data, err)
+		if err then
+			callback(nil, err)
+			return
+		end
+		local settings = data and data.repository
+		if not settings then
+			callback(nil, { category = "Not Found", message = "can't read the merge settings of " .. repo })
+			return
+		end
+		local methods = {}
+		if settings.mergeCommitAllowed then
+			table.insert(methods, "merge")
+		end
+		if settings.squashMergeAllowed then
+			table.insert(methods, "squash")
+		end
+		if settings.rebaseMergeAllowed then
+			table.insert(methods, "rebase")
+		end
+		callback(methods, nil)
+	end)
+end
+
+---Merges on GitHub only: never deletes the branch, never touches the local clone.
+---@param method PrsMergeMethod
+function M.merge(repo, number, method, callback)
+	gh.run(pr_args(repo, number, { "merge", "--" .. method }), nil, function(_, err)
+		callback(err == nil, err)
+	end)
+end
+
+function M.close(repo, number, callback)
+	gh.run(pr_args(repo, number, { "close" }), nil, function(_, err)
 		callback(err == nil, err)
 	end)
 end

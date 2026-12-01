@@ -109,6 +109,51 @@ describe("menu.open", function()
 	end)
 end)
 
+describe("menu.confirm", function()
+	before_each(function()
+		helpers.snacks()
+	end)
+
+	after_each(function()
+		helpers.close_pickers()
+	end)
+
+	local function cursor_label(picker)
+		return picker:current().menu_item.label
+	end
+
+	it("starts on Cancel, so <CR> alone confirms nothing", function()
+		local confirmed = false
+		menu.confirm("Merge #7", { "Explains what happens." }, "Yes, merge", function()
+			confirmed = true
+		end)
+		local picker = helpers.picker(4)
+		helpers.wait_for(function()
+			return picker:current() and cursor_label(picker) == "Cancel"
+		end)
+		assert.equals("Cancel", cursor_label(picker))
+		helpers.picker_action(picker, "confirm")
+		vim.wait(50)
+		assert.is_false(confirmed)
+	end)
+
+	it("runs the action only when the confirm row is chosen", function()
+		local confirmed = false
+		menu.confirm("Merge #7", { "Explains what happens." }, "Yes, merge", function()
+			confirmed = true
+		end)
+		local picker = helpers.picker(4)
+		helpers.pick_item(picker, function(i)
+			return i.menu_item.label
+		end, "Yes, merge")
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return confirmed
+		end)
+		assert.is_true(confirmed)
+	end)
+end)
+
 describe("menu.choose", function()
 	local choices = {
 		{ value = "alice", label = "@alice" },

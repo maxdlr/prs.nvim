@@ -170,6 +170,99 @@ describe("pr writes", function()
 		assert.same({ "gh", "pr", "ready", "7", "-R", "owner/repo" }, calls[2].cmd)
 	end)
 
+	it("merges and closes with gh pr, never deleting the branch", function()
+		local n = 0
+		local function bump()
+			n = n + 1
+		end
+		pr_api.merge("owner/repo", 7, "squash", bump)
+		pr_api.close("owner/repo", 7, bump)
+		helpers.wait_for(function()
+			return n == 2
+		end)
+		assert.same({ "gh", "pr", "merge", "7", "-R", "owner/repo", "--squash" }, calls[1].cmd)
+		assert.same({ "gh", "pr", "close", "7", "-R", "owner/repo" }, calls[2].cmd)
+	end)
+
+	it("lists the merge methods the repo allows", function()
+		restore()
+		local stub_calls
+		stub_calls, restore = helpers.stub_system(function()
+			return {
+				stdout = vim.json.encode({
+					data = { repository = { mergeCommitAllowed = false, squashMergeAllowed = true, rebaseMergeAllowed = true } },
+				}),
+			}
+		end)
+		local methods
+		pr_api.merge_methods("owner/repo", function(got)
+			methods = got
+		end)
+		helpers.wait_for(function()
+			return methods ~= nil
+		end)
+		assert.same({ "squash", "rebase" }, methods)
+		assert.truthy(stub_calls[1].cmd[1] == "gh")
+	end)
+
+	it("reads the Actions run and job from a check's link", function()
+		local pr = pr_api.normalize(
+			raw({
+				commits = {
+					nodes = {
+						{
+							commit = {
+								statusCheckRollup = {
+									contexts = {
+										nodes = {
+											{
+												__typename = "CheckRun",
+												name = "ci",
+												status = "COMPLETED",
+												conclusion = "FAILURE",
+												detailsUrl = "https://github.com/owner/repo/actions/runs/123/job/456",
+											},
+											{ __typename = "StatusContext", context = "deploy", state = "SUCCESS", targetUrl = "https://x" },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}),
+			"owner/repo"
+		)
+		assert.equals("123", pr.checks[1].run_id)
+		assert.equals("456", pr.checks[1].job_id)
+		assert.is_nil(pr.checks[2].run_id)
+	end)
+
+	it("fetches a failed check's failed steps, and a passing one's whole job", function()
+		local done = 0
+		local function bump()
+			done = done + 1
+		end
+		pr_api.check_log("owner/repo", { state = "failure", run_id = "123", job_id = "456" }, bump)
+		pr_api.check_log("owner/repo", { state = "success", run_id = "123" }, bump)
+		helpers.wait_for(function()
+			return done == 2
+		end)
+		assert.same({ "gh", "run", "view", "123", "-R", "owner/repo", "--job", "456", "--log-failed" }, calls[1].cmd)
+		assert.same({ "gh", "run", "view", "123", "-R", "owner/repo", "--log" }, calls[2].cmd)
+	end)
+
+	it("re-runs only the failed jobs of a run", function()
+		local ok
+		pr_api.rerun_failed("owner/repo", "123", function(result)
+			ok = result
+		end)
+		helpers.wait_for(function()
+			return ok ~= nil
+		end)
+		assert.same({ "gh", "run", "rerun", "123", "-R", "owner/repo", "--failed" }, calls[1].cmd)
+	end)
+
 	it("reports gh's stderr as the error", function()
 		restore()
 		restore = helpers.stub(gh, {
