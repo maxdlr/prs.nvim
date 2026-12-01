@@ -199,12 +199,14 @@ describe("PR actions", function()
 			assert.falsy(vim.tbl_contains(labels(), "Convert to draft"))
 		end)
 
-		it("never offers merging or closing", function()
+		it("offers merge and close only on open PRs", function()
 			actions.open(session)
-			for _, label in ipairs(labels()) do
-				assert.is_nil(label:lower():match("merge"))
-				assert.is_nil(label:lower():match("close"))
-			end
+			assert.truthy(vim.tbl_contains(labels(), "Merge…"))
+			assert.truthy(vim.tbl_contains(labels(), "Close PR…"))
+			session.pr.state = "MERGED"
+			actions.open(session)
+			assert.falsy(vim.tbl_contains(labels(), "Merge…"))
+			assert.falsy(vim.tbl_contains(labels(), "Close PR…"))
 		end)
 
 		it("leads with the thread's actions when the cursor is on a thread", function()
@@ -220,6 +222,102 @@ describe("PR actions", function()
 				{ opened.items[1].label, opened.items[2].label, opened.items[3].label }
 			)
 			assert.equals("src/a.lua:12", opened.items[1].desc)
+		end)
+	end)
+
+	describe("merge and close", function()
+		local confirms, writes
+
+		before_each(function()
+			confirms, writes = {}, {}
+			stub(menu, {
+				confirm = function(title, lines, label, on_confirm)
+					table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
+				end,
+			})
+			stub(pr_api, {
+				merge_methods = function(_, cb)
+					cb({ "merge", "squash" }, nil)
+				end,
+				merge = function(_, number, method, cb)
+					table.insert(writes, { kind = "merge", number = number, method = method })
+					cb(true, nil)
+				end,
+				close = function(_, number, cb)
+					table.insert(writes, { kind = "close", number = number })
+					cb(true, nil)
+				end,
+			})
+		end)
+
+		it("offers the repo's allowed methods, merge commit first, and writes nothing before confirming", function()
+			next_choice = { "squash" }
+			actions.merge(session)
+			assert.same({ "merge", "squash" }, values(choose_calls[1].choices))
+			assert.equals(1, #confirms)
+			assert.matches("squash", confirms[1].lines[2])
+			assert.equals(0, #writes)
+			confirms[1].on_confirm()
+			assert.same({ { kind = "merge", number = 7, method = "squash" } }, writes)
+			assert.equals(1, refreshed)
+		end)
+
+		it("skips the method choice when the repo allows a single one", function()
+			restores[#restores + 1] = helpers.stub(pr_api, {
+				merge_methods = function(_, cb)
+					cb({ "rebase" }, nil)
+				end,
+			})
+			actions.merge(session)
+			assert.equals(0, #choose_calls)
+			assert.matches("rebase", confirms[1].lines[2])
+		end)
+
+		it("does nothing when the method choice is dismissed", function()
+			next_choice = {}
+			actions.merge(session)
+			assert.equals(0, #confirms)
+		end)
+
+		it("reports a repo with no merge method", function()
+			restores[#restores + 1] = helpers.stub(pr_api, {
+				merge_methods = function(_, cb)
+					cb({}, nil)
+				end,
+			})
+			actions.merge(session)
+			assert.equals(0, #confirms)
+			assert.matches("no merge method", notified[#notified].message)
+		end)
+
+		it("refuses to merge or close a PR whose head is protected", function()
+			session.pr.head = "main"
+			actions.merge(session)
+			actions.close(session)
+			assert.equals(0, #confirms)
+			assert.equals(0, #choose_calls)
+			assert.matches("protected", notified[#notified].message)
+		end)
+
+		it("closes only after confirming", function()
+			actions.close(session)
+			assert.equals(0, #writes)
+			confirms[1].on_confirm()
+			assert.same({ { kind = "close", number = 7 } }, writes)
+			assert.equals(1, refreshed)
+		end)
+
+		it("reports a failed merge and doesn't refresh", function()
+			restores[#restores + 1] = helpers.stub(pr_api, {
+				merge = function(_, _, _, cb)
+					cb(false, { category = "gh pr", message = "not mergeable" })
+				end,
+			})
+			next_choice = { "merge" }
+			actions.merge(session)
+			confirms[1].on_confirm()
+			assert.equals(0, refreshed)
+			assert.equals("not mergeable", notified[#notified].message)
 		end)
 	end)
 
@@ -254,6 +352,83 @@ describe("PR actions", function()
 			opened.items[1].action()
 			restore()
 			assert.equals("u2", url)
+		end)
+
+		it("offers logs, re-run and browser for a failed Actions check, re-running only after confirming", function()
+			local confirms, reruns, logs = {}, {}, {}
+			stub(menu, {
+				confirm = function(title, lines, label, on_confirm)
+					table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
+				end,
+			})
+			stub(pr_api, {
+				check_log = function(_, check, cb)
+					table.insert(logs, check.run_id)
+					cb("a log", nil)
+				end,
+				rerun_failed = function(_, run_id, cb)
+					table.insert(reruns, run_id)
+					cb(true, nil)
+				end,
+			})
+			local shown
+			stub(actions, {
+				show_log = function(_, log)
+					shown = log
+				end,
+			})
+			local check = { name = "ci", state = "failure", url = "https://x/actions/runs/9/job/1", run_id = "9", job_id = "1" }
+			actions.check_menu(session, check)
+			assert.same(
+				{ "Show failed log", "Re-run failed jobs…", "Open in browser" },
+				vim.tbl_map(function(i)
+					return i.label
+				end, opened.items)
+			)
+			opened.items[1].action()
+			assert.same({ "9" }, logs)
+			assert.equals("a log", shown)
+
+			opened.items[2].action()
+			assert.equals(0, #reruns)
+			assert.matches("run 9", confirms[1].lines[1])
+			confirms[1].on_confirm()
+			assert.same({ "9" }, reruns)
+			assert.equals(1, refreshed)
+		end)
+
+		it("offers no re-run for a passing Actions check", function()
+			actions.check_menu(session, { name = "ci", state = "success", url = "u", run_id = "9" })
+			assert.same({ "Show log", "Open in browser" }, vim.tbl_map(function(i)
+				return i.label
+			end, opened.items))
+		end)
+
+		it("reports a log that can't be fetched", function()
+			stub(pr_api, {
+				check_log = function(_, _, cb)
+					cb(nil, { category = "gh run", message = "log expired" })
+				end,
+			})
+			actions.check_menu(session, { name = "ci", state = "failure", url = "u", run_id = "9" })
+			opened.items[1].action()
+			assert.equals("log expired", notified[#notified].message)
+		end)
+
+		it("shows a log in a read-only scratch buffer, truncated to its last lines", function()
+			local lines = {}
+			for i = 1, 6000 do
+				lines[i] = "line " .. i
+			end
+			actions.show_log({ name = "ci" }, table.concat(lines, "\n"))
+			local buf = vim.api.nvim_get_current_buf()
+			local shown = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+			assert.matches("truncated", shown[1])
+			assert.equals("line 6000", shown[#shown])
+			assert.equals(5001, #shown)
+			assert.is_false(vim.bo[buf].modifiable)
+			assert.equals("nofile", vim.bo[buf].buftype)
+			vim.cmd("close")
 		end)
 
 		it("says so when there are no checks", function()

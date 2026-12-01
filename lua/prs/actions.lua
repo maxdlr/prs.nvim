@@ -171,6 +171,82 @@ function M.toggle_draft(session)
 	)
 end
 
+local MERGE_METHODS = {
+	merge = { label = "Merge commit", desc = "keeps every commit, adds a merge commit", phrase = "a merge commit" },
+	squash = { label = "Squash and merge", desc = "one single commit on the base", phrase = "a squash commit" },
+	rebase = { label = "Rebase and merge", desc = "replays the commits, no merge commit", phrase = "a rebase" },
+}
+
+---Refuses to touch a PR whose head is a protected branch.
+---@param pr PrsPullRequest
+---@return boolean blocked
+local function blocked_by_protection(pr)
+	if not config.is_protected(pr.head) then
+		return false
+	end
+	notify.notify("Protected", pr.head .. " is a protected branch: not allowed", vim.log.levels.WARN)
+	return true
+end
+
+---@param session PrsSession
+---@param method PrsMergeMethod
+local function confirm_merge(session, method)
+	local pr = session.pr
+	menu.confirm(string.format("Merge #%d", pr.number), {
+		string.format("Merges \"%s\"", pr.title),
+		string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
+		"The PR can't be reopened as merged: this can't be undone from here.",
+		"Your branch (remote and local) is left as it is.",
+	}, "Yes, merge", function()
+		pr_api.merge(pr.repo, pr.number, method, after_write(session, "merged into " .. pr.base))
+	end)
+end
+
+---Picks the merge method among those the repo allows, then asks for confirmation.
+---@param session PrsSession
+function M.merge(session)
+	local pr = session.pr
+	if blocked_by_protection(pr) then
+		return
+	end
+	pr_api.merge_methods(pr.repo, function(methods, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		if #methods == 0 then
+			notify.notify("Merge", pr.repo .. " allows no merge method", vim.log.levels.WARN)
+			return
+		end
+		if #methods == 1 then
+			confirm_merge(session, methods[1])
+			return
+		end
+		local choices = vim.tbl_map(function(method)
+			return { value = method, label = MERGE_METHODS[method].label, desc = MERGE_METHODS[method].desc }
+		end, methods)
+		menu.choose("Merge method", choices, {}, function(chosen)
+			if chosen[1] then
+				confirm_merge(session, chosen[1])
+			end
+		end)
+	end)
+end
+
+---@param session PrsSession
+function M.close(session)
+	local pr = session.pr
+	if blocked_by_protection(pr) then
+		return
+	end
+	menu.confirm(string.format("Close #%d", pr.number), {
+		string.format("Closes \"%s\" without merging it.", pr.title),
+		"Nothing is deleted: the PR can be reopened on GitHub later.",
+	}, "Yes, close", function()
+		pr_api.close(pr.repo, pr.number, after_write(session, "closed"))
+	end)
+end
+
 ---@param session PrsSession
 function M.checks(session)
 	local pr = session.pr
@@ -201,13 +277,104 @@ function M.checks(session)
 			color = icon[2],
 			desc = check.url and "" or "(no link)",
 			action = function()
-				if check.url then
-					vim.ui.open(check.url)
-				end
+				M.check_menu(session, check)
 			end,
 		})
 	end
-	menu.open("Checks · <CR> open in browser", items)
+	menu.open("Checks", items)
+end
+
+local MAX_LOG_LINES = 5000
+
+---Shows a check's log in a read-only scratch split; `q` closes it.
+---@param check PrsCheck
+---@param log string
+function M.show_log(check, log)
+	local lines = vim.split(vim.trim(log), "\n", { plain = true })
+	if #lines > MAX_LOG_LINES then
+		local kept = vim.list_slice(lines, #lines - MAX_LOG_LINES + 1)
+		table.insert(kept, 1, string.format("[prs] log truncated to its last %d lines", MAX_LOG_LINES))
+		lines = kept
+	end
+	vim.cmd("botright new")
+	local buf = vim.api.nvim_get_current_buf()
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.bo[buf].buftype = "nofile"
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].swapfile = false
+	vim.bo[buf].filetype = "log"
+	vim.bo[buf].modifiable = false
+	pcall(vim.api.nvim_buf_set_name, buf, "prs-log: " .. check.name)
+	vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, desc = "Close the log" })
+	vim.cmd("normal! G")
+end
+
+---@param session PrsSession
+---@param check PrsCheck
+local function load_log(session, check)
+	notify.notify("Checks", "fetching the log of " .. check.name .. "…", vim.log.levels.INFO)
+	pr_api.check_log(session.pr.repo, check, function(log, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		if vim.trim(log or "") == "" then
+			notify.notify("Checks", "no log available for " .. check.name, vim.log.levels.WARN)
+			return
+		end
+		M.show_log(check, log)
+	end)
+end
+
+---@param session PrsSession
+---@param check PrsCheck
+local function confirm_rerun(session, check)
+	menu.confirm("Re-run " .. check.name, {
+		string.format("Re-runs the failed jobs of the workflow run behind \"%s\" (run %s).", check.name, check.run_id),
+		"Jobs that already passed are kept: only the failed ones start again.",
+		"Those checks go back to pending and use CI minutes.",
+	}, "Yes, re-run", function()
+		pr_api.rerun_failed(session.pr.repo, check.run_id, after_write(session, "re-running " .. check.name))
+	end)
+end
+
+---What can be done with one check: logs and re-run for GitHub Actions ones, else just
+---its page.
+---@param session PrsSession
+---@param check PrsCheck
+function M.check_menu(session, check)
+	if not check.run_id then
+		if check.url then
+			vim.ui.open(check.url)
+		end
+		return
+	end
+	local items = {
+		{
+			label = check.state == "failure" and "Show failed log" or "Show log",
+			color = "#86B7FF",
+			action = function()
+				load_log(session, check)
+			end,
+		},
+	}
+	if check.state == "failure" then
+		table.insert(items, {
+			label = "Re-run failed jobs…",
+			color = "#D29922",
+			action = function()
+				confirm_rerun(session, check)
+			end,
+		})
+	end
+	table.insert(items, {
+		label = "Open in browser",
+		color = "#6BFFFF",
+		action = function()
+			vim.ui.open(check.url)
+		end,
+	})
+	menu.open(check.name, items)
 end
 
 ---@param session PrsSession
@@ -342,6 +509,24 @@ function M.open(session)
 			action = function()
 				M.toggle_draft(session)
 			end,
+		})
+		vim.list_extend(items, {
+			{
+				icon = "",
+				label = "Merge…",
+				color = "#A371F7",
+				action = function()
+					M.merge(session)
+				end,
+			},
+			{
+				icon = "",
+				label = "Close PR…",
+				color = "#F85149",
+				action = function()
+					M.close(session)
+				end,
+			},
 		})
 	end
 

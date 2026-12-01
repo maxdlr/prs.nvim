@@ -60,6 +60,13 @@ function M.resume()
 	require("prs.launcher").resume()
 end
 
+---Short text for a statusline: the current branch's PR, e.g. `PR #12 ✗2 ●1 · 3 threads`.
+---Cheap and non-blocking, "" when there is nothing to show.
+---@return string
+function M.statusline()
+	return require("prs.statusline").get()
+end
+
 ---@return string[]
 function M.list_names()
 	return config.list_names()
