@@ -2,6 +2,7 @@
 -- the PR buffer and the list preview.
 
 local config = require("prs.config")
+local markup = require("prs.markup")
 local style = require("prs.style")
 local ui = require("prs.ui")
 
@@ -72,7 +73,7 @@ function Builder:border(row, hl, text)
 	self:mark(row, 0, { virt_text = { { text or section_border(), hl } }, virt_text_pos = "inline", right_gravity = false })
 end
 
----@param chunks { [1]: string, [2]: string? }[] text and highlight
+---@param chunks PrsChunk[]
 ---@param border_hl string?
 ---@param box { border: string, tint: string? }? draws the line as part of a thread's box
 ---@return integer row
@@ -81,8 +82,8 @@ function Builder:add(chunks, border_hl, box)
 	local row = #self.lines
 	for _, chunk in ipairs(chunks) do
 		table.insert(text, chunk[1])
-		if chunk[2] and #chunk[1] > 0 then
-			self:mark(row, col, { end_col = col + #chunk[1], hl_group = chunk[2] })
+		if (chunk[2] or chunk.url) and #chunk[1] > 0 then
+			self:mark(row, col, { end_col = col + #chunk[1], hl_group = chunk[2], url = chunk.url })
 		end
 		col = col + #chunk[1]
 	end
@@ -394,6 +395,23 @@ local function add_severity_pill(b, row, col, severity, pad)
 	b:mark(row, col, { virt_text = pill, virt_text_pos = "inline" })
 end
 
+---@param b PrsLayoutBuilder
+---@param comment PrsComment
+---@param border_hl string
+---@param box table?
+local function add_comment_body(b, comment, border_hl, box)
+	local lines = vim.split(comment.body, "\n", { plain = true })
+	local tables = markup.tables(lines)
+	for i, line in ipairs(lines) do
+		local row = b:add(tables[i] or { { line } }, border_hl, box)
+		local flag = comment.flags and comment.flags[i]
+		if flag then
+			-- After the list bullet, where GitHub draws its badge.
+			add_severity_pill(b, row, #(line:match("^%s*[-*+] ") or ""), flag, { after = " " })
+		end
+	end
+end
+
 -- The whole thread is always in the buffer, so `/` finds text in collapsed ones:
 -- collapsing is a closed fold (see prs.view).
 ---@param b PrsLayoutBuilder
@@ -426,9 +444,7 @@ local function add_thread(b, thread)
 		if comment.severity then
 			add_severity_pill(b, author_row, #b.lines[author_row + 1], comment.severity, { before = "  " })
 		end
-		for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
-			b:add({ { body_line } }, hl, box)
-		end
+		add_comment_body(b, comment, hl, box)
 	end
 	local last_row = #b.lines - 1
 	b:mark(last_row, 0, { virt_lines = { { { "╰" .. rule, hl } } } })
@@ -476,14 +492,7 @@ local function add_conversation(b, pr)
 		table.insert(header, { " · " .. ui.ago(comment.created_at), "Comment" })
 		b:add(header, "Comment")
 		if comment.body ~= "" then
-			for i, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
-				local row = b:add({ { body_line } }, "Comment")
-				local flag = comment.flags and comment.flags[i]
-				if flag then
-					-- After the list bullet, where GitHub draws its badge.
-					add_severity_pill(b, row, #(body_line:match("^%s*[-*+] ") or ""), flag, { after = " " })
-				end
-			end
+			add_comment_body(b, comment, "Comment")
 		end
 		b:blank()
 	end

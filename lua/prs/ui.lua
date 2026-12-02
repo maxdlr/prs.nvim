@@ -157,7 +157,15 @@ end
 ---@return string?
 function M.url_under_cursor()
 	local line = vim.api.nvim_get_current_line()
-	local cursor_col = vim.api.nvim_win_get_cursor(0)[2]
+	local row, cursor_col = unpack(vim.api.nvim_win_get_cursor(0))
+	-- Links whose URL isn't in the text (laid-out tables) carry it on an extmark.
+	local marks = vim.api.nvim_buf_get_extmarks(0, -1, { row - 1, 0 }, { row - 1, -1 }, { details = true })
+	for _, m in ipairs(marks) do
+		local details = m[4]
+		if details.url and cursor_col >= m[3] and cursor_col < (details.end_col or m[3] + 1) then
+			return details.url
+		end
+	end
 	for start_col, url in line:gmatch("()(https?://[^%s%)%]>\"']+)") do
 		local end_col = start_col + #url - 1
 		if cursor_col >= start_col - 1 and cursor_col <= end_col - 1 then

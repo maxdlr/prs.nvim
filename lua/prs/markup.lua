@@ -110,4 +110,132 @@ function M.clean(body)
 	return table.concat(lines, "\n"), next(flags) and flags or nil
 end
 
+---@alias PrsChunk { [1]: string, [2]: string?, url: string? } text, highlight, link target
+
+local TABLE_ROW = "^%s*|.*|%s*$"
+
+---@param line string?
+---@return boolean
+local function is_table_separator(line)
+	return line ~= nil and line:match("^%s*[|:%-%s]+$") ~= nil and line:find("|", 1, true) ~= nil and line:find("-", 1, true) ~= nil
+end
+
+---@param row string
+---@return string[]
+local function split_cells(row)
+	local inner = vim.trim(row):gsub("^|", ""):gsub("|$", "")
+	return vim.tbl_map(vim.trim, vim.split(inner, "|", { plain = true }))
+end
+
+---Links become their text (the URL kept on the chunk), code spans lose their backticks.
+---@param cell string
+---@return PrsChunk[]
+local function cell_chunks(cell)
+	local chunks, pos = {}, 1
+	while pos <= #cell do
+		local s, e, text, url = cell:find("%[([^%]]*)%]%(([^%)]*)%)", pos)
+		local cs, ce, code = cell:find("`([^`]*)`", pos)
+		if cs and (not s or cs < s) then
+			s, e, text, url = cs, ce, code, nil
+		end
+		if not s then
+			table.insert(chunks, { cell:sub(pos) })
+			break
+		end
+		if s > pos then
+			table.insert(chunks, { cell:sub(pos, s - 1) })
+		end
+		table.insert(chunks, { text, url and "Underlined" or "@markup.raw", url = url })
+		pos = e + 1
+	end
+	return chunks
+end
+
+---@param chunks PrsChunk[]
+---@return integer
+local function chunks_width(chunks)
+	local width = 0
+	for _, chunk in ipairs(chunks) do
+		width = width + vim.fn.strdisplaywidth(chunk[1])
+	end
+	return width
+end
+
+---@param rows PrsChunk[][][] rows of cells
+---@param separator_at integer the separator row; rows above it are headers
+---@param widths integer[]
+---@return table<integer, PrsChunk[]>
+local function draw_table(rows, separator_at, widths)
+	local drawn = {}
+	for i, cells in ipairs(rows) do
+		if i == separator_at then
+			local parts = vim.tbl_map(function(w)
+				return string.rep("─", w + 2)
+			end, widths)
+			drawn[i] = { { "├" .. table.concat(parts, "┼") .. "┤", "Comment" } }
+		else
+			local line = { { "│ ", "Comment" } }
+			for c, width in ipairs(widths) do
+				local cell = cells[c] or {}
+				for _, chunk in ipairs(cell) do
+					table.insert(line, {
+						chunk[1],
+						i < separator_at and "Title" or chunk[2],
+						url = chunk.url,
+					})
+				end
+				table.insert(line, { string.rep(" ", width - chunks_width(cell)) })
+				table.insert(line, { c < #widths and " │ " or " │", "Comment" })
+			end
+			drawn[i] = line
+		end
+	end
+	return drawn
+end
+
+---Markdown pipe tables, laid out: concealed links make their raw cells line up on
+---nothing. One line out per line in, so line-indexed flags still apply.
+---@param lines string[]
+---@return table<integer, PrsChunk[]> line index -> the chunks replacing that line
+function M.tables(lines)
+	local out = {}
+	local i = 1
+	while i <= #lines do
+		if lines[i]:match(TABLE_ROW) and is_table_separator(lines[i + 1]) then
+			local first = i
+			local rows, widths = {}, {}
+			while lines[i] and lines[i]:match(TABLE_ROW) do
+				local cells = {}
+				if i ~= first + 1 then
+					for c, cell in ipairs(split_cells(lines[i])) do
+						cells[c] = cell_chunks(cell)
+						widths[c] = math.max(widths[c] or 0, chunks_width(cells[c]))
+					end
+				end
+				table.insert(rows, cells)
+				i = i + 1
+			end
+			for offset, chunks in pairs(draw_table(rows, 2, widths)) do
+				out[first + offset - 1] = chunks
+			end
+		else
+			i = i + 1
+		end
+	end
+	return out
+end
+
+---Plain text of a comment body with its tables laid out, for places without highlights.
+---@param body string
+---@return string[]
+function M.plain_lines(body)
+	local lines = vim.split(body, "\n", { plain = true })
+	for index, chunks in pairs(M.tables(lines)) do
+		lines[index] = table.concat(vim.tbl_map(function(chunk)
+			return chunk[1]
+		end, chunks))
+	end
+	return lines
+end
+
 return M

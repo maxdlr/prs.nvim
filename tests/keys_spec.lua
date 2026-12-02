@@ -208,6 +208,30 @@ describe("PR buffer keystrokes", function()
 		assert.equals("https://github.com/owner/repo/pull/7", opened)
 	end)
 
+	it("opens a table cell's link with go, its URL not being in the text", function()
+		server.comments = {
+			{
+				author = "vercel",
+				created_at = "2026-01-02T00:00:00Z",
+				body = "| Deployment |\n| --- |\n| [Ready](https://vercel.com/d) |",
+			},
+		}
+		view.refresh(session, { quiet = true })
+		helpers.wait_for(function()
+			return row_of("│ Ready") ~= nil
+		end)
+		local opened
+		local restore = helpers.stub(vim.ui, {
+			open = function(url)
+				opened = url
+			end,
+		})
+		cursor(row_of("│ Ready"), #"│ R")
+		keys("go")
+		restore()
+		assert.equals("https://vercel.com/d", opened)
+	end)
+
 	it("opens a thread's file with gf, and keeps gf elsewhere", function()
 		local files = require("prs.files")
 		local opened

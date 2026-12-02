@@ -1,4 +1,5 @@
 local files = require("prs.files")
+local markup = require("prs.markup")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local style = require("prs.style")
@@ -232,7 +233,7 @@ local function preview(ctx)
 				lines,
 				string.format("┃ @%s · %s%s", comment.author, ui.ago(comment.created_at), flag and (" · " .. flag) or "")
 			)
-			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
+			for _, body_line in ipairs(markup.plain_lines(comment.body)) do
 				table.insert(lines, "┃   " .. body_line)
 			end
 		end

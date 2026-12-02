@@ -86,3 +86,49 @@ describe("markup.clean", function()
 	end)
 
 end)
+
+describe("markup.tables", function()
+	local lines = {
+		"Intro",
+		"| Project | Deployment | Updated |",
+		"| :--- | :----- | :----- |",
+		"| [demo](https://vercel.com/p) | `src/a.ts` | Dec 2, 2026 |",
+		"after",
+	}
+
+	local function text(chunks)
+		return table.concat(vim.tbl_map(function(c)
+			return c[1]
+		end, chunks))
+	end
+
+	it("lays out pipe tables by displayed width, one line per line", function()
+		local tables = markup.tables(lines)
+		local rows = vim.tbl_keys(tables)
+		table.sort(rows)
+		assert.same({ 2, 3, 4 }, rows)
+		assert.equals("│ Project │ Deployment │ Updated     │", text(tables[2]))
+		assert.equals("├─────────┼────────────┼─────────────┤", text(tables[3]))
+		assert.equals("│ demo    │ src/a.ts   │ Dec 2, 2026 │", text(tables[4]))
+	end)
+
+	it("keeps each link's URL on its text, and code as code", function()
+		local row = markup.tables(lines)[4]
+		local demo, code
+		for _, chunk in ipairs(row) do
+			if chunk[1] == "demo" then
+				demo = chunk
+			elseif chunk[1] == "src/a.ts" then
+				code = chunk
+			end
+		end
+		assert.equals("https://vercel.com/p", demo.url)
+		assert.equals("Underlined", demo[2])
+		assert.equals("@markup.raw", code[2])
+	end)
+
+	it("leaves pipes that aren't a table alone", function()
+		assert.same({}, markup.tables({ "| not a table |", "plain text" }))
+		assert.same({ "a | b" }, markup.plain_lines("a | b"))
+	end)
+end)
