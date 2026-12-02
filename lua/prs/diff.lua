@@ -1,27 +1,22 @@
--- The review diff: a Snacks picker with one item per hunk of the PR's diff, a
--- preview of the hunk and its review threads, and <CR> opening the real file in
--- Neovim at the hunk. Also where `gf` on a thread in the PR buffer lands.
-
-local context = require("prs.context")
-local gh = require("prs.gh")
-local menu = require("prs.menu")
+local files = require("prs.files")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
+local style = require("prs.style")
 local ui = require("prs.ui")
 
 local M = {}
 
 ---@class PrsHunk
----@field file string Path on the head side (the old path for deleted files)
+---@field file string head-side path (the old one for a deleted file)
 ---@field old_path string?
 ---@field status 'added'|'deleted'|'renamed'|'modified'
----@field header string? "@@ -a,b +c,d @@ ..." (nil for binary / rename-only)
----@field lines string[] Header + body
+---@field header string? "@@ -a,b +c,d @@", nil for binary and rename-only changes
+---@field lines string[] header + body
 ---@field old_start integer
 ---@field old_count integer
 ---@field new_start integer
 ---@field new_count integer
----@field line integer New-side line of the first change (old-side for deleted files)
+---@field line integer head-side line of the first change (old-side for a deleted file)
 ---@field adds integer
 ---@field dels integer
 
@@ -32,18 +27,17 @@ local function strip_prefix(path)
 	return (path:gsub("^[ab]/", ""))
 end
 
--- Unified diff (as printed by `gh pr diff`) -> hunks, in file order.
----@param text string
----@return PrsHunk[]
+---@param text string unified diff, as `gh pr diff` prints it
+---@return PrsHunk[] in file order
 function M.parse(text)
 	local hunks = {}
 	local file ---@type table?
 	local hunk ---@type PrsHunk?
 	local new_line, old_line
 
+	-- Binary, rename-only and mode-only changes have no hunk: still listed.
 	local function finish_file()
 		if file and file.hunk_count == 0 then
-			-- Binary, rename-only or mode-only change: still listed, with nothing to show.
 			table.insert(hunks, {
 				file = file.new_path or file.old_path,
 				old_path = file.old_path,
@@ -74,6 +68,7 @@ function M.parse(text)
 			file.status = "renamed"
 		elseif file and not hunk and line:match("^Binary files") then
 			file.binary = true
+		-- Only outside a hunk: inside one, "--- x" is a deleted line "-- x".
 		elseif file and line:match("^%-%-%- ") and not hunk then
 			file.old_path = strip_prefix(line:sub(5)) or file.old_path
 			if line:sub(5) == "/dev/null" then
@@ -121,7 +116,6 @@ function M.parse(text)
 				new_line = new_line + 1
 				old_line = old_line + 1
 			elseif prefix ~= "\\" then
-				-- Blank separator or anything unexpected ends the hunk.
 				hunk = nil
 			end
 			if hunk then
@@ -133,7 +127,6 @@ function M.parse(text)
 
 	for _, h in ipairs(hunks) do
 		h.line = h.line or h.new_start
-		-- Trailing empty line from the final newline isn't part of the hunk.
 		while #h.lines > 1 and h.lines[#h.lines] == "" do
 			table.remove(h.lines)
 		end
@@ -141,7 +134,7 @@ function M.parse(text)
 	return hunks
 end
 
--- Threads anchored inside a hunk (outdated threads have no current line: skipped).
+---Outdated threads have no current line, so they're in no hunk.
 ---@param hunk PrsHunk
 ---@param threads PrsThread[]
 ---@return PrsThread[]
@@ -161,156 +154,13 @@ function M.threads_in(hunk, threads)
 	return found
 end
 
--- Opening files ------------------------------------------------------------------
-
----@param line integer
-local function goto_line(line)
-	local count = vim.api.nvim_buf_line_count(0)
-	pcall(vim.api.nvim_win_set_cursor, 0, { math.max(1, math.min(line, count)), 0 })
-	vim.cmd("normal! zz")
-end
-
--- Read-only copy of `path` at `ref`, fetched through the API: works without a local
--- clone and without touching the working tree.
----@param pr PrsPullRequest
----@param path string
----@param line integer
----@param ref string? defaults to the PR head commit
-function M.open_snapshot(pr, path, line, ref)
-	ref = ref or pr.head_oid
-	local name = string.format("prs://%s/blob/%s/%s", pr.repo, ref:sub(1, 12), path)
-	local existing = vim.fn.bufnr(name)
-	if existing ~= -1 and vim.api.nvim_buf_is_loaded(existing) then
-		vim.api.nvim_set_current_buf(existing)
-		goto_line(line)
-		return
-	end
-	pr_api.file_at(pr.repo, ref, path, function(content, err)
-		if err then
-			notify.error(err)
-			return
-		end
-		local buf = vim.api.nvim_create_buf(true, false)
-		vim.bo[buf].buftype = "nofile"
-		vim.bo[buf].bufhidden = "hide"
-		vim.bo[buf].swapfile = false
-		pcall(vim.api.nvim_buf_set_name, buf, name)
-		local lines = vim.split(content or "", "\n", { plain = true })
-		if lines[#lines] == "" then
-			table.remove(lines)
-		end
-		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-		vim.bo[buf].modifiable = false
-		vim.bo[buf].readonly = true
-		local ft = vim.filetype.match({ filename = path, buf = buf })
-		if ft then
-			vim.bo[buf].filetype = ft
-		end
-		vim.api.nvim_set_current_buf(buf)
-		goto_line(line)
-	end)
-end
-
----@param root string
----@param path string
----@param line integer
-local function open_local(root, path, line)
-	local full = root .. "/" .. path
-	if not vim.uv.fs_stat(full) then
-		notify.notify("Not Found", path .. " doesn't exist in the working tree", vim.log.levels.WARN)
-		return
-	end
-	vim.cmd.edit(vim.fn.fnameescape(full))
-	goto_line(line)
-end
-
--- Opens `path` at `line` as of the PR head. The local file when the PR branch is
--- checked out; otherwise asks: check the branch out, or open a read-only snapshot.
----@param pr PrsPullRequest
----@param path string
----@param line integer
----@param opts { deleted: boolean? }?
-function M.open_file(pr, path, line, opts)
-	opts = opts or {}
-	if opts.deleted then
-		-- Gone on the head side: show it as it is on the base branch.
-		M.open_snapshot(pr, path, line, pr.base)
-		return
-	end
-
-	context.repo(function(repo)
-		if not repo or repo.name:lower() ~= pr.repo:lower() then
-			-- Not in a clone of this PR's repo.
-			M.open_snapshot(pr, path, line)
-			return
-		end
-		gh.git({ "rev-parse", "HEAD", "--abbrev-ref", "HEAD" }, { cwd = repo.root }, function(stdout)
-			local parts = vim.split(vim.trim(stdout or ""), "\n")
-			local head_sha, branch = parts[1], parts[2]
-			if head_sha == pr.head_oid or branch == pr.head then
-				open_local(repo.root, path, line)
-				return
-			end
-			menu.open(string.format("#%d isn't checked out (on %s)", pr.number, branch or "?"), {
-				{
-					icon = "",
-					label = "Checkout " .. pr.head,
-					color = "#7AE35F",
-					action = function()
-						notify.notify("Checkout", "checking out " .. pr.head .. "…", vim.log.levels.INFO)
-						pr_api.checkout(pr.repo, pr.number, repo.root, function(_, err)
-							if err then
-								notify.error(err)
-								return
-							end
-							-- Buffers of files the checkout changed are now stale.
-							vim.cmd("checktime")
-							open_local(repo.root, path, line)
-						end)
-					end,
-				},
-				{
-					icon = "",
-					label = "Open read-only snapshot",
-					color = "#86B7FF",
-					desc = pr.head_oid:sub(1, 7),
-					action = function()
-						M.open_snapshot(pr, path, line)
-					end,
-				},
-				{
-					icon = "",
-					label = "Open the local file anyway",
-					color = "#8B949E",
-					desc = "may not match the diff",
-					action = function()
-						open_local(repo.root, path, line)
-					end,
-				},
-			})
-		end)
-	end)
-end
-
----@param pr PrsPullRequest
----@param thread PrsThread
-function M.open_thread(pr, thread)
-	local line = thread.line or thread.original_line or 1
-	if thread.is_outdated then
-		notify.notify("Outdated", "the code this thread is on has changed since, the line may have moved", vim.log.levels.INFO)
-	end
-	M.open_file(pr, thread.path, line)
-end
-
--- GitHub's anchor for a file in the "Files changed" tab.
+---GitHub's anchor for a file and line in the "Files changed" tab.
 ---@param pr PrsPullRequest
 ---@param hunk PrsHunk
 ---@return string
 function M.web_url(pr, hunk)
 	return string.format("%s/files#diff-%sR%d", pr.url, vim.fn.sha256(hunk.file), hunk.line)
 end
-
--- Picker --------------------------------------------------------------------------
 
 local STATUS_ICONS = {
 	added = { "A", "DiagnosticOk" },
@@ -321,7 +171,8 @@ local STATUS_ICONS = {
 
 local DEEP_SEARCH_PREFIX = "--"
 
--- `--query` searches the hunk contents instead of the paths.
+-- Snacks matches on `text` (the path) only. A query starting with `--` searches the
+-- hunks' contents instead.
 ---@param picker snacks.Picker
 local function patch_matcher_for_deep_search(picker)
 	local matcher = picker.matcher
@@ -341,7 +192,6 @@ local function patch_matcher_for_deep_search(picker)
 	end
 end
 
----@param item table
 ---@return snacks.picker.Highlight[]
 local function format_item(item)
 	local hunk = item.hunk ---@type PrsHunk
@@ -361,13 +211,10 @@ local function format_item(item)
 		table.insert(chunks, { "−" .. hunk.dels .. " ", "DiagnosticError" })
 	end
 	if #item.threads > 0 then
-		local open = 0
-		for _, t in ipairs(item.threads) do
-			if not t.is_resolved then
-				open = open + 1
-			end
-		end
-		table.insert(chunks, { string.format(" 💬 %d", #item.threads), open > 0 and "DiagnosticWarn" or "Comment" })
+		local open = vim.tbl_filter(function(t)
+			return not t.is_resolved
+		end, item.threads)
+		table.insert(chunks, { string.format(" 💬 %d", #item.threads), #open > 0 and "DiagnosticWarn" or "Comment" })
 	end
 	return chunks
 end
@@ -380,7 +227,7 @@ local function preview(ctx)
 		table.insert(lines, "")
 		table.insert(lines, string.format("━━ 💬 line %d%s", thread.line, thread.is_resolved and " · resolved" or ""))
 		for _, comment in ipairs(thread.comments) do
-			local flag = require("prs.render").severity_text(comment.severity)
+			local flag = style.severity_text(comment.severity)
 			table.insert(
 				lines,
 				string.format("┃ @%s · %s%s", comment.author, ui.ago(comment.created_at), flag and (" · " .. flag) or "")
@@ -422,7 +269,7 @@ function M.show(pr, hunks)
 			end
 			p:close()
 			vim.schedule(function()
-				M.open_file(pr, item.hunk.file, item.hunk.line, { deleted = item.hunk.status == "deleted" })
+				files.open(pr, item.hunk.file, item.hunk.line, { deleted = item.hunk.status == "deleted" })
 			end)
 		end,
 		actions = {
@@ -456,10 +303,7 @@ function M.show(pr, hunks)
 	patch_matcher_for_deep_search(picker)
 end
 
--- Opens the diff picker. Pass `pr` when it's already loaded (from the PR buffer).
----@param repo string
----@param number integer
----@param pr PrsPullRequest?
+---@param pr PrsPullRequest? already loaded (from the PR buffer): not fetched again
 function M.pick(repo, number, pr)
 	notify.notify("Loading", string.format("fetching the diff of #%d…", number), vim.log.levels.INFO, { id = "prs_loading" })
 	local diff_text, loaded_pr, failed
@@ -474,6 +318,7 @@ function M.pick(repo, number, pr)
 		end
 		M.show(loaded_pr, hunks)
 	end
+	-- Both requests run at once; only the first failure is reported.
 	local function fail(err)
 		if not failed then
 			failed = true
@@ -481,7 +326,7 @@ function M.pick(repo, number, pr)
 		end
 	end
 
-	-- Set before the diff request: its callback may run first.
+	-- Set before the diff request, whose callback may run first.
 	loaded_pr = pr
 	pr_api.diff(repo, number, function(text, err)
 		if err then

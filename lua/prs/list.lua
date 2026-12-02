@@ -1,48 +1,26 @@
--- PR lists (`lists` in the config): a Snacks picker over `gh pr list`, with a
--- preview of the hovered PR. <CR> opens it in the PR buffer.
-
 local config = require("prs.config")
 local context = require("prs.context")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
+local repo_api = require("prs.repo")
+local style = require("prs.style")
 local ui = require("prs.ui")
 
 local M = {}
 
 local PREVIEW_NS = vim.api.nvim_create_namespace("prs_list_preview")
 
-local STATE_ICONS = {
-	DRAFT = { "", "#8B949E" },
-	OPEN = { "", "#3FB950" },
-	MERGED = { "", "#A371F7" },
-	CLOSED = { "", "#F85149" },
-}
-
-local DECISIONS = {
-	APPROVED = { "✓", "DiagnosticOk" },
-	CHANGES_REQUESTED = { "✗", "DiagnosticError" },
-	REVIEW_REQUIRED = { "○", "DiagnosticWarn" },
-}
-
----@param item PrsListItem
-local function state_of(item)
-	if item.state == "OPEN" and item.is_draft then
-		return "DRAFT"
-	end
-	return item.state
-end
-
 ---@param item PrsListItem
 ---@return snacks.picker.Highlight[]
 function M.format(item)
-	local icon = STATE_ICONS[state_of(item)] or STATE_ICONS.OPEN
+	local state = style.pr_state_style(item)
 	local chunks = {
-		{ icon[1] .. " ", ui.fg(icon[2]) },
+		{ state.icon .. " ", ui.fg(state.color) },
 		{ string.format("#%-5d ", item.number), "Number" },
 	}
-	local decision = item.review_decision and DECISIONS[item.review_decision]
-	table.insert(chunks, decision and { decision[1] .. " ", decision[2] } or { "  " })
+	local decision = item.review_decision and style.REVIEWS[item.review_decision]
+	table.insert(chunks, decision and { decision.icon .. " ", decision.hl } or { "  " })
 	table.insert(chunks, { item.title, "Normal" })
 	table.insert(chunks, { "  @" .. item.author, "Special" })
 	table.insert(chunks, { "  " .. item.head, "Comment" })
@@ -50,7 +28,7 @@ function M.format(item)
 	return chunks
 end
 
--- Full PRs are fetched on hover and cached for the picker's lifetime.
+-- Full PRs are fetched on hover, cached for the picker's lifetime.
 local function make_previewer()
 	local cache, pending = {}, {}
 	return function(ctx)
@@ -81,7 +59,6 @@ local function make_previewer()
 				return
 			end
 			cache[key] = pr
-			-- Still hovering it?
 			local picker = ctx.picker
 			local current = picker and not picker.closed and picker:current()
 			if current and current.pr.number == item.pr.number then
@@ -104,7 +81,7 @@ function M.open(name)
 		end
 		context.branch(function(branch)
 			notify.notify("Loading", string.format("listing %s…", list.name), vim.log.levels.INFO, { id = "prs_loading" })
-			pr_api.list(list, { repo = repo.name, branch = branch, limit = config.options.limit }, function(prs, list_err)
+			repo_api.list(list, { repo = repo.name, branch = branch, limit = config.options.limit }, function(prs, list_err)
 				if list_err then
 					notify.error(list_err)
 					return

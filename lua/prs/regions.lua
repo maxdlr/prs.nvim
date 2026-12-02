@@ -1,10 +1,7 @@
--- Editable regions of a PR buffer, tracked by range extmarks so they follow the
--- user's edits. The start mark sticks left and the end mark sticks right, so text
--- typed at either edge (including `o`/`O` on a block's first/last line) stays inside.
---
--- Everything outside the regions is "static": it must never change. Neovim has no
--- read-only ranges, so view.lua gates 'modifiable' on cursor position and uses
--- `static_text` as a backstop for edits that cross a boundary (e.g. `dG`).
+-- Editable regions are range extmarks: the start sticks left and the end right, so
+-- text typed at either edge stays inside. Everything else is "static" and must never
+-- change: Neovim has no read-only ranges, so prs.view gates 'modifiable' on the cursor
+-- and compares `static_text` to catch edits crossing a boundary (`dG`).
 
 local M = {}
 
@@ -175,8 +172,7 @@ function M.static_text(buf, regions)
 	return table.concat(pieces, "\0")
 end
 
--- Region containing a 0-based (row, col). The end is inclusive so the insert-mode
--- cursor sitting just past the last character still counts as inside.
+-- End inclusive: the insert-mode cursor just past the last character is inside.
 ---@return PrsRegion?
 function M.at(buf, regions, row, col)
 	for _, region in ipairs(regions) do
@@ -204,9 +200,8 @@ function M.is_at_end(buf, region, row, col)
 	return row == er and col == ec
 end
 
--- Decorations that depend on a region's current extent: left borders on every row of
--- a block (new rows from `o` need one too), text highlight, and the empty placeholder.
--- Cheap enough to redraw after every change.
+-- Depends on the regions' current extent (rows added by `o` need a border too): redrawn
+-- after every change.
 function M.decorate(buf, regions)
 	vim.api.nvim_buf_clear_namespace(buf, M.DECOR_NS, 0, -1)
 	for _, region in ipairs(regions) do

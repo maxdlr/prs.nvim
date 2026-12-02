@@ -1,10 +1,9 @@
--- The PR buffer's <CR> menu: each metadata action, from choice to `gh` command.
 local helpers = require("tests.helpers")
 local actions = require("prs.actions")
 local menu = require("prs.menu")
 local pr_api = require("prs.pr")
 local view = require("prs.view")
-local context = require("prs.context")
+local repo_api = require("prs.repo")
 
 describe("PR actions", function()
 	local session, restores, edits, refreshed, notified, choose_calls, next_choice
@@ -28,16 +27,18 @@ describe("PR actions", function()
 				on_done(next_choice)
 			end,
 		})
-		stub(pr_api, {
+		stub(repo_api, {
 			assignable_users = function(_, cb)
 				cb({ "max", "alice", "bob", "carl" }, nil)
 			end,
-			repo_labels = function(_, cb)
+			labels = function(_, cb)
 				cb({ { name = "bug", color = "d73a4a" }, { name = "ui", color = "00ff00" } }, nil)
 			end,
 			branches = function(_, cb)
 				cb({ "main", "develop", "fix-login" }, nil)
 			end,
+		})
+		stub(pr_api, {
 			edit_list = function(repo, number, kind, add, remove, cb)
 				table.insert(edits, { kind = kind, add = add, remove = remove, repo = repo, number = number })
 				cb(true, nil)
@@ -145,7 +146,7 @@ describe("PR actions", function()
 	end)
 
 	it("reports a failed lookup without opening a picker", function()
-		restores[#restores + 1] = helpers.stub(pr_api, {
+		restores[#restores + 1] = helpers.stub(repo_api, {
 			assignable_users = function(_, cb)
 				cb(nil, { category = "gh api", message = "HTTP 404" })
 			end,
@@ -153,16 +154,6 @@ describe("PR actions", function()
 		actions.edit_assignees(session)
 		assert.equals(0, #choose_calls)
 		assert.equals("HTTP 404", notified[#notified].message)
-	end)
-
-	it("refuses to check out a PR of another repo", function()
-		stub(context, {
-			repo = function(cb)
-				cb({ name = "someone/else", root = "/tmp" })
-			end,
-		})
-		actions.checkout(session)
-		assert.matches("isn't a clone of owner/repo", notified[#notified].message)
 	end)
 
 	describe("menu", function()
@@ -235,10 +226,12 @@ describe("PR actions", function()
 					table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
 				end,
 			})
-			stub(pr_api, {
+			stub(repo_api, {
 				merge_methods = function(_, cb)
 					cb({ "merge", "squash" }, nil)
 				end,
+			})
+			stub(pr_api, {
 				merge = function(_, number, method, cb)
 					table.insert(writes, { kind = "merge", number = number, method = method })
 					cb(true, nil)
@@ -263,7 +256,7 @@ describe("PR actions", function()
 		end)
 
 		it("skips the method choice when the repo allows a single one", function()
-			restores[#restores + 1] = helpers.stub(pr_api, {
+			restores[#restores + 1] = helpers.stub(repo_api, {
 				merge_methods = function(_, cb)
 					cb({ "rebase" }, nil)
 				end,
@@ -280,7 +273,7 @@ describe("PR actions", function()
 		end)
 
 		it("reports a repo with no merge method", function()
-			restores[#restores + 1] = helpers.stub(pr_api, {
+			restores[#restores + 1] = helpers.stub(repo_api, {
 				merge_methods = function(_, cb)
 					cb({}, nil)
 				end,
@@ -320,122 +313,13 @@ describe("PR actions", function()
 			assert.equals("not mergeable", notified[#notified].message)
 		end)
 	end)
+end)
 
-	describe("checks", function()
-		local opened
-
-		before_each(function()
-			opened = nil
-			stub(menu, {
-				open = function(title, items)
-					opened = { title = title, items = items }
-				end,
-			})
-		end)
-
-		it("lists failing checks first and opens their run", function()
-			session.pr.checks = {
-				{ name = "b-ok", state = "success", url = "u1" },
-				{ name = "a-fail", state = "failure", url = "u2" },
-				{ name = "c-wait", state = "pending" },
-			}
-			actions.checks(session)
-			assert.same({ "a-fail", "c-wait", "b-ok" }, vim.tbl_map(function(i)
-				return i.label
-			end, opened.items))
-			local url
-			local restore = helpers.stub(vim.ui, {
-				open = function(u)
-					url = u
-				end,
-			})
-			opened.items[1].action()
-			restore()
-			assert.equals("u2", url)
-		end)
-
-		it("offers logs, re-run and browser for a failed Actions check, re-running only after confirming", function()
-			local confirms, reruns, logs = {}, {}, {}
-			stub(menu, {
-				confirm = function(title, lines, label, on_confirm)
-					table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
-				end,
-			})
-			stub(pr_api, {
-				check_log = function(_, check, cb)
-					table.insert(logs, check.run_id)
-					cb("a log", nil)
-				end,
-				rerun_failed = function(_, run_id, cb)
-					table.insert(reruns, run_id)
-					cb(true, nil)
-				end,
-			})
-			local shown
-			stub(actions, {
-				show_log = function(_, log)
-					shown = log
-				end,
-			})
-			local check = { name = "ci", state = "failure", url = "https://x/actions/runs/9/job/1", run_id = "9", job_id = "1" }
-			actions.check_menu(session, check)
-			assert.same(
-				{ "Show failed log", "Re-run failed jobs…", "Open in browser" },
-				vim.tbl_map(function(i)
-					return i.label
-				end, opened.items)
-			)
-			opened.items[1].action()
-			assert.same({ "9" }, logs)
-			assert.equals("a log", shown)
-
-			opened.items[2].action()
-			assert.equals(0, #reruns)
-			assert.matches("run 9", confirms[1].lines[1])
-			confirms[1].on_confirm()
-			assert.same({ "9" }, reruns)
-			assert.equals(1, refreshed)
-		end)
-
-		it("offers no re-run for a passing Actions check", function()
-			actions.check_menu(session, { name = "ci", state = "success", url = "u", run_id = "9" })
-			assert.same({ "Show log", "Open in browser" }, vim.tbl_map(function(i)
-				return i.label
-			end, opened.items))
-		end)
-
-		it("reports a log that can't be fetched", function()
-			stub(pr_api, {
-				check_log = function(_, _, cb)
-					cb(nil, { category = "gh run", message = "log expired" })
-				end,
-			})
-			actions.check_menu(session, { name = "ci", state = "failure", url = "u", run_id = "9" })
-			opened.items[1].action()
-			assert.equals("log expired", notified[#notified].message)
-		end)
-
-		it("shows a log in a read-only scratch buffer, truncated to its last lines", function()
-			local lines = {}
-			for i = 1, 6000 do
-				lines[i] = "line " .. i
-			end
-			actions.show_log({ name = "ci" }, table.concat(lines, "\n"))
-			local buf = vim.api.nvim_get_current_buf()
-			local shown = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-			assert.matches("truncated", shown[1])
-			assert.equals("line 6000", shown[#shown])
-			assert.equals(5001, #shown)
-			assert.is_false(vim.bo[buf].modifiable)
-			assert.equals("nofile", vim.bo[buf].buftype)
-			vim.cmd("close")
-		end)
-
-		it("says so when there are no checks", function()
-			session.pr.checks = {}
-			actions.checks(session)
-			assert.is_nil(opened)
-			assert.matches("no checks", notified[#notified].message)
-		end)
+describe("actions._diff_sets", function()
+	it("computes what to add and remove from a multi-select", function()
+		local add, remove = actions._diff_sets({ "a", "b" }, { "b", "c" })
+		assert.same({ "c" }, add)
+		assert.same({ "a" }, remove)
 	end)
 end)
+

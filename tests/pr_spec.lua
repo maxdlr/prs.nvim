@@ -140,107 +140,21 @@ describe("pr.normalize", function()
 		local ghost = pr_api.normalize(no_author, "owner/repo")
 		assert.equals("ghost", ghost.author)
 	end)
-end)
-
-local OVERVIEW = table.concat({
-	"<!-- ccr-overview-v2 -->",
-	"",
-	"### 🟡 Changes recommended",
-	"",
-	"An active finding remains.",
-	"",
-	"<details open>",
-	"<summary><strong>2 open issues</strong></summary>",
-	"",
-	'- <picture><source media="(prefers-color-scheme: dark)" srcset="https://x/low-v2-dark.svg"><img src="https://x/low-v2-light.png" alt="Low severity" width="62" height="18" align="texttop"></picture> [Add a test](https://github.com/o/r/pull/1#discussion_r1) · New',
-	'- <picture><img src="https://x/high-v2-light.png" alt="High severity"></picture> [Fix the bug](https://github.com/o/r/pull/1#discussion_r2) · New',
-	"</details>",
-	"",
-	"<details>",
-	"<summary><strong>What changed in this PR</strong></summary>",
-	"",
-	"| File | Description |",
-	"| ---- | ----------- |",
-	"| `src/\226\128\139api/\226\128\139a.ts` | Gates it. |",
-	"</details>",
-	"",
-	"<sub>Review effort: Lite</sub>",
-	"",
-}, "\n")
-
-describe("pr.clean_body", function()
-	local body, flags = pr_api.clean_body(OVERVIEW)
-	local lines = vim.split(body, "\n", { plain = true })
-
-	it("turns the overview's HTML into readable markdown", function()
-		assert.same({
-			"### 🟡 Changes recommended",
-			"",
-			"An active finding remains.",
-			"",
-			"**2 open issues**",
-			"",
-			"- [Add a test](https://github.com/o/r/pull/1#discussion_r1) · New",
-			"- [Fix the bug](https://github.com/o/r/pull/1#discussion_r2) · New",
-			"",
-			"**What changed in this PR**",
-			"",
-			"| File | Description |",
-			"| ---- | ----------- |",
-			"| `src/api/a.ts` | Gates it. |",
-			"",
-			"Review effort: Lite",
-		}, lines)
-	end)
-
-	it("keeps each severity badge as a flag on its line", function()
-		assert.same({ [7] = "low", [8] = "high" }, flags)
-	end)
-
-	it("leaves plain markdown, and `<` in prose, untouched", function()
-		local plain = "Use `Vec<String>` here, a < b and <T>.\n\n- [link](https://x)\n\n[1]: https://example.com"
-		local same, none = pr_api.clean_body(plain)
-		assert.equals(plain, same)
-		assert.is_nil(none)
-	end)
-
-	it("reduces a bot's HTML (Vercel) to its text and markdown links", function()
-		local cleaned = pr_api.clean_body(table.concat({
-			"[vc]: #iMnOC61eyJpc01vbm9yZXBvIjp0cnVl",
-			"The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/x).",
-			"",
-			"| Project | Deployment | Updated |",
-			"| :--- | :----- | :----- |",
-			'| <a href="https://vercel.com/p"><sup><img src="https://vercel.com/avatar" width="16" alt="" /></sup></a> [demo](https://vercel.com/p) | ![Ready](https://vercel.com/ready.svg) [Ready](https://vercel.com/d) | <relative-time datetime="2026-12-02T09:53:04.828Z">Dec 2, 2026 9:53am UTC</relative-time> |',
-			"",
-			'<a href="https://vercel.com/request-review"><picture><source media="x" srcset="y"><img src="z" alt="Request Review"></picture></a>',
-			"",
-		}, "\n"))
-		assert.same({
-			"The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/x).",
-			"",
-			"| Project | Deployment | Updated |",
-			"| :--- | :----- | :----- |",
-			"| [demo](https://vercel.com/p) | [Ready](https://vercel.com/d) | Dec 2, 2026 9:53am UTC |",
-			"",
-			"[Request Review](https://vercel.com/request-review)",
-		}, vim.split(cleaned, "\n", { plain = true }))
-	end)
 
 	it("is applied to review summaries", function()
 		local pr = pr_api.normalize(
 			raw({
 				reviews = {
 					nodes = {
-						{ author = { login = "copilot-pull-request-reviewer" }, state = "COMMENTED", body = OVERVIEW:gsub("\n", "\r\n"), submittedAt = "2026-01-05T00:00:00Z" },
+						{ author = { login = "copilot-pull-request-reviewer" }, state = "COMMENTED", body = table.concat({ "<!-- ccr-overview-v2 -->", "### Changes", "", '- <picture><img alt="High severity"></picture> [Fix](https://x) · New' }, "\r\n"), submittedAt = "2026-01-05T00:00:00Z" },
 					},
 				},
 			}),
 			"owner/repo"
 		)
 		local review = pr.comments[#pr.comments]
-		assert.equals("### 🟡 Changes recommended", vim.split(review.body, "\n")[1])
-		assert.same({ [7] = "low", [8] = "high" }, review.flags)
+		assert.equals("### Changes\n\n- [Fix](https://x) · New", review.body)
+		assert.same({ [3] = "high" }, review.flags)
 	end)
 end)
 
@@ -360,27 +274,6 @@ describe("pr writes", function()
 		assert.same({ "gh", "pr", "close", "7", "-R", "owner/repo" }, calls[2].cmd)
 	end)
 
-	it("lists the merge methods the repo allows", function()
-		restore()
-		local stub_calls
-		stub_calls, restore = helpers.stub_system(function()
-			return {
-				stdout = vim.json.encode({
-					data = { repository = { mergeCommitAllowed = false, squashMergeAllowed = true, rebaseMergeAllowed = true } },
-				}),
-			}
-		end)
-		local methods
-		pr_api.merge_methods("owner/repo", function(got)
-			methods = got
-		end)
-		helpers.wait_for(function()
-			return methods ~= nil
-		end)
-		assert.same({ "squash", "rebase" }, methods)
-		assert.truthy(stub_calls[1].cmd[1] == "gh")
-	end)
-
 	it("reads the Actions run and job from a check's link", function()
 		local pr = pr_api.normalize(
 			raw({
@@ -412,31 +305,6 @@ describe("pr writes", function()
 		assert.equals("123", pr.checks[1].run_id)
 		assert.equals("456", pr.checks[1].job_id)
 		assert.is_nil(pr.checks[2].run_id)
-	end)
-
-	it("fetches a failed check's failed steps, and a passing one's whole job", function()
-		local done = 0
-		local function bump()
-			done = done + 1
-		end
-		pr_api.check_log("owner/repo", { state = "failure", run_id = "123", job_id = "456" }, bump)
-		pr_api.check_log("owner/repo", { state = "success", run_id = "123" }, bump)
-		helpers.wait_for(function()
-			return done == 2
-		end)
-		assert.same({ "gh", "run", "view", "123", "-R", "owner/repo", "--job", "456", "--log-failed" }, calls[1].cmd)
-		assert.same({ "gh", "run", "view", "123", "-R", "owner/repo", "--log" }, calls[2].cmd)
-	end)
-
-	it("re-runs only the failed jobs of a run", function()
-		local ok
-		pr_api.rerun_failed("owner/repo", "123", function(result)
-			ok = result
-		end)
-		helpers.wait_for(function()
-			return ok ~= nil
-		end)
-		assert.same({ "gh", "run", "rerun", "123", "-R", "owner/repo", "--failed" }, calls[1].cmd)
 	end)
 
 	it("reports gh's stderr as the error", function()

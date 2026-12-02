@@ -1,8 +1,3 @@
--- The PR buffer (`prs://owner/repo/123`): a markdown buffer where the title and
--- description are edited in place and autosaved (see prs.autosave), and everything
--- else is read-only (see prs.regions for how that's enforced). Metadata is edited
--- from the <CR> menu (see prs.actions).
-
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -11,6 +6,28 @@ local autosave = require("prs.autosave")
 local ui = require("prs.ui")
 
 local M = {}
+
+---@class PrsSession
+---@field buf integer
+---@field repo string
+---@field number integer
+---@field pr PrsPullRequest last known, to re-render the read-only parts
+---@field regions PrsRegion[]
+---@field baseline table<string, string> field -> text last known to be on GitHub
+---@field sections table[]
+---@field folds PrsFold[]?
+---@field expanded table<string, boolean> thread id -> the user's fold toggle
+---@field timer uv.uv_timer_t?
+---@field saving boolean
+---@field pending boolean
+---@field status 'dirty'|'saving'|'saved'|'error'|nil
+---@field last_error string?
+---@field has_saved boolean
+---@field closed boolean
+---@field rendering boolean?
+---@field tick integer?
+---@field line_count integer?
+---@field static string?
 
 M.NAMESPACE = vim.api.nvim_create_namespace("prs_view")
 M.SECTION_NS = vim.api.nvim_create_namespace("prs_sections")
@@ -68,7 +85,8 @@ end
 
 local on_change
 
--- Only allow changes while the cursor is inside an editable region.
+-- Neovim has no read-only ranges: the buffer is modifiable only while the cursor is
+-- in an editable region.
 ---@param session PrsSession
 local function update_gate(session)
 	if session.closed or session.rendering then
@@ -91,11 +109,11 @@ end
 
 local FOLDTEXT = "v:lua.require'prs.view'.foldtext()"
 
--- Threads are manual folds over their rows: closed = collapsed. Manual, so the user's
--- own `zo`/`zc` survive until the next render, which re-reads them (capture_folds).
+-- Threads are manual folds (closed = collapsed), so the user's own `zo`/`zc` survive
+-- until the next render, which re-reads them first (capture_folds).
 ---@param win integer
 ---@param session PrsSession
-local function apply_folds_in(win, session)
+local function setup_window(win, session)
 	vim.api.nvim_win_call(win, function()
 		-- [0]: `:setlocal`. Plain `vim.wo[win]` is `:set`, which also changes the global
 		-- values (leaking manual folds into the user's other windows) and fires a global
@@ -106,8 +124,7 @@ local function apply_folds_in(win, session)
 		wo.foldenable = true
 		wo.foldtext = FOLDTEXT
 		wo.foldminlines = 0
-		-- Markdown links show as their text, `**`/backticks hide; the cursor line
-		-- always shows the raw text, to edit it or `go` to a link.
+		-- concealcursor "": the cursor line shows the raw text, to edit it or `go` a link.
 		wo.conceallevel = require("prs.config").options.style.conceal and 2 or 0
 		wo.concealcursor = ""
 		if not vim.wo[win].winhighlight:find("Folded:", 1, true) then
@@ -127,7 +144,7 @@ end
 ---@param session PrsSession
 local function apply_folds(session)
 	for _, win in ipairs(vim.fn.win_findbuf(session.buf)) do
-		apply_folds_in(win, session)
+		setup_window(win, session)
 	end
 end
 
@@ -213,9 +230,8 @@ local function render_into(session, pr, opts)
 	autosave.refresh_status(session)
 end
 
--- Something outside the editable regions changed (or the title gained a line
--- break): rebuild the static parts around the regions' current text. The user's
--- edits inside regions survive; the stray change is dropped.
+-- Rebuilds the read-only parts around the regions' current text: the user's field
+-- edits survive, the stray change is dropped.
 ---@param session PrsSession
 local function restore(session)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
@@ -243,9 +259,8 @@ local function violates_structure(session)
 	return false
 end
 
--- Some legitimate edits leave the region extmarks slightly off (see regions.normalize
--- and regions.absorb). Tries each fix in turn and keeps the first one that makes the
--- static text match again; nothing is changed if none does.
+-- Some legitimate edits leave the region extmarks slightly off (regions.normalize,
+-- regions.absorb). Keeps the first fix that makes the static text match again.
 ---@param session PrsSession
 ---@param added integer Lines added since the last good state
 ---@return boolean repaired
@@ -311,8 +326,7 @@ local function window_of(session)
 	return wins[1]
 end
 
--- Reads which threads are open or closed in the window into `session.expanded`, so a
--- re-render (or the <CR> menu) starts from what the user sees.
+-- Into `session.expanded`, so a re-render or the <CR> menu starts from what the user sees.
 ---@param session PrsSession
 function M.capture_folds(session)
 	local win = window_of(session)
@@ -331,7 +345,6 @@ function M.capture_folds(session)
 	session.expanded = expanded
 end
 
--- Opens or closes one thread's fold, wherever the cursor is.
 ---@param session PrsSession
 ---@param thread_id string
 ---@param open boolean
@@ -348,7 +361,7 @@ function M.set_thread_open(session, thread_id, open)
 	end
 end
 
--- 'foldtext' of a closed thread: the header as it looks when collapsed.
+-- 'foldtext': a closed fold hides the header's extmarks, so they're rebuilt here.
 ---@return table
 function M.foldtext()
 	local session = sessions[vim.api.nvim_get_current_buf()]
@@ -363,7 +376,6 @@ function M.foldtext()
 	return { { vim.fn.foldtext() } }
 end
 
--- The section the cursor is in (the last one starting at or above it).
 ---@param session PrsSession
 ---@return table? section { kind, thread? }
 function M.section_at_cursor(session)
@@ -413,8 +425,8 @@ local function jump_thread(session, direction)
 	notify.notify("Threads", direction > 0 and "no next thread" or "no previous thread", vim.log.levels.INFO)
 end
 
--- Re-renders from the PR already loaded (no fetch), e.g. after a thread state change.
--- With `thread_id`, the cursor lands on that thread's header.
+-- From the PR already loaded, without fetching. With `thread_id`, the cursor lands on
+-- that thread's header.
 ---@param session PrsSession
 ---@param thread_id string?
 ---@param opts { capture: boolean? }?
@@ -433,7 +445,6 @@ function M.rerender(session, thread_id, opts)
 	end
 end
 
--- Moves the cursor into a field's region and starts insert mode there.
 ---@param session PrsSession
 ---@param field 'title'|'body'
 function M.focus_field(session, field)
@@ -453,7 +464,22 @@ function M.focus_field(session, field)
 	end
 end
 
--- Reloads the PR from GitHub. Unsaved edits are saved first and kept.
+---Returns a write's callback: on success, reloads the buffer to show what GitHub has now.
+---@param session PrsSession
+---@param message string
+---@return fun(ok: boolean, err: PrsError?)
+function M.after_write(session, message)
+	return function(_, err)
+		if err then
+			notify.error(err)
+			return
+		end
+		notify.notify("Updated", message, vim.log.levels.INFO)
+		M.refresh(session, { quiet = true })
+	end
+end
+
+-- Unsaved edits are saved first, and kept.
 ---@param session PrsSession
 ---@param opts { quiet: boolean? }?
 function M.refresh(session, opts)
@@ -512,7 +538,7 @@ local function set_keymaps(session)
 			return "gf"
 		end
 		vim.schedule(function()
-			require("prs.diff").open_thread(session.pr, thread)
+			require("prs.files").open_thread(session.pr, thread)
 		end)
 		return ""
 	end, "Open the review thread's file / goto file", true)
@@ -524,7 +550,6 @@ local function set_keymaps(session)
 		jump_thread(session, -1)
 	end, "Previous review thread")
 
-	-- The title is a single line.
 	local function guard_single_line(key)
 		return function()
 			local region = region_at_cursor(session)
@@ -538,7 +563,7 @@ local function set_keymaps(session)
 	map("n", "O", guard_single_line("O"), "Open line above", true)
 	map("i", "<CR>", guard_single_line("<CR>"), "New line", true)
 
-	-- Don't join a field with the read-only text around it.
+	-- At a field's edge these would join it with the read-only text around it.
 	map("i", "<BS>", function()
 		local region, row, col = region_at_cursor(session)
 		if region and regions.is_at_start(buf, region, row, col) then
@@ -602,7 +627,7 @@ local function set_autocmds(session)
 		close_session(session)
 	end)
 	on("BufWinEnter", function()
-		apply_folds_in(vim.api.nvim_get_current_win(), session)
+		setup_window(vim.api.nvim_get_current_win(), session)
 	end)
 	on("BufWinLeave", function()
 		if not session.closed then
@@ -622,9 +647,9 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 	end,
 })
 
--- Own filetype, highlighted with the markdown treesitter parser: markdown highlighting
--- without the user's markdown linters, LSPs, formatters and renderers attaching. A
--- formatter rewriting the buffer on `:w` would fight the read-only structure.
+-- Own filetype with the markdown parser: markdown highlighting without the user's
+-- markdown LSPs, linters and formatters (one rewriting the buffer on `:w` would fight
+-- the read-only structure).
 ---@param buf integer
 local function set_filetype(buf)
 	pcall(vim.treesitter.language.register, "markdown", M.FILETYPE)

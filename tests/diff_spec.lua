@@ -1,5 +1,6 @@
 local diff = require("prs.diff")
 local helpers = require("tests.helpers")
+local pr_api = require("prs.pr")
 
 local SAMPLE = table.concat({
 	"diff --git a/src/a.lua b/src/a.lua",
@@ -116,5 +117,221 @@ describe("diff.web_url", function()
 	it("anchors the file and line in the Files tab", function()
 		local url = diff.web_url(helpers.pr(), { file = "src/a.lua", line = 11 })
 		assert.equals("https://github.com/owner/repo/pull/7/files#diff-" .. vim.fn.sha256("src/a.lua") .. "R11", url)
+	end)
+end)
+
+describe("diff.pick", function()
+	local restores, notified, shown
+
+	before_each(function()
+		restores, shown = {}, nil
+		local restore_notify
+		notified, restore_notify = helpers.capture_notifications()
+		table.insert(restores, restore_notify)
+		table.insert(restores, helpers.stub(diff, {
+			show = function(pr, hunks)
+				shown = { pr = pr, hunks = hunks }
+			end,
+		}))
+	end)
+
+	after_each(function()
+		for i = #restores, 1, -1 do
+			restores[i]()
+		end
+	end)
+
+	local DIFF = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+
+	it("fetches the diff and the PR, then shows the hunks", function()
+		table.insert(restores, helpers.stub(pr_api, {
+			diff = function(_, _, cb)
+				vim.schedule(function()
+					cb(DIFF, nil)
+				end)
+			end,
+			fetch = function(_, _, cb)
+				cb(helpers.pr(), nil)
+			end,
+		}))
+		diff.pick("owner/repo", 7)
+		helpers.wait_for(function()
+			return shown ~= nil
+		end)
+		assert.equals(1, #shown.hunks)
+		assert.equals(7, shown.pr.number)
+	end)
+
+	it("reuses a loaded PR", function()
+		local fetches = 0
+		table.insert(restores, helpers.stub(pr_api, {
+			diff = function(_, _, cb)
+				cb(DIFF, nil)
+			end,
+			fetch = function()
+				fetches = fetches + 1
+			end,
+		}))
+		diff.pick("owner/repo", 7, helpers.pr())
+		assert.equals(0, fetches)
+		assert.truthy(shown)
+	end)
+
+	it("reports one error when both requests fail", function()
+		table.insert(restores, helpers.stub(pr_api, {
+			diff = function(_, _, cb)
+				cb(nil, { category = "gh pr", message = "boom" })
+			end,
+			fetch = function(_, _, cb)
+				cb(nil, { category = "gh api", message = "boom too" })
+			end,
+		}))
+		diff.pick("owner/repo", 7)
+		local errors = vim.tbl_filter(function(n)
+			return n.level == vim.log.levels.ERROR
+		end, notified)
+		assert.equals(1, #errors)
+		assert.is_nil(shown)
+	end)
+
+	it("says when there's nothing to show", function()
+		table.insert(restores, helpers.stub(pr_api, {
+			diff = function(_, _, cb)
+				cb("", nil)
+			end,
+		}))
+		diff.pick("owner/repo", 7, helpers.pr())
+		assert.is_nil(shown)
+		assert.matches("no changes", notified[#notified].message)
+	end)
+end)
+
+describe("diff picker", function()
+	local restores
+
+	before_each(function()
+		helpers.snacks()
+		restores = {}
+	end)
+
+	after_each(function()
+		helpers.close_pickers()
+		for i = #restores, 1, -1 do
+			restores[i]()
+		end
+	end)
+
+	local DIFF = table.concat({
+		"diff --git a/src/a.lua b/src/a.lua",
+		"--- a/src/a.lua",
+		"+++ b/src/a.lua",
+		"@@ -10,3 +10,4 @@",
+		" local a = 1",
+		"+local b = 2",
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new docs",
+		"",
+	}, "\n")
+
+	it("lists hunks with thread counts, previews them, and opens on <CR>", function()
+		local pr = helpers.pr()
+		local opened
+		table.insert(restores, helpers.stub(require("prs.files"), {
+			open = function(_, path, line, opts)
+				opened = { path = path, line = line, opts = opts }
+			end,
+		}))
+		diff.show(pr, diff.parse(DIFF))
+		local picker = helpers.picker(2)
+		assert.truthy(picker)
+
+		local first = picker:items()[1]
+		assert.equals(1, #first.threads)
+		local text = table.concat(vim.tbl_map(function(c)
+			return c[1]
+		end, picker.opts.format(first, picker)))
+		assert.equals("M src/a.lua:11  +1  💬 1", text)
+
+		helpers.pick_item(picker, function(i)
+			return i.hunk.file
+		end, "src/a.lua")
+		helpers.wait_for(function()
+			return picker.preview.item ~= nil
+		end)
+		local preview = vim.api.nvim_buf_get_lines(picker.preview.win.buf, 0, -1, false)
+		assert.equals("@@ -10,3 +10,4 @@", preview[1])
+		assert.truthy(helpers.find_row(preview, "┃   Why b?"))
+		assert.is_nil(helpers.find_row(preview, require("prs.style").COPILOT_ICON))
+
+		helpers.picker_action(picker, "confirm")
+		helpers.wait_for(function()
+			return opened ~= nil
+		end)
+		assert.same({ path = "src/a.lua", line = 11, opts = { deleted = false } }, opened)
+	end)
+
+	it("flags Copilot comments in the preview with their severity", function()
+		local pr = helpers.pr()
+		pr.threads[1].comments[1].author = "copilot-pull-request-reviewer"
+		pr.threads[1].comments[1].severity = "medium"
+		diff.show(pr, diff.parse(DIFF))
+		local picker = helpers.picker(2)
+		helpers.pick_item(picker, function(i)
+			return i.hunk.file
+		end, "src/a.lua")
+		helpers.wait_for(function()
+			return picker.preview.item ~= nil
+		end)
+		local preview = vim.api.nvim_buf_get_lines(picker.preview.win.buf, 0, -1, false)
+		local row = helpers.find_row(preview, "┃ @copilot-pull-request-reviewer · ")
+		assert.truthy(row)
+		assert.truthy(vim.endswith(preview[row + 1], " · " .. require("prs.style").COPILOT_ICON .. " Medium"))
+	end)
+
+	it("filters by path, or by content with --", function()
+		diff.show(helpers.pr(), diff.parse(DIFF))
+		local picker = helpers.picker(2)
+		-- Matching is async: wait for the list to settle on `count` items.
+		local function visible(query, count)
+			-- input:set() only fills the prompt; typing would also run the matcher.
+			picker.input:set(query)
+			picker:find({ refresh = false })
+			helpers.wait_for(function()
+				return #picker:items() == count
+			end, 2000)
+			return vim.tbl_map(function(i)
+				return i.hunk.file
+			end, picker:items())
+		end
+		assert.same({ "README.md" }, visible("readme", 1))
+		assert.same({ "src/a.lua", "README.md" }, visible("", 2))
+		assert.same({ "README.md" }, visible("--new docs", 1))
+		assert.same({ "src/a.lua" }, visible("--local b", 1))
+	end)
+
+	it("copies the path and opens the browser from the picker", function()
+		local pr = helpers.pr()
+		diff.show(pr, diff.parse(DIFF))
+		local picker = helpers.picker(2)
+		local url, copied
+		table.insert(restores, helpers.stub(vim.ui, {
+			open = function(u)
+				url = u
+			end,
+		}))
+		-- Never touch the real clipboard.
+		table.insert(restores, helpers.stub(vim.fn, {
+			setreg = function(reg, value)
+				copied = { reg, value }
+			end,
+		}))
+		helpers.picker_action(picker, "prs_copy_path")
+		assert.same({ "+", "src/a.lua" }, copied)
+		helpers.picker_action(picker, "prs_browser")
+		assert.matches("/files#diff%-%x+R11$", url)
 	end)
 end)

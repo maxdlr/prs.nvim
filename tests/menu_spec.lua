@@ -1,4 +1,3 @@
--- Drives real Snacks pickers headlessly.
 local helpers = require("tests.helpers")
 local menu = require("prs.menu")
 

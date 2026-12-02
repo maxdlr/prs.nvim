@@ -1,8 +1,7 @@
--- Resolving review threads: the mutation, how a thread looks in each state, folding,
--- and the <CR> actions, in a real PR buffer.
 local helpers = require("tests.helpers")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
+local style = require("prs.style")
 local view = require("prs.view")
 local actions = require("prs.actions")
 local menu = require("prs.menu")
@@ -245,14 +244,14 @@ describe("thread rendering", function()
 
 		it("flags the thread header with its highest severity", function()
 			local _, tags = header(render.layout(copilot_pr()), "src/a.lua:12")
-			assert.matches(render.COPILOT_ICON .. " High", tags, 1, true)
+			assert.matches(style.COPILOT_ICON .. " High", tags, 1, true)
 		end)
 
 		it("flags each Copilot comment, and only those", function()
 			local layout = render.layout(copilot_pr())
 			local copilot_row = helpers.find_row(layout.lines, "@copilot-pull-request-reviewer")
 			local max_row = helpers.find_row(layout.lines, "@max ·")
-			assert.truthy(inline_text_at(layout, copilot_row):find(render.COPILOT_ICON .. " High", 1, true))
+			assert.truthy(inline_text_at(layout, copilot_row):find(style.COPILOT_ICON .. " High", 1, true))
 			assert.equals("", inline_text_at(layout, max_row))
 		end)
 
@@ -260,7 +259,7 @@ describe("thread rendering", function()
 			local text = table.concat(vim.tbl_map(function(chunk)
 				return chunk[1]
 			end, render.fold_chunks(copilot_pr().threads[2])))
-			assert.truthy(text:find(render.COPILOT_ICON .. " Low", 1, true))
+			assert.truthy(text:find(style.COPILOT_ICON .. " Low", 1, true))
 		end)
 
 		it("draws a review overview's severity flags after the list bullet", function()
@@ -282,12 +281,12 @@ describe("thread rendering", function()
 					pill = { col = m.col, text = m.opts.virt_text[2][1] }
 				end
 			end
-			assert.same({ col = 2, text = " " .. render.COPILOT_ICON .. " Medium " }, pill)
+			assert.same({ col = 2, text = " " .. style.COPILOT_ICON .. " Medium " }, pill)
 		end)
 
 		it("shows nothing on threads without Copilot comments", function()
 			local _, tags = header(render.layout(helpers.pr()), "src/a.lua:12")
-			assert.falsy(tags:find(render.COPILOT_ICON, 1, true))
+			assert.falsy(tags:find(style.COPILOT_ICON, 1, true))
 		end)
 	end)
 

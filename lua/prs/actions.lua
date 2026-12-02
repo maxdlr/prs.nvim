@@ -1,36 +1,23 @@
--- The PR buffer's <CR> menu: metadata edits, draft state, and work shortcuts.
--- Title and description aren't here: they're edited in the buffer itself.
-
 local config = require("prs.config")
-local context = require("prs.context")
+local files = require("prs.files")
+local gh = require("prs.gh")
 local menu = require("prs.menu")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
+local render = require("prs.render")
+local repo_api = require("prs.repo")
 
 local M = {}
 
+-- prs.view requires this module: required lazily to break the cycle.
 local function view()
 	return require("prs.view")
-end
-
--- After a write: reload the buffer so it shows what GitHub has now.
----@param session PrsSession
----@param message string
-local function after_write(session, message)
-	return function(_, err)
-		if err then
-			notify.error(err)
-			return
-		end
-		notify.notify("Updated", message, vim.log.levels.INFO)
-		view().refresh(session, { quiet = true })
-	end
 end
 
 ---@param current string[]
 ---@param chosen string[]
 ---@return string[] add, string[] remove
-local function diff_sets(current, chosen)
+function M._diff_sets(current, chosen)
 	local current_set, chosen_set = {}, {}
 	for _, v in ipairs(current) do
 		current_set[v] = true
@@ -51,12 +38,25 @@ local function diff_sets(current, chosen)
 	end
 	return add, remove
 end
-M._diff_sets = diff_sets
+
+---Multi-select over `choices` with `current` preselected; sends only the difference.
+---@param session PrsSession
+---@param kind 'assignee'|'reviewer'|'label'
+local function edit_list(session, title, kind, choices, current)
+	local pr = session.pr
+	menu.choose(title, choices, { multi = true, selected = current }, function(chosen)
+		local add, remove = M._diff_sets(current, chosen)
+		if #add + #remove == 0 then
+			return
+		end
+		pr_api.edit_list(pr.repo, pr.number, kind, add, remove, view().after_write(session, title:lower() .. " updated"))
+	end)
+end
 
 ---@param session PrsSession
 function M.edit_assignees(session)
 	local pr = session.pr
-	pr_api.assignable_users(pr.repo, function(users, err)
+	repo_api.assignable_users(pr.repo, function(users, err)
 		if err then
 			notify.error(err)
 			return
@@ -64,26 +64,20 @@ function M.edit_assignees(session)
 		local choices = vim.tbl_map(function(login)
 			return { value = login, label = "@" .. login }
 		end, users)
-		menu.choose("Assignees", choices, { multi = true, selected = pr.assignees }, function(chosen)
-			local add, remove = diff_sets(pr.assignees, chosen)
-			if #add + #remove == 0 then
-				return
-			end
-			pr_api.edit_list(pr.repo, pr.number, "assignee", add, remove, after_write(session, "assignees updated"))
-		end)
+		edit_list(session, "Assignees", "assignee", choices, pr.assignees)
 	end)
 end
 
 ---@param session PrsSession
 function M.edit_reviewers(session)
 	local pr = session.pr
-	local owner = pr.repo:match("^([^/]+)/")
-	pr_api.assignable_users(pr.repo, function(users, err)
+	local owner = gh.split_repo(pr.repo)
+	repo_api.assignable_users(pr.repo, function(users, err)
 		if err then
 			notify.error(err)
 			return
 		end
-		-- Current reviewers by the name `gh pr edit` expects (teams as "org/slug").
+		-- By the name `gh pr edit` expects: teams as "org/slug".
 		local current, states = {}, {}
 		for _, reviewer in ipairs(pr.reviewers) do
 			local name = reviewer.team and (owner .. "/" .. reviewer.login) or reviewer.login
@@ -101,20 +95,14 @@ function M.edit_reviewers(session)
 				table.insert(choices, { value = login, label = "@" .. login })
 			end
 		end
-		menu.choose("Reviewers", choices, { multi = true, selected = current }, function(chosen)
-			local add, remove = diff_sets(current, chosen)
-			if #add + #remove == 0 then
-				return
-			end
-			pr_api.edit_list(pr.repo, pr.number, "reviewer", add, remove, after_write(session, "reviewers updated"))
-		end)
+		edit_list(session, "Reviewers", "reviewer", choices, current)
 	end)
 end
 
 ---@param session PrsSession
 function M.edit_labels(session)
 	local pr = session.pr
-	pr_api.repo_labels(pr.repo, function(labels, err)
+	repo_api.labels(pr.repo, function(labels, err)
 		if err then
 			notify.error(err)
 			return
@@ -125,20 +113,14 @@ function M.edit_labels(session)
 		local current = vim.tbl_map(function(l)
 			return l.name
 		end, pr.labels)
-		menu.choose("Labels", choices, { multi = true, selected = current }, function(chosen)
-			local add, remove = diff_sets(current, chosen)
-			if #add + #remove == 0 then
-				return
-			end
-			pr_api.edit_list(pr.repo, pr.number, "label", add, remove, after_write(session, "labels updated"))
-		end)
+		edit_list(session, "Labels", "label", choices, current)
 	end)
 end
 
 ---@param session PrsSession
 function M.edit_base(session)
 	local pr = session.pr
-	pr_api.branches(pr.repo, function(branches, err)
+	repo_api.branches(pr.repo, function(branches, err)
 		if err then
 			notify.error(err)
 			return
@@ -154,7 +136,7 @@ function M.edit_base(session)
 			if not base or base == pr.base then
 				return
 			end
-			pr_api.set_base(pr.repo, pr.number, base, after_write(session, "base is now " .. base))
+			pr_api.set_base(pr.repo, pr.number, base, view().after_write(session, "base is now " .. base))
 		end)
 	end)
 end
@@ -163,12 +145,8 @@ end
 function M.toggle_draft(session)
 	local pr = session.pr
 	local to_draft = not pr.is_draft
-	pr_api.set_draft(
-		pr.repo,
-		pr.number,
-		to_draft,
-		after_write(session, to_draft and "converted to draft" or "ready for review")
-	)
+	local message = to_draft and "converted to draft" or "ready for review"
+	pr_api.set_draft(pr.repo, pr.number, to_draft, view().after_write(session, message))
 end
 
 local MERGE_METHODS = {
@@ -177,7 +155,6 @@ local MERGE_METHODS = {
 	rebase = { label = "Rebase and merge", desc = "replays the commits, no merge commit", phrase = "a rebase" },
 }
 
----Refuses to touch a PR whose head is a protected branch.
 ---@param pr PrsPullRequest
 ---@return boolean blocked
 local function blocked_by_protection(pr)
@@ -198,18 +175,17 @@ local function confirm_merge(session, method)
 		"The PR can't be reopened as merged: this can't be undone from here.",
 		"Your branch (remote and local) is left as it is.",
 	}, "Yes, merge", function()
-		pr_api.merge(pr.repo, pr.number, method, after_write(session, "merged into " .. pr.base))
+		pr_api.merge(pr.repo, pr.number, method, view().after_write(session, "merged into " .. pr.base))
 	end)
 end
 
----Picks the merge method among those the repo allows, then asks for confirmation.
 ---@param session PrsSession
 function M.merge(session)
 	local pr = session.pr
 	if blocked_by_protection(pr) then
 		return
 	end
-	pr_api.merge_methods(pr.repo, function(methods, err)
+	repo_api.merge_methods(pr.repo, function(methods, err)
 		if err then
 			notify.error(err)
 			return
@@ -243,166 +219,12 @@ function M.close(session)
 		string.format("Closes \"%s\" without merging it.", pr.title),
 		"Nothing is deleted: the PR can be reopened on GitHub later.",
 	}, "Yes, close", function()
-		pr_api.close(pr.repo, pr.number, after_write(session, "closed"))
+		pr_api.close(pr.repo, pr.number, view().after_write(session, "closed"))
 	end)
 end
 
----@param session PrsSession
-function M.checks(session)
-	local pr = session.pr
-	if #pr.checks == 0 then
-		notify.notify("Checks", "no checks on the last commit", vim.log.levels.INFO)
-		return
-	end
-	local order = { failure = 1, pending = 2, success = 3, skipped = 4 }
-	local checks = vim.deepcopy(pr.checks)
-	table.sort(checks, function(a, b)
-		if order[a.state] ~= order[b.state] then
-			return order[a.state] < order[b.state]
-		end
-		return a.name < b.name
-	end)
-	local icons = {
-		success = { "✓", "#3FB950" },
-		failure = { "✗", "#F85149" },
-		pending = { "●", "#D29922" },
-		skipped = { "⊘", "#8B949E" },
-	}
-	local items = {}
-	for _, check in ipairs(checks) do
-		local icon = icons[check.state]
-		table.insert(items, {
-			icon = icon[1],
-			label = check.name,
-			color = icon[2],
-			desc = check.url and "" or "(no link)",
-			action = function()
-				M.check_menu(session, check)
-			end,
-		})
-	end
-	menu.open("Checks", items)
-end
-
-local MAX_LOG_LINES = 5000
-
----Shows a check's log in a read-only scratch split; `q` closes it.
----@param check PrsCheck
----@param log string
-function M.show_log(check, log)
-	local lines = vim.split(vim.trim(log), "\n", { plain = true })
-	if #lines > MAX_LOG_LINES then
-		local kept = vim.list_slice(lines, #lines - MAX_LOG_LINES + 1)
-		table.insert(kept, 1, string.format("[prs] log truncated to its last %d lines", MAX_LOG_LINES))
-		lines = kept
-	end
-	vim.cmd("botright new")
-	local buf = vim.api.nvim_get_current_buf()
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].filetype = "log"
-	vim.bo[buf].modifiable = false
-	pcall(vim.api.nvim_buf_set_name, buf, "prs-log: " .. check.name)
-	vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, desc = "Close the log" })
-	vim.cmd("normal! G")
-end
-
----@param session PrsSession
----@param check PrsCheck
-local function load_log(session, check)
-	notify.notify("Checks", "fetching the log of " .. check.name .. "…", vim.log.levels.INFO)
-	pr_api.check_log(session.pr.repo, check, function(log, err)
-		if err then
-			notify.error(err)
-			return
-		end
-		if vim.trim(log or "") == "" then
-			notify.notify("Checks", "no log available for " .. check.name, vim.log.levels.WARN)
-			return
-		end
-		M.show_log(check, log)
-	end)
-end
-
----@param session PrsSession
----@param check PrsCheck
-local function confirm_rerun(session, check)
-	menu.confirm("Re-run " .. check.name, {
-		string.format("Re-runs the failed jobs of the workflow run behind \"%s\" (run %s).", check.name, check.run_id),
-		"Jobs that already passed are kept: only the failed ones start again.",
-		"Those checks go back to pending and use CI minutes.",
-	}, "Yes, re-run", function()
-		pr_api.rerun_failed(session.pr.repo, check.run_id, after_write(session, "re-running " .. check.name))
-	end)
-end
-
----What can be done with one check: logs and re-run for GitHub Actions ones, else just
----its page.
----@param session PrsSession
----@param check PrsCheck
-function M.check_menu(session, check)
-	if not check.run_id then
-		if check.url then
-			vim.ui.open(check.url)
-		end
-		return
-	end
-	local items = {
-		{
-			label = check.state == "failure" and "Show failed log" or "Show log",
-			color = "#86B7FF",
-			action = function()
-				load_log(session, check)
-			end,
-		},
-	}
-	if check.state == "failure" then
-		table.insert(items, {
-			label = "Re-run failed jobs…",
-			color = "#D29922",
-			action = function()
-				confirm_rerun(session, check)
-			end,
-		})
-	end
-	table.insert(items, {
-		label = "Open in browser",
-		color = "#6BFFFF",
-		action = function()
-			vim.ui.open(check.url)
-		end,
-	})
-	menu.open(check.name, items)
-end
-
----@param session PrsSession
-function M.checkout(session)
-	local pr = session.pr
-	context.repo(function(repo, err)
-		if err then
-			notify.error(err)
-			return
-		end
-		if repo.name:lower() ~= pr.repo:lower() then
-			notify.notify("Checkout", "Neovim's cwd isn't a clone of " .. pr.repo, vim.log.levels.WARN)
-			return
-		end
-		notify.notify("Checkout", "checking out " .. pr.head .. "…", vim.log.levels.INFO)
-		pr_api.checkout(pr.repo, pr.number, repo.root, function(_, checkout_err)
-			if checkout_err then
-				notify.error(checkout_err)
-				return
-			end
-			vim.cmd("checktime")
-			notify.notify("Checkout", "on " .. pr.head, vim.log.levels.INFO)
-		end)
-	end)
-end
-
--- Resolves or unresolves a review thread, then shows it in its new state: collapsed
--- once resolved, expanded once reopened (any earlier fold toggle is dropped).
+---Shows the thread in its new state: collapsed once resolved, expanded once reopened,
+---whatever the user had toggled before.
 ---@param session PrsSession
 ---@param thread PrsThread
 ---@param resolved boolean
@@ -420,56 +242,90 @@ function M.set_resolved(session, thread, resolved)
 		end
 		session.expanded[thread.id] = nil
 		view().rerender(session, thread.id, { capture = false })
-		notify.notify(
-			"Thread",
-			string.format("%s %s", require("prs.render").thread_location(thread), is_resolved and "resolved" or "reopened"),
-			vim.log.levels.INFO
-		)
+		local location = render.thread_location(thread)
+		notify.notify("Thread", location .. (is_resolved and " resolved" or " reopened"), vim.log.levels.INFO)
 	end)
 end
 
 ---@param session PrsSession
+---@param thread PrsThread
+---@return PrsMenuItem[]
+local function thread_items(session, thread)
+	view().capture_folds(session)
+	local collapsed = render.thread_collapsed(thread, session.expanded)
+	return {
+		{
+			icon = thread.is_resolved and "" or "",
+			label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
+			color = thread.is_resolved and "#D29922" or "#3FB950",
+			desc = render.thread_location(thread),
+			action = function()
+				M.set_resolved(session, thread, not thread.is_resolved)
+			end,
+		},
+		{
+			icon = collapsed and "" or "",
+			label = collapsed and "Expand thread" or "Collapse thread",
+			color = "#86B7FF",
+			desc = "za",
+			action = function()
+				view().set_thread_open(session, thread.id, collapsed)
+			end,
+		},
+		{
+			icon = "",
+			label = "Open thread file",
+			color = "#86B7FF",
+			desc = "gf",
+			action = function()
+				files.open_thread(session.pr, thread)
+			end,
+		},
+		{ label = "─────────── pr", action = false },
+	}
+end
+
+---@param session PrsSession
+---@return PrsMenuItem[]
+local function state_items(session)
+	local pr = session.pr
+	if pr.state ~= "OPEN" then
+		return {}
+	end
+	return {
+		{
+			icon = pr.is_draft and "" or "",
+			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
+			color = pr.is_draft and "#7AE35F" or "#8B949E",
+			action = function()
+				M.toggle_draft(session)
+			end,
+		},
+		{
+			icon = "",
+			label = "Merge…",
+			color = "#A371F7",
+			action = function()
+				M.merge(session)
+			end,
+		},
+		{
+			icon = "",
+			label = "Close PR…",
+			color = "#F85149",
+			action = function()
+				M.close(session)
+			end,
+		},
+	}
+end
+
+---The buffer's <CR> menu; thread actions first when the cursor is on a thread.
+---@param session PrsSession
 function M.open(session)
 	local pr = session.pr
 	local thread = view().thread_at_cursor(session)
-	local is_open = pr.state == "OPEN"
-
-	local items = {}
-	if thread then
-		view().capture_folds(session)
-		local render = require("prs.render")
-		local collapsed = render.thread_collapsed(thread, session.expanded)
-		vim.list_extend(items, {
-			{
-				icon = thread.is_resolved and "" or "",
-				label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
-				color = thread.is_resolved and "#D29922" or "#3FB950",
-				desc = render.thread_location(thread),
-				action = function()
-					M.set_resolved(session, thread, not thread.is_resolved)
-				end,
-			},
-			{
-				icon = collapsed and "" or "",
-				label = collapsed and "Expand thread" or "Collapse thread",
-				color = "#86B7FF",
-				desc = "za",
-				action = function()
-					view().set_thread_open(session, thread.id, collapsed)
-				end,
-			},
-			{
-				icon = "",
-				label = "Open thread file",
-				color = "#86B7FF",
-				desc = "gf",
-				action = function()
-					require("prs.diff").open_thread(pr, thread)
-				end,
-			},
-			{ label = "─────────── pr", action = false },
-		})
-	end
+	local items = thread and thread_items(session, thread) or {}
 
 	vim.list_extend(items, {
 		{
@@ -486,7 +342,7 @@ function M.open(session)
 			label = "Checks",
 			color = "#86B7FF",
 			action = function()
-				M.checks(session)
+				require("prs.checks").open(session)
 			end,
 		},
 		{
@@ -495,41 +351,12 @@ function M.open(session)
 			color = "#86B7FF",
 			desc = pr.head,
 			action = function()
-				M.checkout(session)
+				files.checkout(pr)
 			end,
 		},
 		{ label = "─────────── edit", action = false },
 	})
-
-	if is_open then
-		table.insert(items, {
-			icon = pr.is_draft and "" or "",
-			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
-			color = pr.is_draft and "#7AE35F" or "#8B949E",
-			action = function()
-				M.toggle_draft(session)
-			end,
-		})
-		vim.list_extend(items, {
-			{
-				icon = "",
-				label = "Merge…",
-				color = "#A371F7",
-				action = function()
-					M.merge(session)
-				end,
-			},
-			{
-				icon = "",
-				label = "Close PR…",
-				color = "#F85149",
-				action = function()
-					M.close(session)
-				end,
-			},
-		})
-	end
-
+	vim.list_extend(items, state_items(session))
 	vim.list_extend(items, {
 		{
 			icon = "",

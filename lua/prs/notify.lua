@@ -1,6 +1,5 @@
 local M = {}
 
----Toast with the category in the title (e.g. "PRs · Saved") and the detail as body.
 ---@param category string
 ---@param message string
 ---@param level integer vim.log.levels.*

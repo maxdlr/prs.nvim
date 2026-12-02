@@ -1,5 +1,3 @@
--- The launcher (`:Prs`, <leader>gp): targeted PR tasks for the current repo/branch.
-
 local config = require("prs.config")
 local context = require("prs.context")
 local gh = require("prs.gh")
@@ -12,7 +10,7 @@ local function view()
 	return require("prs.view")
 end
 
--- Runs `fn` with the current branch's PR, or explains why there's none.
+-- Explains why when the branch has no PR.
 ---@param fn fun(current: PrsCurrent)
 local function with_current_pr(fn)
 	context.current(function(current, err)
@@ -153,7 +151,7 @@ local function list_at(index)
 	end
 end
 
--- Launcher actions, by id (config `menu.actions` picks and orders them).
+-- By id: config `menu.actions` picks and orders them.
 ---@type table<string, PrsMenuItem>
 M.ACTIONS = {
 	create = { icon = "", label = "Create", color = "#7AE35F", desc = "draft from the last commit", action = M.create },

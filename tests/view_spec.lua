@@ -172,7 +172,6 @@ describe("PR buffer", function()
 		helpers.wait_for(function()
 			return vim.api.nvim_buf_get_lines(session.buf, 0, 1, false)[1] == "# Changed upstream"
 		end)
-		-- Saved before reloading, and still there after.
 		assert.same({ body = "Unsaved" }, updates[1].fields)
 		assert.equals("Unsaved", regions.text(session.buf, region(session, "body")))
 	end)

@@ -1,6 +1,5 @@
 local M = {}
 
--- Silences toasts and records them instead.
 function M.capture_notifications()
 	local notified = {}
 	local original = vim.notify
@@ -77,7 +76,7 @@ function M.pr(overrides)
 	}, overrides or {})
 end
 
--- Replaces module functions for the duration of a test; call the result to restore.
+-- Call the result to restore.
 ---@param mod table
 ---@param replacements table<string, function>
 function M.stub(mod, replacements)
@@ -98,7 +97,6 @@ function M.wait_for(condition, timeout)
 	return vim.wait(timeout or 1000, condition, 5)
 end
 
--- Real Snacks pickers, headless. Sets Snacks up once.
 function M.snacks()
 	if not _G.Snacks or not M._snacks_ready then
 		require("snacks").setup({ picker = { enabled = true } })
@@ -106,7 +104,7 @@ function M.snacks()
 	end
 end
 
--- The open picker once it has `min_items` items (nil if none shows up).
+-- nil if none shows up.
 ---@param min_items integer?
 ---@return snacks.Picker?
 function M.picker(min_items)
@@ -120,7 +118,6 @@ function M.picker(min_items)
 	end
 end
 
--- Closes every open picker (between tests).
 function M.close_pickers()
 	for _, picker in ipairs(Snacks and Snacks.picker.get() or {}) do
 		picker:close()
@@ -128,7 +125,6 @@ function M.close_pickers()
 	vim.wait(20)
 end
 
--- Moves the picker's cursor to the item whose `field(item)` equals `value`.
 ---@return snacks.picker.Item?
 function M.pick_item(picker, field, value)
 	for idx, item in ipairs(picker:items()) do
@@ -139,7 +135,6 @@ function M.pick_item(picker, field, value)
 	end
 end
 
--- Runs a picker action (e.g. "confirm") on the current item.
 function M.picker_action(picker, action)
 	picker:action(action)
 	vim.wait(20)
@@ -170,7 +165,6 @@ function M.stub_system(respond)
 	return calls, restore
 end
 
--- The joined command lines of recorded calls, for readable assertions.
 ---@param calls table[]
 ---@return string[]
 function M.commands(calls)

@@ -1,14 +1,8 @@
--- Live end-to-end run against real GitHub data, headless:
---   make e2e
---
--- Reads go to GitHub for real (needs `gh auth login`). Anything that would change
--- something (pr edit / ready / checkout / create, GraphQL mutations such as resolving
--- a thread) is intercepted by a write guard and
--- recorded instead, so write flows run end to end against real data and we assert
--- the exact command they would have sent. Nothing on GitHub is modified.
---
--- Targets: a public PR with review threads (neovim/neovim#42378) and this plugin's
--- sibling repo (maxdlr/airtable.nvim). Override with PRS_E2E_THREADS / PRS_E2E_REPO.
+-- `make e2e`: reads real GitHub data (needs `gh auth login`). Every write (pr edit,
+-- ready, checkout, create, merge, close, GraphQL mutations) is intercepted and recorded
+-- instead, so write flows run end to end and assert the exact command they'd send.
+-- Nothing on GitHub is modified. Targets: PRS_E2E_THREADS (default neovim/neovim#42378,
+-- public, with review threads) and PRS_E2E_REPO (default ../airtable.nvim).
 
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 vim.cmd("runtime plugin/prs.lua")
@@ -23,7 +17,6 @@ require("prs").setup({ autosave = { debounce_ms = 50 } })
 local gh = require("prs.gh")
 local view = require("prs.view")
 
--- Write guard ------------------------------------------------------------------------
 local WRITES = { edit = true, ready = true, checkout = true, create = true, merge = true, close = true, comment = true, review = true }
 local intercepted = {}
 local real_system = gh.system
@@ -69,7 +62,6 @@ gh.system = function(cmd, opts, on_exit)
 	}
 end
 
--- Tiny runner -------------------------------------------------------------------------
 local notes = {}
 local original_notify = vim.notify
 vim.notify = function(message, level, o)
@@ -154,7 +146,6 @@ local function cmdline(cmd)
 	return table.concat(cmd, " ")
 end
 
--- Scenarios ---------------------------------------------------------------------------
 log(string.format("prs.nvim e2e · %s#%d · %s", THREADS_REPO, THREADS_PR, OWN_REPO_DIR))
 vim.fn.chdir(root)
 
@@ -314,7 +305,7 @@ end)
 
 check("Checks lists the real check runs, failures first", function()
 	local session = view.session(threads_buf)
-	require("prs.actions").checks(session)
+	require("prs.checks").open(session)
 	local p = picker(1)
 	expect(p, "no checks picker")
 	eq(p:count(), #session.pr.checks, "checks listed")
@@ -523,7 +514,6 @@ else
 	end)
 end
 
--- Done --------------------------------------------------------------------------------
 vim.notify = original_notify
 log(string.format("\n%d passed, %d failed", passed, failed))
 -- Unsaved edits must not reach GitHub on exit: everything above was intercepted, and

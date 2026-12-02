@@ -1,9 +1,6 @@
--- Every call to GitHub goes through the `gh` CLI: it owns auth, hosts and the current
--- repo, so this plugin never handles a token.
---
--- With a callback, calls are async and the callback runs on the main loop. Without
--- one they block and return (result, err): only used where data must not be lost,
--- e.g. saving pending edits on :w or when Neovim exits.
+-- Everything goes through the `gh` CLI, which owns auth and hosts: no token here.
+-- With a callback, calls are async and call back on the main loop. Without one they
+-- block and return (result, err): only for saves that must not be lost (`:w`, exit).
 
 local M = {}
 
@@ -11,21 +8,17 @@ local M = {}
 ---@field category string
 ---@field message string
 
--- Test hook: replaced in specs to stub every gh/git call.
+-- Replaced in specs to stub every gh/git call.
 M.system = vim.system
 
----@param stderr string?
----@param stdout string?
 ---@return string
 local function error_message(stderr, stdout)
-	local message = vim.trim(stderr or "")
-	if message == "" then
-		message = vim.trim(stdout or "")
+	for _, text in ipairs({ stderr or "", stdout or "" }) do
+		if vim.trim(text) ~= "" then
+			return vim.trim(text)
+		end
 	end
-	if message == "" then
-		message = "command failed"
-	end
-	return message
+	return "command failed"
 end
 
 ---@param result vim.SystemCompleted
@@ -54,8 +47,8 @@ function M.exec(cmd, opts, callback)
 				callback(handle(result, cmd))
 			end)
 		end)
+		-- vim.system throws before spawning when the executable is missing.
 		if not ok then
-			-- e.g. `gh` not installed: vim.system throws before spawning.
 			vim.schedule(function()
 				callback(nil, { category = "Command Error", message = tostring(err) })
 			end)
@@ -70,17 +63,32 @@ function M.exec(cmd, opts, callback)
 	return handle(process:wait(), cmd)
 end
 
----@param args string[] arguments after `gh`
+---@param args string[]
 function M.run(args, opts, callback)
 	return M.exec(vim.list_extend({ "gh" }, args), opts, callback)
 end
 
----@param args string[] arguments after `git`
+---@param args string[]
 function M.git(args, opts, callback)
 	return M.exec(vim.list_extend({ "git" }, args), opts, callback)
 end
 
----@param stdout string?
+---Adapts a callback taking (ok, err) to one receiving (stdout, err).
+---@param callback fun(ok: boolean, err: PrsError?)
+---@return fun(stdout: string?, err: PrsError?)
+function M.ok(callback)
+	return function(_, err)
+		callback(err == nil, err)
+	end
+end
+
+---@param repo string owner/name
+---@return string owner, string name
+function M.split_repo(repo)
+	local owner, name = repo:match("^([^/]+)/(.+)$")
+	return owner, name
+end
+
 ---@return any? decoded
 ---@return PrsError? err
 local function decode(stdout)
@@ -91,7 +99,6 @@ local function decode(stdout)
 	return decoded, nil
 end
 
--- `gh <args>` whose stdout is JSON.
 ---@param callback fun(decoded: any?, err: PrsError?)
 function M.json(args, opts, callback)
 	M.run(args, opts, function(stdout, err)
@@ -103,8 +110,25 @@ function M.json(args, opts, callback)
 	end)
 end
 
--- `variables`: strings are sent with -f, numbers and booleans with -F (typed).
----@param query string
+---@param callback fun(lines: string[]?, err: PrsError?)
+---@return fun(stdout: string?, err: PrsError?)
+local function lines_of(callback)
+	return function(stdout, err)
+		if err then
+			callback(nil, err)
+			return
+		end
+		callback(vim.split(vim.trim(stdout), "\n", { trimempty = true }), nil)
+	end
+end
+
+---`gh api --paginate <path> --jq <jq>`, one result per line.
+---@param callback fun(lines: string[]?, err: PrsError?)
+function M.api_lines(path, jq, callback)
+	M.run({ "api", "--paginate", path, "--jq", jq }, nil, lines_of(callback))
+end
+
+---Strings are sent with -f, numbers and booleans with -F, which types them.
 ---@param variables table<string, string|number|boolean>
 ---@param callback fun(data: table?, err: PrsError?)
 function M.graphql(query, variables, callback)

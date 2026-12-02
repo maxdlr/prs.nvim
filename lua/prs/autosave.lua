@@ -1,12 +1,8 @@
--- Saves a PR buffer's edited title/body back to GitHub.
---
--- A field is dirty when its region's text differs from its baseline (the value last
--- known to be on GitHub). Every change restarts one debounce timer per buffer; when
--- it fires, all dirty fields go out in a single `gh pr edit`. Saves never overlap:
--- edits made while one is in flight queue another save right after it.
---
--- The buffer is never re-rendered from a save, since the user may still be typing;
--- only the baselines move.
+-- A field is dirty when its text differs from its baseline, the text last known to be
+-- on GitHub. One debounce timer per buffer; when it fires, every dirty field goes out
+-- in a single `gh pr edit`. Saves never overlap: edits made during one queue another.
+-- A save never re-renders the buffer (the user may still be typing), only moves the
+-- baselines.
 
 local config = require("prs.config")
 local pr_api = require("prs.pr")
@@ -25,27 +21,6 @@ local STATUS_CHUNKS = {
 }
 
 local FIELD_NAMES = { title = "title", body = "description" }
-
----@class PrsSession
----@field buf integer
----@field repo string
----@field number integer
----@field pr PrsPullRequest Last full PR known (for re-rendering static parts)
----@field regions PrsRegion[]
----@field baseline table<string, string> field -> text last known on GitHub
----@field sections table[]
----@field expanded table<string, boolean>
----@field timer uv.uv_timer_t?
----@field saving boolean
----@field pending boolean
----@field status 'dirty'|'saving'|'saved'|'error'|nil
----@field last_error string?
----@field has_saved boolean
----@field closed boolean
----@field rendering boolean?
----@field tick integer?
----@field line_count integer?
----@field static string?
 
 ---@param session PrsSession
 local function set_status(session, status)
@@ -193,7 +168,7 @@ function M.flush(session)
 	end)
 end
 
--- Blocking save, for when the buffer or Neovim is going away, or on `:w`.
+-- Blocking: for `:w`, and when the buffer or Neovim is going away.
 ---@param session PrsSession
 ---@return boolean saved
 function M.flush_sync(session)
@@ -217,7 +192,6 @@ function M.flush_sync(session)
 	return err == nil
 end
 
--- Call after every user edit.
 ---@param session PrsSession
 function M.changed(session)
 	M.refresh_status(session)
@@ -238,7 +212,6 @@ function M.changed(session)
 	)
 end
 
--- Clears the status indicator (e.g. after a full re-render from GitHub).
 function M.reset_status(session)
 	session.has_saved = false
 	M.refresh_status(session)

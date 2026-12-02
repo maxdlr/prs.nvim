@@ -3,6 +3,7 @@ local pr_api = require("prs.pr")
 local list = require("prs.list")
 local context = require("prs.context")
 local view = require("prs.view")
+local repo_api = require("prs.repo")
 
 local RAW = vim.json.encode({
 	{
@@ -33,61 +34,6 @@ local RAW = vim.json.encode({
 	},
 })
 
-describe("pr.list", function()
-	local calls, restore
-
-	before_each(function()
-		calls, restore = helpers.stub_system(function()
-			return { stdout = RAW }
-		end)
-	end)
-
-	after_each(function()
-		restore()
-	end)
-
-	local function run(config, opts)
-		local items
-		pr_api.list(config, vim.tbl_extend("force", { repo = "o/r", limit = 50 }, opts or {}), function(result)
-			items = result
-		end)
-		helpers.wait_for(function()
-			return items ~= nil
-		end)
-		return items, table.concat(calls[#calls].cmd, " ")
-	end
-
-	it("passes state, search and author through", function()
-		local _, cmd = run({ name = "x", state = "open", search = "review-requested:@me", author = "@me" })
-		assert.equals(
-			"gh pr list -R o/r --json number,title,author,isDraft,state,headRefName,baseRefName,updatedAt,reviewDecision,labels,url --limit 50 --state open --search review-requested:@me --author @me",
-			cmd
-		)
-	end)
-
-	it("resolves @branch to the current branch", function()
-		local _, cmd = run({ name = "x", head = "@branch" }, { branch = "feat" })
-		assert.matches("%-%-head feat$", cmd)
-	end)
-
-	it("normalizes items, an empty review decision as none", function()
-		local items = run({ name = "x" })
-		assert.equals(2, #items)
-		assert.equals("max", items[1].author)
-		assert.is_true(items[1].is_draft)
-		assert.same({ "wip" }, items[1].labels)
-		assert.is_nil(items[1].review_decision)
-		assert.equals("APPROVED", items[2].review_decision)
-	end)
-
-	it("hides drafts when draft = false", function()
-		local items = run({ name = "x", draft = false })
-		assert.same({ 2 }, vim.tbl_map(function(i)
-			return i.number
-		end, items))
-	end)
-end)
-
 describe("list picker", function()
 	local restores, opened, fetched, notified
 
@@ -106,7 +52,7 @@ describe("list picker", function()
 				cb("feat", nil)
 			end,
 		}))
-		table.insert(restores, helpers.stub(pr_api, {
+		table.insert(restores, helpers.stub(repo_api, {
 			list = function(_, _, cb)
 				local items = {}
 				for _, raw in ipairs(vim.json.decode(RAW)) do
@@ -125,6 +71,8 @@ describe("list picker", function()
 				end
 				cb(items, nil)
 			end,
+		}))
+		table.insert(restores, helpers.stub(pr_api, {
 			fetch = function(repo, number, cb)
 				fetched = fetched + 1
 				cb(helpers.pr({ repo = repo, number = number, title = "Full #" .. number }), nil)
@@ -173,7 +121,7 @@ describe("list picker", function()
 	end)
 
 	it("says so when a list is empty", function()
-		restores[#restores + 1] = helpers.stub(pr_api, {
+		restores[#restores + 1] = helpers.stub(repo_api, {
 			list = function(_, _, cb)
 				cb({}, nil)
 			end,

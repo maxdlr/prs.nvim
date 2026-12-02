@@ -1,5 +1,4 @@
--- Drives the PR buffer with real keystrokes (feedkeys), to cover the insert-mode
--- gating and guard mappings the API-level tests can't reach.
+-- Real keystrokes: the insert-mode gating and guard mappings are out of the API's reach.
 local helpers = require("tests.helpers")
 local pr_api = require("prs.pr")
 local view = require("prs.view")
@@ -210,9 +209,9 @@ describe("PR buffer keystrokes", function()
 	end)
 
 	it("opens a thread's file with gf, and keeps gf elsewhere", function()
-		local diff = require("prs.diff")
+		local files = require("prs.files")
 		local opened
-		local restore = helpers.stub(diff, {
+		local restore = helpers.stub(files, {
 			open_thread = function(_, thread)
 				opened = thread.id
 			end,

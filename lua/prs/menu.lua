@@ -1,6 +1,3 @@
--- Snacks-picker menus: the colored action menus (launcher, PR buffer <CR>) and the
--- choice pickers used to edit metadata.
-
 local ui = require("prs.ui")
 
 local M = {}
@@ -12,14 +9,13 @@ local M = {}
 ---@field desc string? dimmed, after the label
 ---@field action fun()|false false: a separator / heading row
 
--- Columns around the rows: the list's sign/prefix gutter plus breathing room.
+-- The list's sign/prefix gutter plus breathing room.
 local PAD_X = 8
--- Rows besides the items: prompt line, its separator, and one spare row.
+-- Prompt line, its separator, one spare row.
 local PAD_Y = 3
 
--- The "select" preset, sized to its content (it defaults to 80-100 columns and 40%
--- of the screen, too big for a handful of short rows), with the border and title in
--- `color` when given.
+-- The "select" preset defaults to 80-100 columns and 40% of the screen, far too big
+-- for a handful of short rows: sized to the content instead.
 ---@param title string
 ---@param rows string[] display text of every row
 ---@param color string?
@@ -139,9 +135,8 @@ end
 ---@field color string? hex, shows a colored dot
 ---@field desc string?
 
--- Pick one or more values. <Tab> toggles, <CR> confirms the toggled set (or the
--- current item when nothing is toggled). `selected` values start toggled on, so
--- untoggling one removes it.
+-- <Tab> toggles, <CR> confirms the toggled set (or the current item when nothing is
+-- toggled). `selected` values start toggled on, so untoggling one removes it.
 ---@param title string
 ---@param choices PrsChoice[]
 ---@param opts { multi: boolean?, selected: string[]?, border_color: string? }

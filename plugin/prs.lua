@@ -35,7 +35,7 @@ vim.api.nvim_create_user_command("PrsDiff", function()
 	require("prs").diff()
 end, { desc = "Review diff picker" })
 
--- `:e prs://owner/repo/123` (and session restore) opens the PR buffer.
+-- Also what makes session restore reopen PR buffers.
 vim.api.nvim_create_autocmd("BufReadCmd", {
 	group = vim.api.nvim_create_augroup("prs_scheme", { clear = true }),
 	pattern = "prs://*",

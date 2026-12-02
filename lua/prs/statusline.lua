@@ -1,9 +1,8 @@
----Statusline component: the current branch's PR, its checks and its open threads.
----Nothing runs until `get()` is called for the first time, so it costs nothing to
----users who don't put it in their statusline.
+-- Nothing runs until `get()` is first called: free for users who don't use it.
 
 local context = require("prs.context")
 local pr_api = require("prs.pr")
+local style = require("prs.style")
 
 local M = {}
 
@@ -19,8 +18,8 @@ local FOCUS_MIN_MS = 5000
 local entries = {}
 local enabled = false
 
----`PR #12 ✗2 ●1 · 3 threads`: failing and pending checks (✓ when all pass), then the
----unresolved review threads. A PR that isn't open shows its state instead.
+---`PR #12 ✗2 ●1 · 3 threads`: failing and pending checks (✓ when all pass), then open
+---threads. A PR that isn't open shows its state instead.
 ---@param pr PrsPullRequest
 ---@return string
 function M.format(pr)
@@ -38,13 +37,13 @@ function M.format(pr)
 		end
 	end
 	if failed > 0 then
-		table.insert(parts, "✗" .. failed)
+		table.insert(parts, style.CHECKS.failure.icon .. failed)
 	end
 	if pending > 0 then
-		table.insert(parts, "●" .. pending)
+		table.insert(parts, style.CHECKS.pending.icon .. pending)
 	end
 	if failed == 0 and pending == 0 and #pr.checks > 0 then
-		table.insert(parts, "✓")
+		table.insert(parts, style.CHECKS.success.icon)
 	end
 	local text = table.concat(parts, " ")
 	local open_threads = 0
@@ -69,7 +68,6 @@ local function finish(key, text)
 	vim.cmd.redrawstatus()
 end
 
----Fetches in the background; the text is picked up by the next redraw.
 ---@param key string cwd the refresh was started from
 local function refresh(key)
 	local entry = entries[key]
@@ -119,8 +117,8 @@ local function enable()
 	})
 end
 
----Never blocks: returns what is cached ("" until the first fetch completes or when
----the branch has no PR) and refreshes in the background when it is stale.
+---Never blocks: returns what is cached ("" until the first fetch, or without a PR) and
+---refreshes in the background when stale.
 ---@return string
 function M.get()
 	if not enabled then
@@ -131,7 +129,6 @@ function M.get()
 	return entry and entry.text or ""
 end
 
----Test hook.
 function M._reset()
 	entries = {}
 	enabled = false

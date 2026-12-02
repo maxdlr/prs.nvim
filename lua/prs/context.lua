@@ -1,5 +1,3 @@
--- What the launcher acts on: the GitHub repo and branch of Neovim's cwd.
-
 local gh = require("prs.gh")
 
 local M = {}
@@ -63,7 +61,6 @@ end
 ---@field number integer? nil when the branch has no PR
 ---@field url string?
 
--- The repo, branch and (if any) PR of the current branch.
 ---@param callback fun(current: PrsCurrent?, err: PrsError?)
 function M.current(callback)
 	M.repo(function(repo, err)
@@ -89,7 +86,6 @@ function M.current(callback)
 	end)
 end
 
--- Test hook.
 function M._reset_cache()
 	repo_cache = {}
 end

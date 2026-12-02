@@ -1,5 +1,4 @@
--- Small display helpers shared by the buffer, the pickers and the menus. Everything
--- that builds highlights is pcall-guarded: a bad color degrades to plain text.
+-- Highlight builders are pcall-guarded: a bad color degrades to plain text.
 
 local M = {}
 
@@ -20,7 +19,6 @@ local function is_bright(normalized)
 	return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5
 end
 
--- Foreground-only group for a hex color; a non-hex value is returned as a group name.
 ---@param color string? hex ("#7aa2f7") or highlight group
 ---@param fallback string?
 ---@return string
@@ -40,7 +38,7 @@ function M.fg(color, fallback)
 	return hl_cache[key]
 end
 
--- Background group with a readable (black or white) foreground.
+-- With a black or white foreground, whichever reads on the color.
 ---@param color string hex
 ---@return string
 function M.bg(color)
@@ -76,8 +74,8 @@ local function base_background()
 	return vim.o.background == "light" and 0xffffff or 0x1e1e1e
 end
 
--- Background-only group: `color` faintly mixed into the colorscheme's background, to
--- tint a whole block without hurting the text's readability.
+-- `color` faintly mixed into the colorscheme's background: tints a block without hurting
+-- the text's readability.
 ---@param color string hex
 ---@return string
 function M.tint(color)
@@ -111,7 +109,6 @@ vim.api.nvim_create_autocmd("ColorScheme", {
 local LEFT_CAP = "\238\130\182"
 local RIGHT_CAP = "\238\130\180"
 
--- Pill: rounded caps colored like the body's background.
 ---@param text string
 ---@param color string hex
 ---@return { [1]: string, [2]: string }[]
@@ -124,19 +121,6 @@ function M.pill(text, color)
 		{ " " .. text .. " ", M.bg(color) },
 		{ RIGHT_CAP, M.fg(color) },
 	}
-end
-
-local PALETTE = { "#7aa2f7", "#9ece6a", "#e0af68", "#f7768e", "#bb9af7", "#7dcfff", "#ff9e64" }
-
--- Same value, same color: no config needed.
----@param value string
----@return string hex
-function M.color_for(value)
-	local hash = 0
-	for i = 1, #value do
-		hash = (hash * 31 + value:byte(i)) % 2147483647
-	end
-	return PALETTE[(hash % #PALETTE) + 1]
 end
 
 ---@param iso string? "2026-10-15T15:46:20Z"
