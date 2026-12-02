@@ -196,6 +196,57 @@ describe("thread rendering", function()
 		assert.is_false(render.thread_collapsed(helpers.pr().threads[2]))
 	end)
 
+	describe("Copilot severity", function()
+		local function copilot_pr()
+			local pr = helpers.pr()
+			pr.threads[1].severity = "high"
+			pr.threads[1].comments = {
+				{ author = "copilot-pull-request-reviewer", body = "Risky", created_at = "2026-01-02T00:00:00Z", severity = "high" },
+				{ author = "max", body = "Fixed", created_at = "2026-01-02T00:00:00Z" },
+			}
+			pr.threads[2].severity = "low"
+			pr.threads[2].comments[1].severity = "low"
+			return pr
+		end
+
+		local function inline_text_at(layout, row)
+			local text = {}
+			for _, m in ipairs(layout.extmarks) do
+				if m.line == row and m.opts.virt_text_pos == "inline" and m.col > 0 then
+					for _, chunk in ipairs(m.opts.virt_text) do
+						table.insert(text, chunk[1])
+					end
+				end
+			end
+			return table.concat(text)
+		end
+
+		it("flags the thread header with its highest severity", function()
+			local _, tags = header(render.layout(copilot_pr()), "src/a.lua:12")
+			assert.matches(render.COPILOT_ICON .. " High", tags, 1, true)
+		end)
+
+		it("flags each Copilot comment, and only those", function()
+			local layout = render.layout(copilot_pr())
+			local copilot_row = helpers.find_row(layout.lines, "@copilot-pull-request-reviewer")
+			local max_row = helpers.find_row(layout.lines, "@max ·")
+			assert.truthy(inline_text_at(layout, copilot_row):find(render.COPILOT_ICON .. " High", 1, true))
+			assert.equals("", inline_text_at(layout, max_row))
+		end)
+
+		it("keeps the flag on a collapsed thread's fold line", function()
+			local text = table.concat(vim.tbl_map(function(chunk)
+				return chunk[1]
+			end, render.fold_chunks(copilot_pr().threads[2])))
+			assert.truthy(text:find(render.COPILOT_ICON .. " Low", 1, true))
+		end)
+
+		it("shows nothing on threads without Copilot comments", function()
+			local _, tags = header(render.layout(helpers.pr()), "src/a.lua:12")
+			assert.falsy(tags:find(render.COPILOT_ICON, 1, true))
+		end)
+	end)
+
 	it("shortens long first comments in the summary", function()
 		assert.equals("short", render.summary("short\nsecond line"))
 		local long = render.summary(string.rep("é", 80))

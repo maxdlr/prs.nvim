@@ -99,12 +99,86 @@ describe("pr.normalize", function()
 		assert.equals("@@ h", pr.threads[1].diff_hunk)
 	end)
 
+	it("keeps Copilot's severity per comment, and the highest one per thread", function()
+		local copilot = pr_api.normalize(
+			raw({
+				reviewThreads = {
+					nodes = {
+						{
+							id = "C",
+							path = "a",
+							line = 1,
+							isResolved = false,
+							comments = {
+								nodes = {
+									{ author = { login = "copilot-pull-request-reviewer" }, body = "x", isCopilotCodeReview = true, copilotCodeReviewSeverity = "MEDIUM" },
+									{ author = { login = "max" }, body = "y", isCopilotCodeReview = false },
+									{ author = { login = "copilot-pull-request-reviewer" }, body = "z", isCopilotCodeReview = true, copilotCodeReviewSeverity = "HIGH" },
+									{ author = { login = "copilot-pull-request-reviewer" }, body = "w", isCopilotCodeReview = true, copilotCodeReviewSeverity = "LOW" },
+								},
+							},
+						},
+						{ id = "H", path = "b", line = 1, isResolved = false, comments = { nodes = { { author = { login = "max" }, body = "h" } } } },
+					},
+				},
+			}),
+			"owner/repo"
+		)
+		local thread = copilot.threads[1]
+		assert.equals("medium", thread.comments[1].severity)
+		assert.is_nil(thread.comments[2].severity)
+		assert.equals("high", thread.comments[3].severity)
+		assert.equals("low", thread.comments[4].severity)
+		assert.equals("high", thread.severity)
+		assert.is_nil(copilot.threads[2].severity)
+	end)
+
 	it("reads draft state and missing authors", function()
 		assert.is_true(pr.is_draft)
 		local no_author = raw()
 		no_author.author = nil
 		local ghost = pr_api.normalize(no_author, "owner/repo")
 		assert.equals("ghost", ghost.author)
+	end)
+end)
+
+describe("pr.fetch", function()
+	local calls, restore
+
+	after_each(function()
+		restore()
+		pr_api._reset_cache()
+	end)
+
+	it("asks for Copilot's severity, and retries without it where the server lacks it", function()
+		local pr_json = vim.json.encode({ data = { repository = { pullRequest = raw() } } })
+		calls, restore = helpers.stub_system(function(cmd)
+			if table.concat(cmd, " "):find("copilotCodeReviewSeverity", 1, true) then
+				return { stdout = vim.json.encode({ errors = { { message = "Field 'copilotCodeReviewSeverity' doesn't exist on type 'PullRequestReviewComment'" } } }) }
+			end
+			return { stdout = pr_json }
+		end)
+		local got
+		pr_api.fetch("owner/repo", 7, function(pr, err)
+			got = { pr = pr, err = err }
+		end)
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.is_nil(got.err)
+		assert.equals(7, got.pr.number)
+		assert.equals(2, #calls)
+		assert.truthy(table.concat(calls[1].cmd, " "):find("isCopilotCodeReview", 1, true))
+		assert.falsy(table.concat(calls[2].cmd, " "):find("isCopilotCodeReview", 1, true))
+		-- Remembered: the next fetch goes straight to the plain query.
+		got = nil
+		pr_api.fetch("owner/repo", 7, function(pr, err)
+			got = { pr = pr, err = err }
+		end)
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.equals(3, #calls)
 	end)
 end)
 

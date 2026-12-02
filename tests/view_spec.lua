@@ -72,6 +72,19 @@ describe("PR buffer", function()
 		assert.equals("acwrite", vim.bo[session.buf].buftype)
 	end)
 
+	it("sets its fold options on its window only, never globally", function()
+		-- Values the buffer never uses, so a leak can't go unnoticed. (OptionSet, which
+		-- treesitter's fold refresh listens to, doesn't fire in a headless test run.)
+		local saved = { vim.go.foldmethod, vim.go.foldminlines, vim.go.foldtext }
+		vim.go.foldmethod, vim.go.foldminlines, vim.go.foldtext = "indent", 3, "foldtext()"
+		open()
+		local leaked = { vim.go.foldmethod, vim.go.foldminlines, vim.go.foldtext }
+		vim.go.foldmethod, vim.go.foldminlines, vim.go.foldtext = unpack(saved)
+		assert.equals("manual", vim.wo.foldmethod)
+		assert.equals(0, vim.wo.foldminlines)
+		assert.same({ "indent", 3, "foldtext()" }, leaked)
+	end)
+
 	it("autosaves title and description edits in one call", function()
 		local session = open()
 		set_field(session, "title", { "Better title" })

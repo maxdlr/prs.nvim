@@ -97,10 +97,15 @@ local FOLDTEXT = "v:lua.require'prs.view'.foldtext()"
 ---@param session PrsSession
 local function apply_folds_in(win, session)
 	vim.api.nvim_win_call(win, function()
-		vim.wo[win].foldmethod = "manual"
-		vim.wo[win].foldenable = true
-		vim.wo[win].foldtext = FOLDTEXT
-		vim.wo[win].foldminlines = 0
+		-- [0]: `:setlocal`. Plain `vim.wo[win]` is `:set`, which also changes the global
+		-- values (leaking manual folds into the user's other windows) and fires a global
+		-- OptionSet that makes treesitter refold every buffer it knows, including
+		-- deleted ones ("Invalid buffer id").
+		local wo = vim.wo[win][0]
+		wo.foldmethod = "manual"
+		wo.foldenable = true
+		wo.foldtext = FOLDTEXT
+		wo.foldminlines = 0
 		if not vim.wo[win].winhighlight:find("Folded:", 1, true) then
 			vim.opt_local.winhighlight:append("Folded:Normal")
 		end

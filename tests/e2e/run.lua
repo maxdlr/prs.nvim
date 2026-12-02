@@ -295,7 +295,7 @@ check("Unresolve thread on the collapsed thread reopens and expands it", functio
 	expect(cmdline(intercepted[1].cmd):match("unresolveReviewThread"), "mutation")
 end)
 
-check("<CR> menu offers the PR actions (and no merge/close)", function()
+check("<CR> menu offers the PR actions (merge/close only on an open PR)", function()
 	vim.api.nvim_win_set_cursor(0, { 3, 0 })
 	key("<CR>")
 	local p = picker(8)
@@ -306,8 +306,9 @@ check("<CR> menu offers the PR actions (and no merge/close)", function()
 	for _, want in ipairs({ "Diff", "Checks", "Checkout branch", "Assignees", "Reviewers", "Labels", "Base branch", "Refresh" }) do
 		expect(vim.tbl_contains(labels, want), "missing " .. want)
 	end
-	for _, label in ipairs(labels) do
-		expect(not label:lower():match("merge") and not label:lower():match("close"), "unexpected " .. label)
+	local is_open = view.session(threads_buf).pr.state == "OPEN"
+	for _, label in ipairs({ "Merge…", "Close PR…" }) do
+		eq(vim.tbl_contains(labels, label), is_open, label .. " offered")
 	end
 end)
 

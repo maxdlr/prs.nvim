@@ -314,12 +314,31 @@ describe("diff picker", function()
 		local preview = vim.api.nvim_buf_get_lines(picker.preview.win.buf, 0, -1, false)
 		assert.equals("@@ -10,3 +10,4 @@", preview[1])
 		assert.truthy(helpers.find_row(preview, "┃   Why b?"))
+		assert.is_nil(helpers.find_row(preview, require("prs.render").COPILOT_ICON))
 
 		helpers.picker_action(picker, "confirm")
 		helpers.wait_for(function()
 			return opened ~= nil
 		end)
 		assert.same({ path = "src/a.lua", line = 11, opts = { deleted = false } }, opened)
+	end)
+
+	it("flags Copilot comments in the preview with their severity", function()
+		local pr = helpers.pr()
+		pr.threads[1].comments[1].author = "copilot-pull-request-reviewer"
+		pr.threads[1].comments[1].severity = "medium"
+		diff.show(pr, diff.parse(DIFF))
+		local picker = helpers.picker(2)
+		helpers.pick_item(picker, function(i)
+			return i.hunk.file
+		end, "src/a.lua")
+		helpers.wait_for(function()
+			return picker.preview.item ~= nil
+		end)
+		local preview = vim.api.nvim_buf_get_lines(picker.preview.win.buf, 0, -1, false)
+		local row = helpers.find_row(preview, "┃ @copilot-pull-request-reviewer · ")
+		assert.truthy(row)
+		assert.truthy(vim.endswith(preview[row + 1], " · " .. require("prs.render").COPILOT_ICON .. " Medium"))
 	end)
 
 	it("filters by path, or by content with --", function()

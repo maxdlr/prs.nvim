@@ -127,17 +127,33 @@ are collapsed to one line with the first comment as a summary; `za` expands one 
 read it and collapses it back. Set `threads.collapse_resolved = false` to keep them
 expanded.
 
+**Copilot reviews.** Copilot's review comments carry its severity flag as a pill
+(`Low` blue, `Medium` orange, `High` red, after the Copilot icon): on each of its comments, and on the
+thread's header (expanded or collapsed) with the thread's highest one. The diff
+picker's preview shows it too.
+
 **`<CR>` menu:**
 
 - On a thread (collapsed or expanded): *Resolve thread* / *Unresolve thread*,
   *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the thread
   and marks it resolved; unresolving expands it again.
-- *Diff*, *Checks* (failing first, `<CR>` opens the run), *Checkout branch*
-- *Convert to draft* / *Mark ready for review*
+- *Diff*, *Checks*, *Checkout branch*
+- *Convert to draft* / *Mark ready for review*, *Merge…*, *Close PR…* (open PRs only)
 - *Assignees*, *Reviewers*, *Labels*: multi-select, current values pre-selected.
   `<Tab>` toggles, `<CR>` applies. Users are the repo's assignable users.
 - *Base branch*, *Edit title*, *Edit description*
 - *Open in browser*, *Copy URL*, *Refresh*
+
+**Checks** lists the last commit's checks, failing first. On a GitHub Actions check,
+`<CR>` offers its log (only the failed steps when it failed) in a read-only split
+(`q` closes it), *Re-run failed jobs…* when it failed, and *Open in browser*. Other
+checks open their page directly.
+
+**Merge…** offers the merge methods the repo allows (merge commit, squash, rebase),
+skipping the choice when there's only one. **Close PR…** closes without merging. Both
+ask for confirmation, with the cursor starting on *Cancel*, and both refuse a PR whose
+head is one of `protected_branches`. Merging happens on GitHub only: the branch, remote
+and local, is left as it is.
 
 The buffer has its own filetype, `prs`, highlighted with the markdown treesitter
 parser. Your markdown linters, LSPs and formatters don't attach to it.
@@ -158,6 +174,21 @@ When the PR's branch isn't checked out, `<CR>` asks: check it out (`gh pr checko
 and open the file, open a read-only snapshot of the file at the PR's head commit
 (fetched from GitHub, your working tree is untouched), or open the local file
 anyway. Deleted files open as a snapshot from the base branch.
+
+### Statusline
+
+`require('prs').statusline()` returns a short summary of the current branch's PR:
+failing (`✗`) and pending (`●`) checks, or `✓` when all pass, then the open review
+threads, e.g. `PR #12 ✗2 ●1 · 3 threads`. A PR that isn't open shows its state
+(`PR #12 merged`). It never blocks: it returns what's cached (`""` until the first
+fetch, or when the branch has no PR) and refreshes in the background, at most once a
+minute, or every 5 seconds when Neovim regains focus. Nothing runs until it's first
+called.
+
+```lua
+-- lualine
+sections = { lualine_x = { function() return require('prs').statusline() end } }
+```
 
 ## Configuration
 
@@ -214,7 +245,7 @@ require('prs').setup({
 
 - Review comments are **read-only**: threads can be resolved and unresolved, but not
   replied to, and reviews can't be submitted yet.
-- No merging or closing.
+- Merging never deletes the branch. A closed PR can't be reopened from here.
 - Up to 100 review threads, comments and checks are loaded per PR.
 - Assignable users and labels are cached for the session; PRs are always re-fetched.
 
@@ -228,5 +259,5 @@ make e2e    # live run against real GitHub data; writes are intercepted, never s
 `make test` runs isolated from your config and installed plugins. `make e2e` reads
 neovim/neovim#42378 (a public PR with review threads) and `../airtable.nvim`
 (override with `PRS_E2E_THREADS=owner/repo#N` and `PRS_E2E_REPO=/path/to/clone`).
-Every `gh pr edit/ready/checkout/create` it triggers is recorded and asserted
-instead of executed.
+Every write it triggers (`gh pr edit/ready/checkout/create/merge/close`, GraphQL
+mutations) is recorded and asserted instead of executed.

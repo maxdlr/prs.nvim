@@ -380,7 +380,11 @@ local function preview(ctx)
 		table.insert(lines, "")
 		table.insert(lines, string.format("━━ 💬 line %d%s", thread.line, thread.is_resolved and " · resolved" or ""))
 		for _, comment in ipairs(thread.comments) do
-			table.insert(lines, string.format("┃ @%s · %s", comment.author, ui.ago(comment.created_at)))
+			local flag = require("prs.render").severity_text(comment.severity)
+			table.insert(
+				lines,
+				string.format("┃ @%s · %s%s", comment.author, ui.ago(comment.created_at), flag and (" · " .. flag) or "")
+			)
 			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
 				table.insert(lines, "┃   " .. body_line)
 			end

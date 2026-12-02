@@ -33,13 +33,18 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line originalLine startLine originalStartLine diffSide
-          comments(first: 100) { nodes { author { login } body createdAt url diffHunk } }
+          comments(first: 100) { nodes { author { login } body createdAt url diffHunk%s } }
         }
       }
     }
   }
 }
 ]]
+
+-- Copilot's severity flag on its review comments. Missing on servers that predate it
+-- (GitHub Enterprise), where the query is retried without it.
+local COPILOT_FIELDS = " isCopilotCodeReview copilotCodeReviewSeverity"
+local with_copilot = true
 
 ---@class PrsComment
 ---@field author string
@@ -48,6 +53,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 ---@field url string?
 ---@field state string? Review state, for review summaries ("APPROVED", ...)
 ---@field diff_hunk string?
+---@field severity ('low'|'medium'|'high')? Copilot review comments only
 
 ---@class PrsThread
 ---@field id string
@@ -59,6 +65,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 ---@field is_outdated boolean
 ---@field diff_side string
 ---@field diff_hunk string
+---@field severity ('low'|'medium'|'high')? Highest severity among its Copilot comments
 ---@field comments PrsComment[]
 
 ---@class PrsReviewer
@@ -113,6 +120,18 @@ end
 
 local function login(actor)
 	return (actor and actor.login) or "ghost"
+end
+
+local SEVERITY_RANK = { low = 1, medium = 2, high = 3 }
+
+---@param comment table GraphQL review comment node
+---@return ('low'|'medium'|'high')?
+local function severity(comment)
+	if comment.isCopilotCodeReview ~= true or type(comment.copilotCodeReviewSeverity) ~= "string" then
+		return nil
+	end
+	local value = comment.copilotCodeReviewSeverity:lower()
+	return SEVERITY_RANK[value] and value or nil
 end
 
 local CHECK_RUN_STATES = {
@@ -220,14 +239,19 @@ function M.normalize(raw, repo)
 
 	local threads = {}
 	for _, t in ipairs(nodes(raw.reviewThreads)) do
-		local thread_comments = {}
+		local thread_comments, thread_severity = {}, nil
 		for _, c in ipairs(nodes(t.comments)) do
+			local comment_severity = severity(c)
+			if comment_severity and SEVERITY_RANK[comment_severity] > (SEVERITY_RANK[thread_severity] or 0) then
+				thread_severity = comment_severity
+			end
 			table.insert(thread_comments, {
 				author = login(c.author),
 				body = M.normalize_text(c.body),
 				created_at = c.createdAt,
 				url = c.url,
 				diff_hunk = c.diffHunk,
+				severity = comment_severity,
 			})
 		end
 		table.insert(threads, {
@@ -240,6 +264,7 @@ function M.normalize(raw, repo)
 			is_outdated = t.isOutdated == true,
 			diff_side = t.diffSide or "RIGHT",
 			diff_hunk = M.normalize_text(thread_comments[1] and thread_comments[1].diff_hunk or ""),
+			severity = thread_severity,
 			comments = thread_comments,
 		})
 	end
@@ -299,7 +324,13 @@ end
 ---@param callback fun(pr: PrsPullRequest?, err: PrsError?)
 function M.fetch(repo, number, callback)
 	local owner, name = split_repo(repo)
-	gh.graphql(QUERY, { owner = owner, name = name, number = tonumber(number) }, function(data, err)
+	local query = QUERY:format(with_copilot and COPILOT_FIELDS or "")
+	gh.graphql(query, { owner = owner, name = name, number = tonumber(number) }, function(data, err)
+		if err and with_copilot and err.message:find("copilotCodeReview", 1, true) then
+			with_copilot = false
+			M.fetch(repo, number, callback)
+			return
+		end
 		if err then
 			callback(nil, err)
 			return
@@ -624,6 +655,7 @@ end
 -- Test hook.
 function M._reset_cache()
 	cache = {}
+	with_copilot = true
 end
 
 return M

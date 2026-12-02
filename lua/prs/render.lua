@@ -152,6 +152,32 @@ local THREAD_STYLES = {
 	resolved = { icon = "✓", text = "Resolved", color = "#3FB950" },
 }
 
+-- Copilot's flag on its review comments, colored like GitHub's.
+local SEVERITY_STYLES = {
+	high = { text = "High", color = "#F85149" },
+	medium = { text = "Medium", color = "#DB6D28" },
+	low = { text = "Low", color = "#58A6FF" },
+}
+
+M.COPILOT_ICON = "\239\146\184" -- nf-oct-copilot (U+F4B8)
+
+---@param severity string? 'low' | 'medium' | 'high'
+---@return string? text e.g. " Medium", nil without a known severity
+function M.severity_text(severity)
+	local style = severity and SEVERITY_STYLES[severity]
+	return style and (M.COPILOT_ICON .. " " .. style.text) or nil
+end
+
+---@param severity string?
+---@return { [1]: string, [2]: string }[] chunks, empty without a known severity
+function M.severity_pill(severity)
+	local text = M.severity_text(severity)
+	if not text then
+		return {}
+	end
+	return ui.pill(text, SEVERITY_STYLES[severity].color)
+end
+
 ---@param thread PrsThread
 ---@return { icon: string, text: string, color: string }
 function M.thread_style(thread)
@@ -192,6 +218,10 @@ local function thread_tags(thread, collapsed)
 	local style = M.thread_style(thread)
 	local tags = { { "  " } }
 	vim.list_extend(tags, ui.pill(style.icon .. " " .. style.text, style.color))
+	if thread.severity then
+		table.insert(tags, { " " })
+		vim.list_extend(tags, M.severity_pill(thread.severity))
+	end
 	if thread.is_outdated then
 		table.insert(tags, { "  outdated", "DiagnosticWarn" })
 	end
@@ -463,7 +493,16 @@ function M.layout(pr, opts)
 		add({ { "```" } }, thread_hl, box)
 		for _, comment in ipairs(thread.comments) do
 			add({}, thread_hl, box)
-			add({ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }, thread_hl, box)
+			local author_row = add(
+				{ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } },
+				thread_hl,
+				box
+			)
+			if comment.severity then
+				local pill = M.severity_pill(comment.severity)
+				table.insert(pill, 1, { "  " })
+				mark(author_row, #lines[author_row + 1], { virt_text = pill, virt_text_pos = "inline" })
+			end
 			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
 				add({ { body_line } }, thread_hl, box)
 			end

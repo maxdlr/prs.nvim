@@ -144,9 +144,6 @@ local function apply_saved(session, fields, errors)
 	if #errors == 0 then
 		session.last_error = nil
 	end
-	if session.on_saved then
-		session.on_saved()
-	end
 	local names = {}
 	for field in pairs(fields) do
 		table.insert(names, FIELD_NAMES[field] or field)
