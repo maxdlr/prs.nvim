@@ -137,33 +137,101 @@ end
 
 local ZERO_WIDTH_SPACE = "\226\128\139"
 
----Copilot's review overview (`<!-- ccr-overview-v2 -->`) is HTML meant for GitHub's
----web page. Turns it into readable markdown: HTML scaffolding dropped, `<summary>`s
----as bold lines, and each severity badge (`<picture>` with alt "Low severity") cut
----out and returned as a flag on its line, for the buffer to draw as a pill. Any other
----body is returned as it is.
+-- Tags dropped from comment bodies (their content kept). Only these: `<` in prose,
+-- like `Vec<String>`, is left alone.
+local STRIP_TAGS = {
+	a = true, details = true, div = true, p = true, span = true, sup = true, sub = true,
+	source = true, picture = true, img = true, ins = true, kbd = true, ["relative-time"] = true,
+	["g-emoji"] = true, center = true, small = true, big = true, u = true, hr = true,
+}
+
+---@param tag string e.g. `<img src="x" alt="Ready">`
+---@param name string attribute
+---@return string?
+local function attribute(tag, name)
+	return tag:match("%s" .. name .. '%s*=%s*"([^"]*)"') or tag:match("%s" .. name .. "%s*=%s*'([^']*)'")
+end
+
+-- One line of HTML-flavored markdown -> plain markdown.
+---@param line string
+---@return string
+local function clean_line(line)
+	-- Images: their alt text (a badge's "Request Review"), nothing when it has none.
+	line = line:gsub("<picture>.-</picture>", function(picture)
+		local img = picture:match("<img[^>]*>")
+		return img and (attribute(img, "alt") or "") or ""
+	end)
+	line = line:gsub("<img[^>]*>", function(img)
+		return attribute(img, "alt") or ""
+	end)
+	-- Links: markdown links, so `go` and link concealing work; empty ones (an avatar
+	-- that was only an image) disappear.
+	line = line:gsub("(<a%s[^>]*>)(.-)</a>", function(open, inner)
+		local href = attribute(open, "href")
+		inner = vim.trim((inner:gsub("<[^>]->", "")))
+		if inner == "" then
+			return ""
+		end
+		return href and string.format("[%s](%s)", inner, href) or inner
+	end)
+	-- A badge image followed by a link of the same text: GitHub shows the icon, we'd
+	-- show the word twice.
+	line = line:gsub("!%[([^%]]*)%]%([^%)]*%)%s*(%[%1%]%()", "%2")
+	line = line
+		:gsub("<summary>%s*<strong>(.-)</strong>%s*</summary>", "**%1**")
+		:gsub("<summary>(.-)</summary>", "**%1**")
+		:gsub("</?strong>", "**")
+		:gsub("</?b>", "**")
+		:gsub("</?em>", "_")
+		:gsub("</?code>", "`")
+		:gsub("<br%s*/?>", " ")
+	line = line:gsub("<(/?)([%a][%w%-]*)[^>]*>", function(_, name)
+		return STRIP_TAGS[name:lower()] and "" or nil
+	end)
+	return (line:gsub(ZERO_WIDTH_SPACE, ""))
+end
+
+-- Spaces left around removed tags (`| <a><img></a> [demo]`), indentation kept.
+---@param before string
+---@param after string
+---@return string
+local function squeeze(before, after)
+	if after == before then
+		return after
+	end
+	return (after:gsub("(%S)  +", "%1 "):gsub("%s+$", ""))
+end
+
+---Comment bodies hold HTML meant for GitHub's page (bots and Copilot especially).
+---Turns it into readable markdown: HTML comments and invisible link definitions
+---dropped, tags reduced to their text, links kept as markdown links. Copilot's
+---severity badges (alt "Low severity") are cut out and returned as a flag on their
+---line, for the buffer to draw as a pill. Text without HTML comes back as it was.
 ---@param body string
 ---@return string body
 ---@return table<integer, string>? flags line index (1-based, in the returned body) -> 'low'|'medium'|'high'
-function M.clean_copilot_overview(body)
-	if not body:find("<!-- ccr-overview", 1, true) then
+function M.clean_body(body)
+	if not body:find("[<%[\226]") then
 		return body, nil
 	end
+	body = body:gsub("<!%-%-.-%-%->", "")
 	local lines, flags = {}, {}
 	for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
-		local drop = line:match("^%s*<!%-%-.-%-%->%s*$") or line:match("^%s*</?details[^>]*>%s*$")
-		if not drop then
+		-- `[vc]: #data` and the like: link definitions GitHub never displays. Ones
+		-- pointing at a URL are kept, since a `[text][ref]` may use them.
+		local hidden = line:match("^%s*%[[^%]]+%]:%s*%S") and not line:match("^%s*%[[^%]]+%]:%s*<?https?://")
+		if not hidden then
 			local flag = line:match('alt="(%a+) severity"')
-			line = line:gsub("<picture>.-</picture>%s*", "")
-				:gsub("<summary>%s*(.-)%s*</summary>", "%1")
-				:gsub("</?strong>", "**")
-				:gsub("</?sub>", "")
-				:gsub(ZERO_WIDTH_SPACE, "")
-			-- One blank line at most between blocks, none at the start.
+			flag = flag and flag:lower()
+			if flag then
+				line = line:gsub("<picture>.-</picture>%s*", "", 1)
+			end
+			local was_blank = vim.trim(line) == ""
+			line = squeeze(line, clean_line(line))
 			local blank = vim.trim(line) == ""
-			if not (blank and (#lines == 0 or lines[#lines] == "")) then
+			-- A line that held only tags goes; one blank line at most between blocks.
+			if not (blank and not was_blank) and not (blank and (#lines == 0 or lines[#lines] == "")) then
 				table.insert(lines, blank and "" or line)
-				flag = flag and flag:lower()
 				if flag and SEVERITY_RANK[flag] then
 					flags[#lines] = flag
 				end
@@ -255,16 +323,18 @@ function M.normalize(raw, repo)
 
 	local comments = {}
 	for _, c in ipairs(nodes(raw.comments)) do
+		local body, flags = M.clean_body(M.normalize_text(c.body))
 		table.insert(comments, {
 			author = login(c.author),
-			body = M.normalize_text(c.body),
+			body = body,
+			flags = flags,
 			created_at = c.createdAt,
 			url = c.url,
 		})
 	end
 	-- Review summaries: only those with a body, or a verdict (approve / request changes).
 	for _, r in ipairs(nodes(raw.reviews)) do
-		local body, flags = M.clean_copilot_overview(M.normalize_text(r.body))
+		local body, flags = M.clean_body(M.normalize_text(r.body))
 		if body ~= "" or r.state == "APPROVED" or r.state == "CHANGES_REQUESTED" then
 			table.insert(comments, {
 				author = login(r.author),
@@ -290,7 +360,7 @@ function M.normalize(raw, repo)
 			end
 			table.insert(thread_comments, {
 				author = login(c.author),
-				body = M.normalize_text(c.body),
+				body = (M.clean_body(M.normalize_text(c.body))),
 				created_at = c.createdAt,
 				url = c.url,
 				diff_hunk = c.diffHunk,

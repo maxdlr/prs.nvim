@@ -106,6 +106,10 @@ local function apply_folds_in(win, session)
 		wo.foldenable = true
 		wo.foldtext = FOLDTEXT
 		wo.foldminlines = 0
+		-- Markdown links show as their text, `**`/backticks hide; the cursor line
+		-- always shows the raw text, to edit it or `go` to a link.
+		wo.conceallevel = require("prs.config").options.style.conceal and 2 or 0
+		wo.concealcursor = ""
 		if not vim.wo[win].winhighlight:find("Folded:", 1, true) then
 			vim.opt_local.winhighlight:append("Folded:Normal")
 		end
@@ -625,6 +629,9 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 local function set_filetype(buf)
 	pcall(vim.treesitter.language.register, "markdown", M.FILETYPE)
 	vim.bo[buf].filetype = M.FILETYPE
+	-- Indent guides draw through the read-only text (tables, wrapped lines).
+	vim.b[buf].snacks_indent = false
+	vim.b[buf].miniindentscope_disable = true
 	vim.b[buf].disable_autoformat = true
 	vim.b[buf].autoformat = false
 	if not pcall(vim.treesitter.start, buf, "markdown") then

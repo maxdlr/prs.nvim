@@ -51,11 +51,11 @@ describe("render.layout", function()
 		local layout = render.layout(helpers.pr())
 		local lines = layout.lines
 		assert.truthy(helpers.find_row(lines, "## Review threads"))
-		local open = helpers.find_row(lines, "### src/a.lua:12")
+		local open = helpers.find_row(lines, "### `src/a.lua:12`")
 		assert.truthy(open)
 		assert.equals("```diff", lines[open + 2])
 		assert.truthy(helpers.find_row(lines, "Why b?"))
-		assert.truthy(helpers.find_row(lines, "### src/b.lua:3"))
+		assert.truthy(helpers.find_row(lines, "### `src/b.lua:3`"))
 		assert.truthy(helpers.find_row(lines, "Done"))
 
 		local thread_sections = vim.tbl_filter(function(s)

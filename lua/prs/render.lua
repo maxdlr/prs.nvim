@@ -184,6 +184,19 @@ function M.thread_style(thread)
 	return thread.is_resolved and THREAD_STYLES.resolved or THREAD_STYLES.open
 end
 
+-- Background tint of a thread's box (`threads.background`), nil when turned off.
+-- Kept apart from the state colors: green would read as a diff addition.
+---@param thread PrsThread
+---@return string? hl
+function M.thread_background(thread)
+	local background = config.options.threads.background
+	local color = type(background) == "table" and background[thread.is_resolved and "resolved" or "open"]
+	if type(color) ~= "string" or color == "" then
+		return nil
+	end
+	return ui.tint(color)
+end
+
 -- Collapsed unless toggled: resolved threads start collapsed (threads.collapse_resolved),
 -- open ones expanded. `expanded[id]` is the user's toggle, true or false.
 ---@param thread PrsThread
@@ -292,7 +305,7 @@ function M.layout(pr, opts)
 		if border_hl then
 			border_mark(row, border_hl, box and box.border)
 		end
-		if box then
+		if box and box.tint then
 			mark(row, 0, { line_hl_group = box.tint })
 		end
 		return row
@@ -471,7 +484,7 @@ function M.layout(pr, opts)
 	for _, thread in ipairs(pr.threads) do
 		local style = M.thread_style(thread)
 		local thread_hl = ui.fg(style.color)
-		local box = { border = THREAD_BORDER, tint = ui.tint(style.color) }
+		local box = { border = THREAD_BORDER, tint = M.thread_background(thread) }
 		local rule = string.rep("─", BOX_WIDTH)
 
 		-- The whole thread is always in the buffer, so `/` finds text in collapsed ones;
@@ -479,7 +492,9 @@ function M.layout(pr, opts)
 		-- dimmed, so the open ones stand out when scanning the section.
 		local header_row = add({
 			{ "### " },
-			{ M.thread_location(thread), thread.is_resolved and "Comment" or nil },
+			-- As inline code: markdown would read `[id]` in a path as a link and conceal
+			-- its brackets.
+			{ "`" .. M.thread_location(thread) .. "`", thread.is_resolved and "Comment" or nil },
 		}, thread_hl, box)
 		table.insert(sections, { kind = "thread", row = header_row, thread = thread })
 		mark(header_row, 4, { virt_text = { { "▾ ", thread_hl } }, virt_text_pos = "inline" })

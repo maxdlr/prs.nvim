@@ -70,7 +70,7 @@ describe("thread rendering", function()
 	it("shows an open thread with an Open pill, a marker and a collapse hint", function()
 		local layout = render.layout(helpers.pr())
 		local line, tags, row = header(layout, "src/a.lua:12")
-		assert.equals("### src/a.lua:12", line)
+		assert.equals("### `src/a.lua:12`", line)
 		assert.matches("○ Open", tags)
 		assert.matches("1 comment", tags)
 		assert.matches("za collapse", tags)
@@ -86,7 +86,7 @@ describe("thread rendering", function()
 	it("keeps a resolved thread's whole text in the buffer, so a search can find it", function()
 		local layout = render.layout(helpers.pr())
 		local line, tags = header(layout, "src/b.lua:3")
-		assert.equals("### src/b.lua:3", line)
+		assert.equals("### `src/b.lua:3`", line)
 		assert.matches("✓ Resolved", tags)
 		assert.truthy(helpers.find_row(layout.lines, "Done"))
 	end)
@@ -181,6 +181,28 @@ describe("thread rendering", function()
 			end
 		end
 		assert.are_not.equal(tint(layout.folds[1].start_row), tint(layout.folds[2].start_row))
+	end)
+
+	it("tints thread boxes with threads.background, not the state colors", function()
+		local function tints(layout)
+			local found = {}
+			for _, m in ipairs(layout.extmarks) do
+				if m.opts.line_hl_group then
+					found[m.opts.line_hl_group] = true
+				end
+			end
+			return vim.tbl_keys(found)
+		end
+		-- Defaults: blue for open, gray for resolved; never the green of `✓ Resolved`.
+		local defaults = tints(render.layout(helpers.pr()))
+		table.sort(defaults)
+		assert.same({ "PrsTint58a6ff", "PrsTint8b949e" }, defaults)
+
+		helpers.setup({ threads = { background = { open = "#112233", resolved = false } } })
+		assert.same({ "PrsTint112233" }, tints(render.layout(helpers.pr())))
+
+		helpers.setup({ threads = { background = false } })
+		assert.same({}, tints(render.layout(helpers.pr())))
 	end)
 
 	it("collapses resolved threads by default, and follows the user's toggles both ways", function()
@@ -460,7 +482,7 @@ describe("resolving in the PR buffer", function()
 			return #mutations == 1 and closed("src/a.lua:12")
 		end)
 		assert.same({ { id = "T1", resolved = true } }, mutations)
-		assert.equals("### src/a.lua:12", current())
+		assert.equals("### `src/a.lua:12`", current())
 		assert.truthy(helpers.find_row(lines(), "Why b?"))
 		assert.truthy(helpers.find_row(lines(), "## Review threads  0 open · 2 resolved"))
 		assert.matches("src/a.lua:12 resolved", notified[#notified].message)

@@ -168,8 +168,8 @@ local OVERVIEW = table.concat({
 	"",
 }, "\n")
 
-describe("pr.clean_copilot_overview", function()
-	local body, flags = pr_api.clean_copilot_overview(OVERVIEW)
+describe("pr.clean_body", function()
+	local body, flags = pr_api.clean_body(OVERVIEW)
 	local lines = vim.split(body, "\n", { plain = true })
 
 	it("turns the overview's HTML into readable markdown", function()
@@ -197,11 +197,34 @@ describe("pr.clean_copilot_overview", function()
 		assert.same({ [7] = "low", [8] = "high" }, flags)
 	end)
 
-	it("leaves every other body untouched", function()
-		local plain = "<details>keep</details>\n<sub>mine</sub>"
-		local same, none = pr_api.clean_copilot_overview(plain)
+	it("leaves plain markdown, and `<` in prose, untouched", function()
+		local plain = "Use `Vec<String>` here, a < b and <T>.\n\n- [link](https://x)\n\n[1]: https://example.com"
+		local same, none = pr_api.clean_body(plain)
 		assert.equals(plain, same)
 		assert.is_nil(none)
+	end)
+
+	it("reduces a bot's HTML (Vercel) to its text and markdown links", function()
+		local cleaned = pr_api.clean_body(table.concat({
+			"[vc]: #iMnOC61eyJpc01vbm9yZXBvIjp0cnVl",
+			"The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/x).",
+			"",
+			"| Project | Deployment | Updated |",
+			"| :--- | :----- | :----- |",
+			'| <a href="https://vercel.com/p"><sup><img src="https://vercel.com/avatar" width="16" alt="" /></sup></a> [demo](https://vercel.com/p) | ![Ready](https://vercel.com/ready.svg) [Ready](https://vercel.com/d) | <relative-time datetime="2026-12-02T09:53:04.828Z">Dec 2, 2026 9:53am UTC</relative-time> |',
+			"",
+			'<a href="https://vercel.com/request-review"><picture><source media="x" srcset="y"><img src="z" alt="Request Review"></picture></a>',
+			"",
+		}, "\n"))
+		assert.same({
+			"The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/x).",
+			"",
+			"| Project | Deployment | Updated |",
+			"| :--- | :----- | :----- |",
+			"| [demo](https://vercel.com/p) | [Ready](https://vercel.com/d) | Dec 2, 2026 9:53am UTC |",
+			"",
+			"[Request Review](https://vercel.com/request-review)",
+		}, vim.split(cleaned, "\n", { plain = true }))
 	end)
 
 	it("is applied to review summaries", function()

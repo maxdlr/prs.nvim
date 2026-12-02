@@ -127,6 +127,10 @@ are collapsed to one line with the first comment as a summary; `za` expands one 
 read it and collapses it back. Set `threads.collapse_resolved = false` to keep them
 expanded.
 
+**Comments** are shown as readable markdown: the HTML bots and GitHub put in them
+(badges, avatars, hidden data, `<details>`) is reduced to its text, and links to
+markdown links, which show as just their text (`style.conceal`).
+
 **Copilot reviews.** Copilot's review comments carry its severity flag as a pill
 (`Low` blue, `Medium` orange, `High` red, after the Copilot icon): on each of its comments, and on the
 thread's header (expanded or collapsed) with the thread's highest one. The diff
@@ -231,11 +235,16 @@ require('prs').setup({
   style = {
     section_border_character = '▌ ',
     editable_border_color = '#FFA500',
+    -- Links show as their text, `**` and backticks hide (the cursor line shows
+    -- the raw text). false: everything as typed.
+    conceal = true,
   },
 
   threads = {
     collapse_resolved = true,
     hunk_lines = 6, -- diff lines shown above each thread
+    -- Faint background of each thread's box, by state (hex). false: no tint.
+    background = { open = '#58A6FF', resolved = '#8B949E' },
   },
 
   limit = 100, -- max PRs per list

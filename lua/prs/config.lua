@@ -20,10 +20,12 @@ local notify = require("prs.notify").notify
 ---@class PrsStyleConfig
 ---@field section_border_character string
 ---@field editable_border_color string
+---@field conceal boolean Show markdown links as their text (and hide `**`, backticks) in the PR buffer
 
 ---@class PrsThreadsConfig
 ---@field collapse_resolved boolean
 ---@field hunk_lines integer Lines of diff context shown above a thread
+---@field background { open: string|false, resolved: string|false }|false Hex tinting each thread's box, faintly; false: none
 
 ---@class PrsConfig
 ---@field protected_branches string[] Branches where "View" won't look for a PR
@@ -72,10 +74,12 @@ local defaults = {
 	style = {
 		section_border_character = "▌ ",
 		editable_border_color = "#FFA500",
+		conceal = true,
 	},
 	threads = {
 		collapse_resolved = true,
 		hunk_lines = 6,
+		background = { open = "#58A6FF", resolved = "#8B949E" },
 	},
 	limit = 100,
 }
