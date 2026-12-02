@@ -530,8 +530,15 @@ function M.layout(pr, opts)
 		table.insert(header, { " · " .. ui.ago(comment.created_at), "Comment" })
 		add(header, "Comment")
 		if comment.body ~= "" then
-			for _, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
-				add({ { body_line } }, "Comment")
+			for i, body_line in ipairs(vim.split(comment.body, "\n", { plain = true })) do
+				local row = add({ { body_line } }, "Comment")
+				local flag = comment.flags and comment.flags[i]
+				if flag then
+					-- After the list bullet, where GitHub shows its badge.
+					local pill = M.severity_pill(flag)
+					table.insert(pill, { " " })
+					mark(row, #(body_line:match("^%s*[-*+] ") or ""), { virt_text = pill, virt_text_pos = "inline" })
+				end
 			end
 		end
 		blank()

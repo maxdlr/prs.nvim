@@ -54,6 +54,7 @@ local with_copilot = true
 ---@field state string? Review state, for review summaries ("APPROVED", ...)
 ---@field diff_hunk string?
 ---@field severity ('low'|'medium'|'high')? Copilot review comments only
+---@field flags table<integer, string>? Body line index -> severity (Copilot review overviews)
 
 ---@class PrsThread
 ---@field id string
@@ -132,6 +133,47 @@ local function severity(comment)
 	end
 	local value = comment.copilotCodeReviewSeverity:lower()
 	return SEVERITY_RANK[value] and value or nil
+end
+
+local ZERO_WIDTH_SPACE = "\226\128\139"
+
+---Copilot's review overview (`<!-- ccr-overview-v2 -->`) is HTML meant for GitHub's
+---web page. Turns it into readable markdown: HTML scaffolding dropped, `<summary>`s
+---as bold lines, and each severity badge (`<picture>` with alt "Low severity") cut
+---out and returned as a flag on its line, for the buffer to draw as a pill. Any other
+---body is returned as it is.
+---@param body string
+---@return string body
+---@return table<integer, string>? flags line index (1-based, in the returned body) -> 'low'|'medium'|'high'
+function M.clean_copilot_overview(body)
+	if not body:find("<!-- ccr-overview", 1, true) then
+		return body, nil
+	end
+	local lines, flags = {}, {}
+	for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
+		local drop = line:match("^%s*<!%-%-.-%-%->%s*$") or line:match("^%s*</?details[^>]*>%s*$")
+		if not drop then
+			local flag = line:match('alt="(%a+) severity"')
+			line = line:gsub("<picture>.-</picture>%s*", "")
+				:gsub("<summary>%s*(.-)%s*</summary>", "%1")
+				:gsub("</?strong>", "**")
+				:gsub("</?sub>", "")
+				:gsub(ZERO_WIDTH_SPACE, "")
+			-- One blank line at most between blocks, none at the start.
+			local blank = vim.trim(line) == ""
+			if not (blank and (#lines == 0 or lines[#lines] == "")) then
+				table.insert(lines, blank and "" or line)
+				flag = flag and flag:lower()
+				if flag and SEVERITY_RANK[flag] then
+					flags[#lines] = flag
+				end
+			end
+		end
+	end
+	while lines[#lines] == "" do
+		table.remove(lines)
+	end
+	return table.concat(lines, "\n"), next(flags) and flags or nil
 end
 
 local CHECK_RUN_STATES = {
@@ -222,11 +264,12 @@ function M.normalize(raw, repo)
 	end
 	-- Review summaries: only those with a body, or a verdict (approve / request changes).
 	for _, r in ipairs(nodes(raw.reviews)) do
-		local body = M.normalize_text(r.body)
+		local body, flags = M.clean_copilot_overview(M.normalize_text(r.body))
 		if body ~= "" or r.state == "APPROVED" or r.state == "CHANGES_REQUESTED" then
 			table.insert(comments, {
 				author = login(r.author),
 				body = body,
+				flags = flags,
 				created_at = r.submittedAt or "",
 				url = r.url,
 				state = r.state,

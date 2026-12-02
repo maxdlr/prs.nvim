@@ -142,6 +142,85 @@ describe("pr.normalize", function()
 	end)
 end)
 
+local OVERVIEW = table.concat({
+	"<!-- ccr-overview-v2 -->",
+	"",
+	"### 🟡 Changes recommended",
+	"",
+	"An active finding remains.",
+	"",
+	"<details open>",
+	"<summary><strong>2 open issues</strong></summary>",
+	"",
+	'- <picture><source media="(prefers-color-scheme: dark)" srcset="https://x/low-v2-dark.svg"><img src="https://x/low-v2-light.png" alt="Low severity" width="62" height="18" align="texttop"></picture> [Add a test](https://github.com/o/r/pull/1#discussion_r1) · New',
+	'- <picture><img src="https://x/high-v2-light.png" alt="High severity"></picture> [Fix the bug](https://github.com/o/r/pull/1#discussion_r2) · New',
+	"</details>",
+	"",
+	"<details>",
+	"<summary><strong>What changed in this PR</strong></summary>",
+	"",
+	"| File | Description |",
+	"| ---- | ----------- |",
+	"| `src/\226\128\139api/\226\128\139a.ts` | Gates it. |",
+	"</details>",
+	"",
+	"<sub>Review effort: Lite</sub>",
+	"",
+}, "\n")
+
+describe("pr.clean_copilot_overview", function()
+	local body, flags = pr_api.clean_copilot_overview(OVERVIEW)
+	local lines = vim.split(body, "\n", { plain = true })
+
+	it("turns the overview's HTML into readable markdown", function()
+		assert.same({
+			"### 🟡 Changes recommended",
+			"",
+			"An active finding remains.",
+			"",
+			"**2 open issues**",
+			"",
+			"- [Add a test](https://github.com/o/r/pull/1#discussion_r1) · New",
+			"- [Fix the bug](https://github.com/o/r/pull/1#discussion_r2) · New",
+			"",
+			"**What changed in this PR**",
+			"",
+			"| File | Description |",
+			"| ---- | ----------- |",
+			"| `src/api/a.ts` | Gates it. |",
+			"",
+			"Review effort: Lite",
+		}, lines)
+	end)
+
+	it("keeps each severity badge as a flag on its line", function()
+		assert.same({ [7] = "low", [8] = "high" }, flags)
+	end)
+
+	it("leaves every other body untouched", function()
+		local plain = "<details>keep</details>\n<sub>mine</sub>"
+		local same, none = pr_api.clean_copilot_overview(plain)
+		assert.equals(plain, same)
+		assert.is_nil(none)
+	end)
+
+	it("is applied to review summaries", function()
+		local pr = pr_api.normalize(
+			raw({
+				reviews = {
+					nodes = {
+						{ author = { login = "copilot-pull-request-reviewer" }, state = "COMMENTED", body = OVERVIEW:gsub("\n", "\r\n"), submittedAt = "2026-01-05T00:00:00Z" },
+					},
+				},
+			}),
+			"owner/repo"
+		)
+		local review = pr.comments[#pr.comments]
+		assert.equals("### 🟡 Changes recommended", vim.split(review.body, "\n")[1])
+		assert.same({ [7] = "low", [8] = "high" }, review.flags)
+	end)
+end)
+
 describe("pr.fetch", function()
 	local calls, restore
 

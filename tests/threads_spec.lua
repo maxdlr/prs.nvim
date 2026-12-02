@@ -241,6 +241,28 @@ describe("thread rendering", function()
 			assert.truthy(text:find(render.COPILOT_ICON .. " Low", 1, true))
 		end)
 
+		it("draws a review overview's severity flags after the list bullet", function()
+			local pr = helpers.pr()
+			pr.comments = {
+				{
+					author = "copilot-pull-request-reviewer",
+					state = "COMMENTED",
+					created_at = "2026-01-02T00:00:00Z",
+					body = "**1 open issue**\n\n- [Add a test](https://x) · New",
+					flags = { [3] = "medium" },
+				},
+			}
+			local layout = render.layout(pr)
+			local row = helpers.find_row(layout.lines, "- [Add a test]")
+			local pill
+			for _, m in ipairs(layout.extmarks) do
+				if m.line == row and m.opts.virt_text_pos == "inline" and m.col > 0 then
+					pill = { col = m.col, text = m.opts.virt_text[2][1] }
+				end
+			end
+			assert.same({ col = 2, text = " " .. render.COPILOT_ICON .. " Medium " }, pill)
+		end)
+
 		it("shows nothing on threads without Copilot comments", function()
 			local _, tags = header(render.layout(helpers.pr()), "src/a.lua:12")
 			assert.falsy(tags:find(render.COPILOT_ICON, 1, true))

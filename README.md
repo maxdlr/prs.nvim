@@ -131,6 +131,9 @@ expanded.
 (`Low` blue, `Medium` orange, `High` red, after the Copilot icon): on each of its comments, and on the
 thread's header (expanded or collapsed) with the thread's highest one. The diff
 picker's preview shows it too.
+Copilot's review overview in the conversation ("Changes recommended", its list of
+issues, "What changed in this PR") is shown as plain markdown instead of the HTML
+GitHub renders, with the same pill on each listed issue.
 
 **`<CR>` menu:**
 
