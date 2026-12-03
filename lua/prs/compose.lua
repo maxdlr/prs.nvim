@@ -1,11 +1,9 @@
--- A floating markdown buffer to write a comment in. <C-CR> sends (after a
--- confirmation), `q` closes. Closing unsent keeps the text as a draft, reopened by the
--- next compose with the same key, until it's sent.
+-- A floating markdown buffer to write a comment in. <C-CR> sends, `q` closes. Closing
+-- unsent keeps the text as a draft, reopened by the next compose with the same key,
+-- until it's sent.
 
 local config = require("prs.config")
-local menu = require("prs.menu")
 local notify = require("prs.notify")
-local render = require("prs.render")
 local ui = require("prs.ui")
 
 local M = {}
@@ -21,28 +19,13 @@ local open_windows = {}
 ---@field key string identifies the draft
 ---@field title string
 ---@field lines string[]? initial text, when there's no draft
----@field confirm { title: string, lines: string[], label: string }
+---@field verb string? what <C-CR> does, in the footer: "send" by default
 ---@field send fun(body: string, done: fun(ok: boolean)) posts `body`; `done(true)` closes the compose
 
 ---@param lines string[]
 ---@return string
 local function body_of(lines)
 	return (table.concat(lines, "\n"):gsub("^%s*\n", ""):gsub("%s+$", ""))
-end
-
----@param body string
----@return string the first line the user wrote, past any quote
-local function preview(body)
-	local first
-	for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
-		if vim.trim(line) ~= "" then
-			first = first or line
-			if not line:match("^%s*>") then
-				return render.summary(line)
-			end
-		end
-	end
-	return render.summary(first or "")
 end
 
 ---@param opts PrsComposeOpts
@@ -69,7 +52,7 @@ function M.open(opts)
 		col = math.floor((vim.o.columns - width) / 2),
 		border = "rounded",
 		title = " " .. opts.title .. " ",
-		footer = " " .. M.SEND_KEY .. " send · q cancel ",
+		footer = string.format(" %s %s · q cancel ", M.SEND_KEY, opts.verb or "send"),
 		footer_pos = "right",
 	})
 	open_windows[opts.key] = win
@@ -91,21 +74,17 @@ function M.open(opts)
 		end
 		local body = body_of(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 		if body == "" then
-			notify.notify("Reply", "nothing to send", vim.log.levels.WARN)
+			notify.notify("Comment", "nothing to send", vim.log.levels.WARN)
 			return
 		end
-		local confirm_lines = { "“" .. preview(body) .. "”" }
-		vim.list_extend(confirm_lines, opts.confirm.lines)
-		menu.confirm(opts.confirm.title, confirm_lines, opts.confirm.label, function()
-			sending = true
-			notify.notify("Reply", "sending…", vim.log.levels.INFO, { id = "prs_loading" })
-			opts.send(body, function(ok)
-				sending = false
-				if ok then
-					drafts[opts.key] = nil
-					close()
-				end
-			end)
+		sending = true
+		notify.notify("Comment", "sending to GitHub…", vim.log.levels.INFO, { id = "prs_loading" })
+		opts.send(body, function(ok)
+			sending = false
+			if ok then
+				drafts[opts.key] = nil
+				close()
+			end
 		end)
 	end
 

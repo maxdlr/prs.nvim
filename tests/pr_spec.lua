@@ -35,7 +35,11 @@ local function raw(overrides)
 				{ author = { login = "alice" }, state = "COMMENTED", body = "", submittedAt = "2026-01-01T00:00:00Z" },
 			},
 		},
-		comments = { nodes = { { author = { login = "carl" }, body = "hi\r\n", createdAt = "2026-01-02T00:00:00Z" } } },
+		comments = {
+			nodes = {
+				{ id = "IC_1", viewerDidAuthor = true, author = { login = "carl" }, body = "hi\r\n", createdAt = "2026-01-02T00:00:00Z" },
+			},
+		},
 		commits = {
 			nodes = {
 				{
@@ -66,6 +70,22 @@ end
 
 describe("pr.normalize", function()
 	local pr = pr_api.normalize(raw(), "owner/repo")
+
+	it("types each comment, marks the viewer's, and keeps the body as written", function()
+		local carl = pr.comments[1]
+		assert.same({ "IC_1", "issue", true }, { carl.id, carl.type, carl.mine })
+		assert.equals("review", pr.comments[2].type)
+		assert.is_false(pr.comments[2].mine)
+		assert.equals("review_comment", pr.threads[1].comments[1].type)
+
+		local html = pr_api.normalize(
+			raw({ comments = { nodes = { { id = "IC_2", author = { login = "bot" }, body = '<img alt="ok" src="x"> done' } } } }),
+			"owner/repo"
+		)
+		local comment = html.comments[1]
+		assert.equals("ok done", comment.body)
+		assert.equals('<img alt="ok" src="x"> done', comment.raw_body)
+	end)
 
 	it("strips CRLF from bodies", function()
 		assert.equals("a\nb\n", pr.body)
@@ -195,6 +215,55 @@ describe("pr.fetch", function()
 			return got ~= nil
 		end)
 		assert.equals(3, #calls)
+	end)
+end)
+
+describe("pr.edit_comment", function()
+	local calls, restore
+
+	after_each(function()
+		restore()
+	end)
+
+	local function edit(comment_type, mutation, input, payload)
+		calls, restore = helpers.stub_system(function()
+			return { stdout = vim.json.encode({ data = { [mutation] = { [payload] = { id = "X" } } } }) }
+		end)
+		local result
+		pr_api.edit_comment({ id = "X", type = comment_type }, "new text", function(ok, err)
+			result = { ok = ok, err = err }
+		end)
+		helpers.wait_for(function()
+			return result ~= nil
+		end)
+		local cmd = table.concat(calls[1].cmd, " ")
+		assert.is_true(result.ok, vim.inspect(result.err))
+		assert.truthy(cmd:find(string.format("%s(input: { %s: $id, body: $body })", mutation, input), 1, true), cmd)
+		assert.matches("%-f id=X", cmd)
+		assert.matches("%-f body=new text", cmd)
+	end
+
+	it("uses the mutation of each comment type", function()
+		edit("issue", "updateIssueComment", "id", "issueComment")
+		restore()
+		edit("review", "updatePullRequestReview", "pullRequestReviewId", "pullRequestReview")
+		restore()
+		edit("review_comment", "updatePullRequestReviewComment", "pullRequestReviewCommentId", "pullRequestReviewComment")
+	end)
+
+	it("reports GitHub's refusal", function()
+		calls, restore = helpers.stub_system(function()
+			return { stdout = '{"data":null,"errors":[{"message":"Resource not accessible by integration"}]}' }
+		end)
+		local result
+		pr_api.edit_comment({ id = "X", type = "issue" }, "t", function(ok, err)
+			result = { ok = ok, err = err }
+		end)
+		helpers.wait_for(function()
+			return result ~= nil
+		end)
+		assert.is_false(result.ok)
+		assert.equals("Resource not accessible by integration", result.err.message)
 	end)
 end)
 

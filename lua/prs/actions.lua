@@ -1,3 +1,4 @@
+local comments = require("prs.comments")
 local config = require("prs.config")
 local files = require("prs.files")
 local gh = require("prs.gh")
@@ -6,12 +7,12 @@ local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
 local repo_api = require("prs.repo")
-local reply = require("prs.reply")
 local style = require("prs.style")
 
 local M = {}
 
 local REPLY_ICON = "\239\132\146" -- nf-fa-reply, U+F112
+local EDIT_ICON = "\243\176\143\171" -- nf-md-pencil, U+F03EB
 
 -- prs.view requires this module: required lazily to break the cycle.
 local function view()
@@ -252,21 +253,47 @@ function M.set_resolved(session, thread, resolved)
 end
 
 ---@param session PrsSession
+---@param session PrsSession
+---@param comment PrsComment? the comment under the cursor
+---@param thread PrsThread?
+---@return PrsMenuItem[] "Edit comment…" when the comment is the viewer's, else nothing
+local function edit_items(session, comment, thread)
+	if not (comment and comment.mine) then
+		return {}
+	end
+	return {
+		{
+			icon = EDIT_ICON,
+			label = "Edit comment…",
+			color = style.MENU.edit,
+			desc = "yours",
+			action = function()
+				comments.edit(session, comment, thread)
+			end,
+		},
+	}
+end
+
+---@param session PrsSession
 ---@param thread PrsThread
+---@param comment PrsComment? the thread's comment under the cursor
 ---@return PrsMenuItem[]
-local function thread_items(session, thread)
+local function thread_items(session, thread, comment)
 	view().capture_folds(session)
 	local collapsed = render.thread_collapsed(thread, session.expanded)
-	return {
+	local items = {
 		{
 			icon = REPLY_ICON,
 			label = "Reply…",
 			color = style.MENU.create,
 			desc = "in this thread",
 			action = function()
-				reply.to_thread(session, thread)
+				comments.reply_to_thread(session, thread)
 			end,
 		},
+	}
+	vim.list_extend(items, edit_items(session, comment, thread))
+	vim.list_extend(items, {
 		{
 			icon = thread.is_resolved and "" or "",
 			label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
@@ -295,25 +322,28 @@ local function thread_items(session, thread)
 			end,
 		},
 		{ label = "─────────── pr", action = false },
-	}
+	})
+	return items
 end
 
 ---@param session PrsSession
 ---@param comment PrsComment
 ---@return PrsMenuItem[]
 local function comment_items(session, comment)
-	return {
+	local items = {
 		{
 			icon = REPLY_ICON,
 			label = "Reply…",
 			color = style.MENU.create,
 			desc = "quoting @" .. comment.author,
 			action = function()
-				reply.to_comment(session, comment)
+				comments.reply_to_comment(session, comment)
 			end,
 		},
-		{ label = "─────────── pr", action = false },
 	}
+	vim.list_extend(items, edit_items(session, comment))
+	table.insert(items, { label = "─────────── pr", action = false })
+	return items
 end
 
 ---@param session PrsSession
@@ -357,8 +387,8 @@ end
 function M.open(session)
 	local pr = session.pr
 	local thread = view().thread_at_cursor(session)
-	local comment = not thread and view().comment_at_cursor(session)
-	local items = thread and thread_items(session, thread) or comment and comment_items(session, comment) or {}
+	local comment = view().comment_at_cursor(session)
+	local items = thread and thread_items(session, thread, comment) or comment and comment_items(session, comment) or {}
 
 	vim.list_extend(items, {
 		{

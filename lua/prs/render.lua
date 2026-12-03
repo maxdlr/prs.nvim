@@ -32,8 +32,8 @@ local BOX_WIDTH = 72
 ---@class PrsSection
 ---@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'|'comment'
 ---@field row integer
----@field thread PrsThread?
----@field comment PrsComment? a conversation comment
+---@field thread PrsThread? on a 'thread' header, and on the 'comment's inside it
+---@field comment PrsComment?
 
 ---@class PrsFold
 ---@field start_row integer
@@ -441,7 +441,8 @@ local function add_thread(b, thread)
 	b:add({ { "```" } }, hl, box)
 	for _, comment in ipairs(thread.comments) do
 		b:add({}, hl, box)
-		local author = { { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
+		b:section("comment", { thread = thread, comment = comment })
+		local author ={ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
 		local author_row = b:add(author, hl, box)
 		if comment.severity then
 			add_severity_pill(b, author_row, #b.lines[author_row + 1], comment.severity, { before = "  " })

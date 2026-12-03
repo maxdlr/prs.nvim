@@ -47,7 +47,16 @@ function M.pr(overrides)
 		reviewers = { { login = "alice", state = "APPROVED" }, { login = "bob", state = "REQUESTED" } },
 		checks = { { name = "ci", state = "success" }, { name = "lint", state = "failure" } },
 		comments = {
-			{ author = "alice", body = "Looks good", created_at = "2026-01-02T00:00:00Z", state = "APPROVED" },
+			{
+				id = "PRR_1",
+				type = "review",
+				mine = false,
+				author = "alice",
+				body = "Looks good",
+				raw_body = "Looks good",
+				created_at = "2026-01-02T00:00:00Z",
+				state = "APPROVED",
+			},
 		},
 		threads = {
 			{
@@ -59,7 +68,17 @@ function M.pr(overrides)
 				is_outdated = false,
 				diff_side = "RIGHT",
 				diff_hunk = "@@ -10,3 +10,4 @@\n local a = 1\n+local b = 2",
-				comments = { { author = "alice", body = "Why b?", created_at = "2026-01-02T00:00:00Z" } },
+				comments = {
+					{
+						id = "PRRC_1",
+						type = "review_comment",
+						mine = false,
+						author = "alice",
+						body = "Why b?",
+						raw_body = "Why b?",
+						created_at = "2026-01-02T00:00:00Z",
+					},
+				},
 			},
 			{
 				id = "T2",
@@ -70,7 +89,17 @@ function M.pr(overrides)
 				is_outdated = false,
 				diff_side = "RIGHT",
 				diff_hunk = "@@ -1,2 +1,3 @@\n+x",
-				comments = { { author = "bob", body = "Done", created_at = "2026-01-02T00:00:00Z" } },
+				comments = {
+					{
+						id = "PRRC_2",
+						type = "review_comment",
+						mine = false,
+						author = "bob",
+						body = "Done",
+						raw_body = "Done",
+						created_at = "2026-01-02T00:00:00Z",
+					},
+				},
 			},
 		},
 	}, overrides or {})

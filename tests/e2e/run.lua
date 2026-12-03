@@ -39,9 +39,19 @@ gh.system = function(cmd, opts, on_exit)
 			for j = i, #cmd do
 				id = cmd[j]:match("^id=(.+)$") or id
 			end
-			local payload = name == "addPullRequestReviewThreadReply" and { comment = { id = "e2e" } }
-				or { thread = { id = id, isResolved = name == "resolveReviewThread" } }
-			stdout = vim.json.encode({ data = { [name] = payload } })
+			-- One payload fits every mutation sent: each reads only its own field.
+			local node = { id = id ~= "" and id or "e2e" }
+			stdout = vim.json.encode({
+				data = {
+					[name] = {
+						thread = { id = id, isResolved = name == "resolveReviewThread" },
+						comment = node,
+						issueComment = node,
+						pullRequestReview = node,
+						pullRequestReviewComment = node,
+					},
+				},
+			})
 		end
 	end
 	if not is_write then
@@ -286,17 +296,10 @@ check("Unresolve thread on the collapsed thread reopens and expands it", functio
 	expect(cmdline(intercepted[1].cmd):match("unresolveReviewThread"), "mutation")
 end)
 
--- Types `text` on the last line of the current compose float, sends it, confirms.
+-- Types `text` on the last line of the current compose float and sends it.
 local function send_reply(text)
 	vim.api.nvim_buf_set_lines(0, -2, -1, false, { text })
 	key("<Esc><C-CR>")
-	local p = picker(3)
-	for idx, item in ipairs(p:items()) do
-		if item.menu_item.label == "Yes, send" then
-			p.list:view(idx)
-		end
-	end
-	p:action("confirm")
 	expect(wait_for(function()
 		return #intercepted > 0
 	end, 5000), "nothing sent")
@@ -311,7 +314,7 @@ check("Reply… on a thread sends the threaded reply mutation (intercepted)", fu
 	vim.api.nvim_win_set_cursor(0, { 1, 0 })
 	key("]t")
 	local thread = view.thread_at_cursor(session)
-	require("prs.reply").to_thread(session, thread)
+	require("prs.comments").reply_to_thread(session, thread)
 	send_reply("e2e reply")
 	local sent = cmdline(intercepted[1].cmd)
 	expect(sent:match("addPullRequestReviewThreadReply"), "mutation: " .. sent)
@@ -324,12 +327,26 @@ check("Reply… on a conversation comment posts a quote reply through stdin (int
 	vim.api.nvim_set_current_buf(threads_buf)
 	local comment = session.pr.comments[1]
 	expect(comment, "no conversation comment on this PR")
-	require("prs.reply").to_comment(session, comment)
+	require("prs.comments").reply_to_comment(session, comment)
 	send_reply("e2e answer")
 	local last = intercepted[#intercepted]
 	eq(cmdline(last.cmd), string.format("gh pr comment %d -R %s --body-file -", THREADS_PR, THREADS_REPO), "command")
 	expect(vim.startswith(last.stdin, "> @" .. comment.author .. ": "), "not a quote: " .. last.stdin)
 	expect(vim.endswith(last.stdin, "e2e answer"), "answer missing: " .. last.stdin)
+end)
+
+-- Not the viewer's comment (the PR is someone else's): the edit is intercepted anyway,
+-- so it only checks the mutation it would send for a real comment id.
+check("Edit comment… sends the update mutation of the comment's type (intercepted)", function()
+	local session = view.session(threads_buf)
+	vim.api.nvim_set_current_buf(threads_buf)
+	local comment = session.pr.threads[1].comments[1]
+	require("prs.comments").edit(session, comment, session.pr.threads[1])
+	eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), vim.split(comment.raw_body, "\n", { plain = true }), "starts from")
+	send_reply("e2e edit")
+	local sent = cmdline(intercepted[1].cmd)
+	expect(sent:match("updatePullRequestReviewComment%(input: { pullRequestReviewCommentId: %$id"), "mutation: " .. sent)
+	expect(sent:find("id=" .. comment.id, 1, true), "comment id not sent")
 end)
 
 check("<CR> menu offers the PR actions (merge/close only on an open PR)", function()

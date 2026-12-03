@@ -72,14 +72,18 @@ describe("render.layout", function()
 		assert.truthy(helpers.find_row(lines, "Looks good"))
 	end)
 
-	it("makes each conversation comment its own section, starting at its header", function()
+	it("makes each comment its own section starting at its author, the thread's carrying the thread", function()
 		local layout = render.layout(helpers.pr())
 		local comments = vim.tbl_filter(function(s)
 			return s.kind == "comment"
 		end, layout.sections)
-		assert.equals(1, #comments)
-		assert.equals("alice", comments[1].comment.author)
-		assert.equals(helpers.find_row(layout.lines, "@alice  ✓ approved"), comments[1].row)
+		assert.same({ "PRRC_1", "PRRC_2", "PRR_1" }, vim.tbl_map(function(s)
+			return s.comment.id
+		end, comments))
+		assert.equals("T1", comments[1].thread.id)
+		assert.equals(helpers.find_row(layout.lines, "@alice ·"), comments[1].row)
+		assert.is_nil(comments[3].thread)
+		assert.equals(helpers.find_row(layout.lines, "@alice  ✓ approved"), comments[3].row)
 	end)
 
 	it("leaves threads and conversation out of the preview", function()

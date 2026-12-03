@@ -4,9 +4,15 @@ local style = require("prs.style")
 
 local M = {}
 
+---@alias PrsCommentType 'issue'|'review'|'review_comment' a conversation comment, a review summary, a comment in a review thread
+
 ---@class PrsComment
+---@field id string GraphQL node id
+---@field type PrsCommentType
+---@field mine boolean written by the viewer
 ---@field author string
----@field body string
+---@field body string cleaned for display (markup.clean)
+---@field raw_body string as written, what an edit starts from
 ---@field created_at string
 ---@field url string?
 ---@field state string? review summaries only: "APPROVED", ...
@@ -81,8 +87,8 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } ... on Bot { login } } }
       }
       latestReviews(first: 50) { nodes { author { login } state } }
-      reviews(first: 100) { nodes { author { login } state body submittedAt url } }
-      comments(first: 100) { nodes { author { login } body createdAt url } }
+      reviews(first: 100) { nodes { id viewerDidAuthor author { login } state body submittedAt url } }
+      comments(first: 100) { nodes { id viewerDidAuthor author { login } body createdAt url } }
       commits(last: 1) {
         nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
           __typename
@@ -93,7 +99,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line originalLine startLine originalStartLine diffSide
-          comments(first: 100) { nodes { author { login } body createdAt url diffHunk%s } }
+          comments(first: 100) { nodes { id viewerDidAuthor author { login } body createdAt url diffHunk%s } }
         }
       }
     }
@@ -176,12 +182,18 @@ local function normalize_reviewers(raw)
 	return reviewers
 end
 
+---@param comment_type PrsCommentType
 ---@return PrsComment
-local function normalize_comment(c, extra)
-	local body, flags = markup.clean(markup.normalize_text(c.body))
+local function normalize_comment(c, comment_type, extra)
+	local raw_body = markup.normalize_text(c.body)
+	local body, flags = markup.clean(raw_body)
 	return vim.tbl_extend("force", {
+		id = c.id,
+		type = comment_type,
+		mine = c.viewerDidAuthor == true,
 		author = login(c.author),
 		body = body,
+		raw_body = raw_body,
 		flags = flags,
 		created_at = c.createdAt,
 		url = c.url,
@@ -192,10 +204,10 @@ end
 local function normalize_conversation(raw)
 	local comments = {}
 	for _, c in ipairs(nodes(raw.comments)) do
-		table.insert(comments, normalize_comment(c))
+		table.insert(comments, normalize_comment(c, "issue"))
 	end
 	for _, r in ipairs(nodes(raw.reviews)) do
-		local review = normalize_comment(r, { created_at = r.submittedAt or "", state = r.state })
+		local review = normalize_comment(r, "review", { created_at = r.submittedAt or "", state = r.state })
 		-- A review without text is noise in the conversation, unless it's a verdict.
 		if review.body ~= "" or r.state == "APPROVED" or r.state == "CHANGES_REQUESTED" then
 			table.insert(comments, review)
@@ -215,7 +227,7 @@ local function normalize_threads(raw)
 		for _, c in ipairs(nodes(t.comments)) do
 			local comment_severity = c.isCopilotCodeReview == true and style.severity(c.copilotCodeReviewSeverity) or nil
 			severity = style.max_severity(severity, comment_severity)
-			local comment = normalize_comment(c, { diff_hunk = c.diffHunk, severity = comment_severity })
+			local comment = normalize_comment(c, "review_comment", { diff_hunk = c.diffHunk, severity = comment_severity })
 			comment.flags = nil
 			table.insert(comments, comment)
 		end
@@ -449,6 +461,43 @@ end
 ---@param callback fun(ok: boolean, err: PrsError?)
 function M.comment(repo, number, body, callback)
 	gh.run(pr_args(repo, number, { "comment", "--body-file", "-" }), { stdin = body }, gh.ok(callback))
+end
+
+---Each comment type has its own mutation, input field and payload.
+---@type table<PrsCommentType, { mutation: string, input: string, payload: string }>
+local EDITS = {
+	issue = { mutation = "updateIssueComment", input = "id", payload = "issueComment" },
+	review = { mutation = "updatePullRequestReview", input = "pullRequestReviewId", payload = "pullRequestReview" },
+	review_comment = {
+		mutation = "updatePullRequestReviewComment",
+		input = "pullRequestReviewCommentId",
+		payload = "pullRequestReviewComment",
+	},
+}
+
+---Replaces the comment's whole body.
+---@param comment PrsComment
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.edit_comment(comment, body, callback)
+	local edit = EDITS[comment.type]
+	local query = string.format(
+		"mutation($id: ID!, $body: String!) { %s(input: { %s: $id, body: $body }) { %s { id } } }",
+		edit.mutation,
+		edit.input,
+		edit.payload
+	)
+	gh.graphql(query, { id = comment.id, body = body }, function(data, err)
+		if err then
+			callback(false, err)
+			return
+		end
+		local payload = data and data[edit.mutation]
+		if not (payload and payload[edit.payload]) then
+			callback(false, { category = "Response Error", message = "unexpected response to the edit" })
+			return
+		end
+		callback(true, nil)
+	end)
 end
 
 function M._reset_cache()

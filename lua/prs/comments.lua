@@ -1,3 +1,6 @@
+-- Writing comments: replies, and edits of the viewer's own comments. All go through
+-- the compose float; the PR buffer reloads once GitHub has them.
+
 local compose = require("prs.compose")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -7,8 +10,6 @@ local M = {}
 local function view()
 	return require("prs.view")
 end
-
-local CAVEAT = "It can't be edited or deleted from here."
 
 ---GitHub's "Quote reply": the comment quoted, then room for the answer.
 ---@param comment PrsComment
@@ -26,16 +27,11 @@ end
 ---Threaded: the reply lands in the review thread itself.
 ---@param session PrsSession
 ---@param thread PrsThread
-function M.to_thread(session, thread)
+function M.reply_to_thread(session, thread)
 	local location = render.thread_location(thread)
 	compose.open({
-		key = "thread:" .. thread.id,
+		key = "reply:" .. thread.id,
 		title = "Reply · " .. location,
-		confirm = {
-			title = "Reply on " .. location,
-			lines = { "Posts it to this review thread, on GitHub right now.", CAVEAT },
-			label = "Yes, send",
-		},
 		send = function(body, done)
 			pr_api.reply_to_thread(thread.id, body, function(ok, err)
 				done(ok)
@@ -48,21 +44,35 @@ end
 ---The conversation has no threads: a new comment quoting the one replied to.
 ---@param session PrsSession
 ---@param comment PrsComment
-function M.to_comment(session, comment)
+function M.reply_to_comment(session, comment)
 	local pr = session.pr
 	compose.open({
-		key = "comment:" .. (comment.url or string.format("%s#%d:%s", pr.repo, pr.number, comment.created_at)),
+		key = "reply:" .. comment.id,
 		title = "Reply to @" .. comment.author,
 		lines = M.quote(comment),
-		confirm = {
-			title = "Reply to @" .. comment.author,
-			lines = { string.format("Posts a new comment on #%d, on GitHub right now.", pr.number), CAVEAT },
-			label = "Yes, send",
-		},
 		send = function(body, done)
 			pr_api.comment(pr.repo, pr.number, body, function(ok, err)
 				done(ok)
 				view().after_write(session, "reply posted")(ok, err)
+			end)
+		end,
+	})
+end
+
+---Starts from the comment as written (not as displayed: that drops its HTML).
+---@param session PrsSession
+---@param comment PrsComment one of the viewer's
+---@param thread PrsThread? the review thread it's in
+function M.edit(session, comment, thread)
+	compose.open({
+		key = "edit:" .. comment.id,
+		title = thread and ("Edit · " .. render.thread_location(thread)) or "Edit comment",
+		lines = vim.split(comment.raw_body, "\n", { plain = true }),
+		verb = "save",
+		send = function(body, done)
+			pr_api.edit_comment(comment, body, function(ok, err)
+				done(ok)
+				view().after_write(session, "comment updated")(ok, err)
 			end)
 		end,
 	})

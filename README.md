@@ -7,7 +7,7 @@ Manage pull requests from Neovim, from a developer's point of view.
 - **A PR buffer** where you edit the title and description in place, like any text,
   autosaved. Metadata (assignees, reviewers, labels, base, draft state) lives in the
   `<CR>` menu. Review threads can be replied to, resolved and unresolved; conversation
-  comments can be quote-replied. Existing comments are read-only.
+  comments can be quote-replied; your own comments can be edited.
 - **A review diff picker**: one entry per hunk, with its review threads in the
   preview. `<CR>` opens the real file in Neovim at that hunk.
 
@@ -142,10 +142,11 @@ GitHub renders, with the same pill on each listed issue.
 
 **`<CR>` menu:**
 
-- On a thread (collapsed or expanded): *Reply…*, *Resolve thread* / *Unresolve
-  thread*, *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the
-  thread and marks it resolved; unresolving expands it again.
-- On a conversation comment: *Reply…*, a quote reply.
+- On a thread (collapsed or expanded): *Reply…*, *Edit comment…* (with the cursor in
+  one of your comments), *Resolve thread* / *Unresolve thread*, *Expand* / *Collapse
+  thread*, *Open thread file*. Resolving collapses the thread and marks it resolved;
+  unresolving expands it again.
+- On a conversation comment: *Reply…* (a quote reply), *Edit comment…* (yours).
 - *Diff*, *Checks*, *Checkout branch*
 - *Convert to draft* / *Mark ready for review*, *Merge…*, *Close PR…* (open PRs only)
 - *Assignees*, *Reviewers*, *Labels*: multi-select, current values pre-selected.
@@ -156,10 +157,15 @@ GitHub renders, with the same pill on each listed issue.
 **Replying** opens a floating markdown buffer. On a thread, the reply goes into the
 thread itself. A conversation comment has no thread on GitHub, so its reply is a new
 PR comment that starts with the original quoted (`> @alice: …`), like GitHub's *Quote
-reply*; trim it as you like. `<C-CR>` sends, after a confirmation, then the PR buffer
-reloads to show it; `q` closes. Text closed unsent is kept as a draft and comes back
-the next time you reply to the same thread or comment. `<C-CR>` needs a terminal that
-sends it distinctly (kitty, WezTerm, Ghostty, Alacritty, iTerm2 with CSI u).
+reply*; trim it as you like. `<C-CR>` sends, then the PR buffer reloads to show it;
+`q` closes. Text closed unsent is kept as a draft and comes back the next time you
+reply to the same thread or comment. `<C-CR>` needs a terminal that sends it
+distinctly (kitty, WezTerm, Ghostty, Alacritty, iTerm2 with CSI u).
+
+**Editing a comment** opens the same buffer with the comment as you wrote it (the PR
+buffer shows bot HTML reduced to text; the edit keeps the original), and `<C-CR>`
+saves it. Any comment you wrote can be edited: conversation comments, review
+summaries and review thread comments.
 
 **Checks** lists the last commit's checks, failing first. On a GitHub Actions check,
 `<CR>` offers its log (only the failed steps when it failed) in a read-only split
@@ -265,7 +271,7 @@ require('prs').setup({
 
 ## Scope
 
-- Comments can be replied to, but not edited or deleted, and reviews can't be
+- Comments can be replied to, and yours edited, but not deleted; reviews can't be
   submitted yet. A conversation reply is a new comment: GitHub has no threads there.
 - Merging never deletes the branch. A closed PR can't be reopened from here.
 - Up to 100 review threads, comments and checks are loaded per PR.

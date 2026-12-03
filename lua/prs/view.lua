@@ -353,7 +353,7 @@ function M.set_thread_open(session, thread_id, open)
 	for _, win in ipairs(vim.fn.win_findbuf(session.buf)) do
 		vim.api.nvim_win_call(win, function()
 			for _, section in ipairs(session.sections) do
-				if section.thread and section.thread.id == thread_id then
+				if section.kind == "thread" and section.thread.id == thread_id then
 					pcall(vim.cmd, string.format("%d%s", section_row(session, section) + 1, open and "foldopen" or "foldclose"))
 				end
 			end
@@ -394,14 +394,14 @@ function M.section_at_cursor(session)
 end
 
 ---@param session PrsSession
----@return PrsThread?
+---@return PrsThread? the thread under the cursor, on its header or in one of its comments
 function M.thread_at_cursor(session)
 	local section = M.section_at_cursor(session)
-	return section and section.kind == "thread" and section.thread or nil
+	return section and section.thread or nil
 end
 
 ---@param session PrsSession
----@return PrsComment? the conversation comment under the cursor
+---@return PrsComment? the comment under the cursor, in a thread or the conversation
 function M.comment_at_cursor(session)
 	local section = M.section_at_cursor(session)
 	return section and section.kind == "comment" and section.comment or nil
@@ -446,7 +446,7 @@ function M.rerender(session, thread_id, opts)
 		return
 	end
 	for _, section in ipairs(session.sections) do
-		if section.thread and section.thread.id == thread_id then
+		if section.kind == "thread" and section.thread.id == thread_id then
 			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
 		end
 	end
