@@ -3,6 +3,7 @@ local gh = require("prs.gh")
 local menu = require("prs.menu")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
+local style = require("prs.style")
 
 local M = {}
 
@@ -133,7 +134,7 @@ function M.open(pr, path, line, opts)
 				{
 					icon = "",
 					label = "Checkout " .. pr.head,
-					color = "#7AE35F",
+					color = style.MENU.create,
 					action = function()
 						checkout_in(pr, clone, function()
 							open_local(clone.root, path, line)
@@ -143,7 +144,7 @@ function M.open(pr, path, line, opts)
 				{
 					icon = "",
 					label = "Open read-only snapshot",
-					color = "#86B7FF",
+					color = style.MENU.navigate,
 					desc = pr.head_oid:sub(1, 7),
 					action = function()
 						M.open_snapshot(pr, path, line)
@@ -152,7 +153,7 @@ function M.open(pr, path, line, opts)
 				{
 					icon = "",
 					label = "Open the local file anyway",
-					color = "#8B949E",
+					color = style.MENU.muted,
 					desc = "may not match the diff",
 					action = function()
 						open_local(clone.root, path, line)

@@ -75,7 +75,7 @@ function M.check_menu(session, check)
 	local items = {
 		{
 			label = check.state == "failure" and "Show failed log" or "Show log",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			action = function()
 				load_log(session, check)
 			end,
@@ -84,7 +84,7 @@ function M.check_menu(session, check)
 	if check.state == "failure" then
 		table.insert(items, {
 			label = "Re-run failed jobs…",
-			color = "#D29922",
+			color = style.CHECKS.pending.color,
 			action = function()
 				confirm_rerun(session, check)
 			end,
@@ -92,7 +92,7 @@ function M.check_menu(session, check)
 	end
 	table.insert(items, {
 		label = "Open in browser",
-		color = "#6BFFFF",
+		color = style.MENU.browser,
 		action = function()
 			vim.ui.open(check.url)
 		end,

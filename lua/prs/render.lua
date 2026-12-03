@@ -318,7 +318,7 @@ local function add_meta(b, pr, opts)
 			if i > 1 then
 				table.insert(pills, { " " })
 			end
-			vim.list_extend(pills, ui.pill(l.name, "#" .. (l.color or "8B949E")))
+			vim.list_extend(pills, ui.pill(l.name, style.label_color(l.color)))
 		end
 		b:mark(label_row, #b.lines[label_row + 1], { virt_text = pills, virt_text_pos = "inline" })
 	end

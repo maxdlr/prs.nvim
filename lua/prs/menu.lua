@@ -1,3 +1,4 @@
+local style = require("prs.style")
 local ui = require("prs.ui")
 
 local M = {}
@@ -124,8 +125,8 @@ function M.confirm(title, lines, confirm_label, on_confirm)
 		table.insert(items, { label = line, action = false })
 	end
 	table.insert(items, { label = "───────────", action = false })
-	table.insert(items, { icon = "", label = "Cancel", color = "#8B949E", action = function() end })
-	table.insert(items, { icon = "", label = confirm_label, color = "#F85149", action = on_confirm })
+	table.insert(items, { icon = "", label = "Cancel", color = style.MENU.muted, action = function() end })
+	table.insert(items, { icon = "", label = confirm_label, color = style.MENU.danger, action = on_confirm })
 	M.open(title, items, { focus = #lines + 2 })
 end
 

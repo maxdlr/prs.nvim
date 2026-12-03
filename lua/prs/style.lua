@@ -2,11 +2,33 @@ local ui = require("prs.ui")
 
 local M = {}
 
+---GitHub's state colors.
+M.COLORS = {
+	green = "#3FB950",
+	red = "#F85149",
+	purple = "#A371F7",
+	gray = "#8B949E",
+	yellow = "#D29922",
+	orange = "#DB6D28",
+	blue = "#58A6FF",
+}
+
+---Menu rows, by what the action does.
+M.MENU = {
+	navigate = "#86B7FF",
+	edit = "#FFB443",
+	browser = "#6BFFFF",
+	copy = "#D7FF36",
+	create = "#7AE35F",
+	muted = M.COLORS.gray,
+	danger = M.COLORS.red,
+}
+
 M.PR_STATES = {
-	DRAFT = { icon = "", color = "#8B949E" },
-	OPEN = { icon = "", color = "#3FB950" },
-	MERGED = { icon = "", color = "#A371F7" },
-	CLOSED = { icon = "", color = "#F85149" },
+	DRAFT = { icon = "", color = M.COLORS.gray },
+	OPEN = { icon = "", color = M.COLORS.green },
+	MERGED = { icon = "", color = M.COLORS.purple },
+	CLOSED = { icon = "", color = M.COLORS.red },
 }
 
 ---@param pr { state: string, is_draft: boolean } a PR or a list item
@@ -42,19 +64,33 @@ end
 
 ---`rank`: order in the Checks menu, failures first.
 M.CHECKS = {
-	success = { icon = "✓", hl = "DiagnosticOk", color = "#3FB950", rank = 3 },
-	failure = { icon = "✗", hl = "DiagnosticError", color = "#F85149", rank = 1 },
-	pending = { icon = "●", hl = "DiagnosticWarn", color = "#D29922", rank = 2 },
-	skipped = { icon = "⊘", hl = "Comment", color = "#8B949E", rank = 4 },
+	success = { icon = "✓", hl = "DiagnosticOk", color = M.COLORS.green, rank = 3 },
+	failure = { icon = "✗", hl = "DiagnosticError", color = M.COLORS.red, rank = 1 },
+	pending = { icon = "●", hl = "DiagnosticWarn", color = M.COLORS.yellow, rank = 2 },
+	skipped = { icon = "⊘", hl = "Comment", color = M.COLORS.gray, rank = 4 },
 }
 
 ---Order of the counts in a checks summary ("✓ 12  ✗ 1").
 M.CHECK_SUMMARY = { "success", "failure", "pending", "skipped" }
 
 M.THREADS = {
-	open = { icon = "○", text = "Open", color = "#D29922" },
-	resolved = { icon = "✓", text = "Resolved", color = "#3FB950" },
+	open = { icon = "○", text = "Open", color = M.COLORS.yellow },
+	resolved = { icon = "✓", text = "Resolved", color = M.COLORS.green },
 }
+
+---Changed-file statuses in the diff picker.
+M.FILE_STATUS = {
+	added = { "A", "DiagnosticOk" },
+	deleted = { "D", "DiagnosticError" },
+	renamed = { "R", "DiagnosticInfo" },
+	modified = { "M", "DiagnosticWarn" },
+}
+
+---@param color string? a label's color as GitHub sends it, without "#"
+---@return string hex
+function M.label_color(color)
+	return color and ("#" .. color) or M.COLORS.gray
+end
 
 ---@param thread PrsThread
 ---@return { icon: string, text: string, color: string }
@@ -66,9 +102,9 @@ end
 
 ---Copilot's review comment severities, colored like GitHub's.
 M.SEVERITIES = {
-	low = { rank = 1, text = "Low", color = "#58A6FF" },
-	medium = { rank = 2, text = "Medium", color = "#DB6D28" },
-	high = { rank = 3, text = "High", color = "#F85149" },
+	low = { rank = 1, text = "Low", color = M.COLORS.blue },
+	medium = { rank = 2, text = "Medium", color = M.COLORS.orange },
+	high = { rank = 3, text = "High", color = M.COLORS.red },
 }
 
 M.COPILOT_ICON = "\239\146\184" -- nf-oct-copilot, U+F4B8

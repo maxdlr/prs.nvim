@@ -163,13 +163,6 @@ function M.web_url(pr, hunk)
 	return string.format("%s/files#diff-%sR%d", pr.url, vim.fn.sha256(hunk.file), hunk.line)
 end
 
-local STATUS_ICONS = {
-	added = { "A", "DiagnosticOk" },
-	deleted = { "D", "DiagnosticError" },
-	renamed = { "R", "DiagnosticInfo" },
-	modified = { "M", "DiagnosticWarn" },
-}
-
 local DEEP_SEARCH_PREFIX = "--"
 
 -- Snacks matches on `text` (the path) only. A query starting with `--` searches the
@@ -196,7 +189,7 @@ end
 ---@return snacks.picker.Highlight[]
 local function format_item(item)
 	local hunk = item.hunk ---@type PrsHunk
-	local status = STATUS_ICONS[hunk.status] or STATUS_ICONS.modified
+	local status = style.FILE_STATUS[hunk.status] or style.FILE_STATUS.modified
 	local dir, name = hunk.file:match("^(.*/)([^/]+)$")
 	local chunks = {
 		{ status[1] .. " ", status[2] },

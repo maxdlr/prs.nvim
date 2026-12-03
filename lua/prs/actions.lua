@@ -6,6 +6,7 @@ local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
 local repo_api = require("prs.repo")
+local style = require("prs.style")
 
 local M = {}
 
@@ -108,7 +109,7 @@ function M.edit_labels(session)
 			return
 		end
 		local choices = vim.tbl_map(function(l)
-			return { value = l.name, color = "#" .. (l.color or "8B949E") }
+			return { value = l.name, color = style.label_color(l.color) }
 		end, labels)
 		local current = vim.tbl_map(function(l)
 			return l.name
@@ -257,7 +258,7 @@ local function thread_items(session, thread)
 		{
 			icon = thread.is_resolved and "" or "",
 			label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
-			color = thread.is_resolved and "#D29922" or "#3FB950",
+			color = thread.is_resolved and style.THREADS.open.color or style.THREADS.resolved.color,
 			desc = render.thread_location(thread),
 			action = function()
 				M.set_resolved(session, thread, not thread.is_resolved)
@@ -266,7 +267,7 @@ local function thread_items(session, thread)
 		{
 			icon = collapsed and "" or "",
 			label = collapsed and "Expand thread" or "Collapse thread",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			desc = "za",
 			action = function()
 				view().set_thread_open(session, thread.id, collapsed)
@@ -275,7 +276,7 @@ local function thread_items(session, thread)
 		{
 			icon = "",
 			label = "Open thread file",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			desc = "gf",
 			action = function()
 				files.open_thread(session.pr, thread)
@@ -296,7 +297,7 @@ local function state_items(session)
 		{
 			icon = pr.is_draft and "" or "",
 			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
-			color = pr.is_draft and "#7AE35F" or "#8B949E",
+			color = pr.is_draft and style.MENU.create or style.MENU.muted,
 			action = function()
 				M.toggle_draft(session)
 			end,
@@ -304,7 +305,7 @@ local function state_items(session)
 		{
 			icon = "",
 			label = "Merge…",
-			color = "#A371F7",
+			color = style.PR_STATES.MERGED.color,
 			action = function()
 				M.merge(session)
 			end,
@@ -312,7 +313,7 @@ local function state_items(session)
 		{
 			icon = "",
 			label = "Close PR…",
-			color = "#F85149",
+			color = style.MENU.danger,
 			action = function()
 				M.close(session)
 			end,
@@ -331,7 +332,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Diff",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			desc = string.format("%d files · +%d −%d", pr.changed_files, pr.additions, pr.deletions),
 			action = function()
 				require("prs.diff").pick(pr.repo, pr.number, pr)
@@ -340,7 +341,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Checks",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			action = function()
 				require("prs.checks").open(session)
 			end,
@@ -348,7 +349,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Checkout branch",
-			color = "#86B7FF",
+			color = style.MENU.navigate,
 			desc = pr.head,
 			action = function()
 				files.checkout(pr)
@@ -361,7 +362,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Assignees",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			desc = #pr.assignees > 0 and table.concat(pr.assignees, ", ") or nil,
 			action = function()
 				M.edit_assignees(session)
@@ -370,7 +371,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Reviewers",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			action = function()
 				M.edit_reviewers(session)
 			end,
@@ -378,7 +379,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Labels",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			action = function()
 				M.edit_labels(session)
 			end,
@@ -386,7 +387,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Base branch",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			desc = pr.base,
 			action = function()
 				M.edit_base(session)
@@ -395,7 +396,7 @@ function M.open(session)
 		{
 			icon = "󰏫",
 			label = "Edit title",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			action = function()
 				view().focus_field(session, "title")
 			end,
@@ -403,7 +404,7 @@ function M.open(session)
 		{
 			icon = "󰏫",
 			label = "Edit description",
-			color = "#FFB443",
+			color = style.MENU.edit,
 			action = function()
 				view().focus_field(session, "body")
 			end,
@@ -412,7 +413,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Open in browser",
-			color = "#6BFFFF",
+			color = style.MENU.browser,
 			action = function()
 				vim.ui.open(pr.url)
 			end,
@@ -420,7 +421,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Copy URL",
-			color = "#D7FF36",
+			color = style.MENU.copy,
 			action = function()
 				vim.fn.setreg("+", pr.url)
 				notify.notify("Copied", pr.url, vim.log.levels.INFO)
@@ -429,7 +430,7 @@ function M.open(session)
 		{
 			icon = "",
 			label = "Refresh",
-			color = "#8B949E",
+			color = style.MENU.muted,
 			action = function()
 				view().refresh(session)
 			end,

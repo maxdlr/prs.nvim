@@ -10,7 +10,6 @@ function M.setup(opts)
 end
 
 ---@param action string? one of config.ACTIONS; nil opens the launcher
----@param action string?
 function M.menu(action)
 	if action then
 		require("prs.launcher").run(action)

@@ -3,6 +3,7 @@ local context = require("prs.context")
 local gh = require("prs.gh")
 local menu = require("prs.menu")
 local notify = require("prs.notify")
+local style = require("prs.style")
 
 local M = {}
 
@@ -139,35 +140,43 @@ function M.repo()
 	end)
 end
 
+---@class PrsLauncherAction : PrsMenuItem
+---@field list integer? 1-based index into config.lists, for the List actions
+
 ---@param index integer 1-based index into config.lists
-local function list_at(index)
-	return function()
-		local list = config.options.lists[index]
-		if list then
-			require("prs.list").open(list.name)
-		else
-			notify.notify("Config Error", string.format("no list #%d in `lists`", index), vim.log.levels.WARN)
-		end
-	end
+---@return PrsLauncherAction
+local function list_action(index)
+	return {
+		icon = "",
+		label = "List",
+		color = style.MENU.edit,
+		list = index,
+		action = function()
+			local list = config.options.lists[index]
+			if list then
+				require("prs.list").open(list.name)
+			else
+				notify.notify("Config Error", string.format("no list #%d in `lists`", index), vim.log.levels.WARN)
+			end
+		end,
+	}
 end
 
--- By id: config `menu.actions` picks and orders them.
----@type table<string, PrsMenuItem>
+-- By id: config `menu.actions` picks and orders them. Keys must match config.ACTIONS.
+---@type table<string, PrsLauncherAction>
 M.ACTIONS = {
-	create = { icon = "", label = "Create", color = "#7AE35F", desc = "draft from the last commit", action = M.create },
-	view = { icon = "", label = "View", color = "#86B7FF", desc = "this branch's PR", action = M.view },
-	find = { icon = "", label = "Find PR", color = "#86B7FF", desc = "by number", action = M.find },
-	resume = { icon = "", label = "Resume", color = "#86B7FF", desc = "last viewed PR", action = M.resume },
-	diff = { icon = "", label = "Diff", color = "#86B7FF", desc = "review this branch's PR", action = M.diff },
-	list = { icon = "", label = "List", color = "#FFB443", action = list_at(1) },
-	list_review = { icon = "", label = "List", color = "#FFB443", action = list_at(2) },
-	list_branch = { icon = "", label = "List", color = "#FFB443", action = list_at(3) },
-	open = { icon = "", label = "Open", color = "#6BFFFF", desc = "in the browser", action = M.open },
-	url = { icon = "", label = "Url", color = "#D7FF36", desc = "copy", action = M.url },
-	repo = { icon = "", label = "Open repo", color = "#6BFFFF", desc = "in the browser", action = M.repo },
+	create = { icon = "", label = "Create", color = style.MENU.create, desc = "draft from the last commit", action = M.create },
+	view = { icon = "", label = "View", color = style.MENU.navigate, desc = "this branch's PR", action = M.view },
+	find = { icon = "", label = "Find PR", color = style.MENU.navigate, desc = "by number", action = M.find },
+	resume = { icon = "", label = "Resume", color = style.MENU.navigate, desc = "last viewed PR", action = M.resume },
+	diff = { icon = "", label = "Diff", color = style.MENU.navigate, desc = "review this branch's PR", action = M.diff },
+	list = list_action(1),
+	list_review = list_action(2),
+	list_branch = list_action(3),
+	open = { icon = "", label = "Open", color = style.MENU.browser, desc = "in the browser", action = M.open },
+	url = { icon = "", label = "Url", color = style.MENU.copy, desc = "copy", action = M.url },
+	repo = { icon = "", label = "Open repo", color = style.MENU.browser, desc = "in the browser", action = M.repo },
 }
-
-local LIST_INDEX = { list = 1, list_review = 2, list_branch = 3 }
 
 ---@return PrsMenuItem[]
 function M.items()
@@ -175,9 +184,8 @@ function M.items()
 	for _, id in ipairs(config.options.menu.actions) do
 		local item = vim.deepcopy(M.ACTIONS[id])
 		item.action = M.ACTIONS[id].action
-		local list_index = LIST_INDEX[id]
-		if list_index then
-			local list = config.options.lists[list_index]
+		if item.list then
+			local list = config.options.lists[item.list]
 			if list then
 				item.label = "List · " .. list.name
 				table.insert(items, item)
