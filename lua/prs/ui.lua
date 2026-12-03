@@ -154,6 +154,15 @@ function M.ago(iso, now)
 	return string.format("%dy ago", math.floor(diff / (86400 * 365)))
 end
 
+---Highlights from the markdown parser without the markdown filetype, so the user's
+---markdown plugins (render-markdown, LSPs, formatters) leave the buffer alone.
+---@param buf integer
+function M.highlight_markdown(buf)
+	if not pcall(vim.treesitter.start, buf, "markdown") then
+		vim.bo[buf].syntax = "markdown"
+	end
+end
+
 ---@return string?
 function M.url_under_cursor()
 	local line = vim.api.nvim_get_current_line()

@@ -697,9 +697,7 @@ local function set_filetype(buf)
 	vim.b[buf].miniindentscope_disable = true
 	vim.b[buf].disable_autoformat = true
 	vim.b[buf].autoformat = false
-	if not pcall(vim.treesitter.start, buf, "markdown") then
-		vim.bo[buf].syntax = "markdown"
-	end
+	ui.highlight_markdown(buf)
 end
 
 ---@param pr PrsPullRequest

@@ -81,6 +81,8 @@ describe("PR link hover", function()
 		assert.truthy(text:find("\n8\n…", 1, true))
 		assert.falsy(text:find("\n9\n", 1, true))
 		assert.equals(session.buf, vim.api.nvim_get_current_buf())
+		local float_buf = vim.api.nvim_win_get_buf(floats()[1])
+		assert.truthy(vim.treesitter.highlighter.active[float_buf] or vim.bo[float_buf].syntax == "markdown")
 
 		press_k()
 		assert.is_true(helpers.wait_for(function()

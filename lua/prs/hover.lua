@@ -44,6 +44,8 @@ end
 local function open_float(lines, extmarks, focus)
 	local buf, win = vim.lsp.util.open_floating_preview(lines, "", { focus_id = FOCUS_ID, focus = focus, border = "rounded" })
 	if extmarks then
+		ui.highlight_markdown(buf)
+		vim.wo[win].conceallevel = 2
 		render.apply_extmarks(buf, NS, extmarks)
 		vim.api.nvim_win_set_config(win, { width = math.min(display_width(lines, extmarks), vim.o.columns - 4) })
 	end
