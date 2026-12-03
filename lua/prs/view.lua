@@ -558,6 +558,10 @@ local function set_keymaps(session)
 		vim.ui.open(url)
 	end, "Open URL under cursor")
 
+	map("n", "K", function()
+		return require("prs.hover").at_cursor() and "" or "K"
+	end, "Show the linked PR / keyword lookup", true)
+
 	map("n", "gf", function()
 		local thread = M.thread_at_cursor(session)
 		if not thread then

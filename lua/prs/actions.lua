@@ -11,10 +11,6 @@ local style = require("prs.style")
 
 local M = {}
 
-local REPLY_ICON = "\239\132\146" -- nf-fa-reply, U+F112
-local EDIT_ICON = "\243\176\143\171" -- nf-md-pencil, U+F03EB
-local REREQUEST_ICON = "\239\145\170" -- nf-oct-sync, U+F46A
-
 -- prs.view requires this module: required lazily to break the cycle.
 local function view()
 	return require("prs.view")
@@ -267,7 +263,7 @@ local function comment_actions(session, comment, thread)
 	local items = {}
 	if comment and comment.mine then
 		table.insert(items, {
-			icon = EDIT_ICON,
+			icon = style.ICONS.edit,
 			label = "Edit comment…",
 			color = style.MENU.edit,
 			desc = "yours",
@@ -278,7 +274,7 @@ local function comment_actions(session, comment, thread)
 	end
 	if comment and comment.url then
 		table.insert(items, {
-			icon = "",
+			icon = style.ICONS.copy,
 			label = "Copy comment URL",
 			color = style.MENU.copy,
 			desc = "@" .. comment.author,
@@ -299,7 +295,7 @@ local function thread_items(session, thread, comment)
 	local collapsed = render.thread_collapsed(thread, session.expanded)
 	local items = {
 		{
-			icon = REPLY_ICON,
+			icon = style.ICONS.reply,
 			label = "Reply…",
 			color = style.MENU.create,
 			desc = "in this thread",
@@ -311,7 +307,7 @@ local function thread_items(session, thread, comment)
 	vim.list_extend(items, comment_actions(session, comment, thread))
 	vim.list_extend(items, {
 		{
-			icon = thread.is_resolved and "" or "",
+			icon = thread.is_resolved and style.ICONS.unresolve or style.ICONS.resolve,
 			label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
 			color = thread.is_resolved and style.THREADS.open.color or style.THREADS.resolved.color,
 			desc = render.thread_location(thread),
@@ -320,7 +316,7 @@ local function thread_items(session, thread, comment)
 			end,
 		},
 		{
-			icon = collapsed and "" or "",
+			icon = collapsed and style.ICONS.expand or style.ICONS.collapse,
 			label = collapsed and "Expand thread" or "Collapse thread",
 			color = style.MENU.navigate,
 			desc = "za",
@@ -329,7 +325,7 @@ local function thread_items(session, thread, comment)
 			end,
 		},
 		{
-			icon = "",
+			icon = style.ICONS.file,
 			label = "Open thread file",
 			color = style.MENU.navigate,
 			desc = "gf",
@@ -347,7 +343,7 @@ end
 local function comment_items(session, comment)
 	local items = {
 		{
-			icon = REPLY_ICON,
+			icon = style.ICONS.reply,
 			label = "Reply…",
 			color = style.MENU.create,
 			desc = "quoting @" .. comment.author,
@@ -376,7 +372,7 @@ local function reviewer_items(session, reviewer)
 	end
 	return {
 		{
-			icon = REREQUEST_ICON,
+			icon = style.ICONS.rerequest,
 			label = "Re-request review",
 			color = style.MENU.create,
 			desc = "@" .. reviewer.login .. " · " .. style.review(reviewer.state).text,
@@ -395,7 +391,7 @@ local function pr_actions(session)
 	local open = pr.state == "OPEN"
 	return {
 		diff = {
-			icon = "",
+			icon = style.ICONS.diff,
 			label = "Diff",
 			color = style.MENU.navigate,
 			desc = string.format("%d files · +%d −%d", pr.changed_files, pr.additions, pr.deletions),
@@ -404,7 +400,7 @@ local function pr_actions(session)
 			end,
 		},
 		checks = {
-			icon = "",
+			icon = style.ICONS.checks,
 			label = "Checks",
 			color = style.MENU.navigate,
 			action = function()
@@ -412,7 +408,7 @@ local function pr_actions(session)
 			end,
 		},
 		checkout = {
-			icon = "",
+			icon = style.ICONS.branch,
 			label = "Checkout branch",
 			color = style.MENU.navigate,
 			desc = pr.head,
@@ -421,7 +417,7 @@ local function pr_actions(session)
 			end,
 		},
 		draft = open and {
-			icon = pr.is_draft and "" or "",
+			icon = pr.is_draft and style.ICONS.pr or style.ICONS.draft,
 			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
 			color = pr.is_draft and style.MENU.create or style.MENU.muted,
 			action = function()
@@ -429,7 +425,7 @@ local function pr_actions(session)
 			end,
 		} or nil,
 		merge = open and {
-			icon = "",
+			icon = style.ICONS.merge,
 			label = "Merge…",
 			color = style.PR_STATES.MERGED.color,
 			action = function()
@@ -437,7 +433,7 @@ local function pr_actions(session)
 			end,
 		} or nil,
 		close = open and {
-			icon = "",
+			icon = style.ICONS.closed,
 			label = "Close PR…",
 			color = style.MENU.danger,
 			action = function()
@@ -445,7 +441,7 @@ local function pr_actions(session)
 			end,
 		} or nil,
 		assignees = {
-			icon = "",
+			icon = style.ICONS.person,
 			label = "Assignees",
 			color = style.MENU.edit,
 			desc = #pr.assignees > 0 and table.concat(pr.assignees, ", ") or nil,
@@ -454,7 +450,7 @@ local function pr_actions(session)
 			end,
 		},
 		reviewers = {
-			icon = "",
+			icon = style.ICONS.eye,
 			label = "Reviewers",
 			color = style.MENU.edit,
 			action = function()
@@ -462,7 +458,7 @@ local function pr_actions(session)
 			end,
 		},
 		labels = {
-			icon = "",
+			icon = style.ICONS.tag,
 			label = "Labels",
 			color = style.MENU.edit,
 			action = function()
@@ -470,7 +466,7 @@ local function pr_actions(session)
 			end,
 		},
 		base = {
-			icon = "",
+			icon = style.ICONS.compare,
 			label = "Base branch",
 			color = style.MENU.edit,
 			desc = pr.base,
@@ -479,7 +475,7 @@ local function pr_actions(session)
 			end,
 		},
 		title = {
-			icon = EDIT_ICON,
+			icon = style.ICONS.edit,
 			label = "Edit title",
 			color = style.MENU.edit,
 			action = function()
@@ -487,7 +483,7 @@ local function pr_actions(session)
 			end,
 		},
 		description = {
-			icon = EDIT_ICON,
+			icon = style.ICONS.edit,
 			label = "Edit description",
 			color = style.MENU.edit,
 			action = function()
@@ -495,7 +491,7 @@ local function pr_actions(session)
 			end,
 		},
 		browser = {
-			icon = "",
+			icon = style.ICONS.browser,
 			label = "Open in browser",
 			color = style.MENU.browser,
 			action = function()
@@ -503,7 +499,7 @@ local function pr_actions(session)
 			end,
 		},
 		copy_url = {
-			icon = "",
+			icon = style.ICONS.copy,
 			label = "Copy URL",
 			color = style.MENU.copy,
 			action = function()
@@ -511,7 +507,7 @@ local function pr_actions(session)
 			end,
 		},
 		refresh = {
-			icon = "",
+			icon = style.ICONS.refresh,
 			label = "Refresh",
 			color = style.MENU.muted,
 			action = function()

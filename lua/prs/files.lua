@@ -132,7 +132,7 @@ function M.open(pr, path, line, opts)
 			end
 			menu.open(string.format("#%d isn't checked out (on %s)", pr.number, branch or "?"), {
 				{
-					icon = "",
+					icon = style.ICONS.branch,
 					label = "Checkout " .. pr.head,
 					color = style.MENU.create,
 					action = function()
@@ -142,7 +142,7 @@ function M.open(pr, path, line, opts)
 					end,
 				},
 				{
-					icon = "",
+					icon = style.ICONS.snapshot,
 					label = "Open read-only snapshot",
 					color = style.MENU.navigate,
 					desc = pr.head_oid:sub(1, 7),
@@ -151,7 +151,7 @@ function M.open(pr, path, line, opts)
 					end,
 				},
 				{
-					icon = "",
+					icon = style.ICONS.local_file,
 					label = "Open the local file anyway",
 					color = style.MENU.muted,
 					desc = "may not match the diff",

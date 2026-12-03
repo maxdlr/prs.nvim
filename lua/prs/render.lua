@@ -394,8 +394,12 @@ local function add_description(b, pr, opts, values)
 	elseif vim.trim(text) == "" then
 		b:add({ { M.NO_DESCRIPTION, "Comment" } }, hl)
 	else
-		for _, line in ipairs(body_lines) do
-			b:add({ { line } }, hl)
+		local max = opts.max_body_lines or #body_lines
+		for i = 1, math.min(max, #body_lines) do
+			b:add({ { body_lines[i] } }, hl)
+		end
+		if #body_lines > max then
+			b:add({ { "…", "Comment" } }, hl)
 		end
 	end
 	b:blank()
@@ -521,10 +525,11 @@ local function add_conversation(b, pr)
 end
 
 ---@param pr PrsPullRequest
----@param opts { editable: boolean?, values: table<string, string>?, preview: boolean? }?
+---@param opts { editable: boolean?, values: table<string, string>?, preview: boolean?, max_body_lines: integer? }?
 ---  editable: title and body as editable regions.
 ---  values: field -> text overriding the PR's (unsaved edits).
----  preview: no threads nor conversation (list preview).
+---  preview: no threads nor conversation (list preview, hover).
+---  max_body_lines: description cut after this many lines.
 ---@return PrsLayout
 function M.layout(pr, opts)
 	opts = opts or {}

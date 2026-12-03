@@ -101,7 +101,7 @@ describe("list picker", function()
 		local text = table.concat(vim.tbl_map(function(c)
 			return c[1]
 		end, list.format(picker:items()[1].pr)))
-		assert.matches("^ #3    ", text)
+		assert.is_true(vim.startswith(text, require("prs.style").ICONS.draft .. " #3 "), text)
 		assert.matches("Draft thing  @max  draft%-thing", text)
 
 		helpers.wait_for(function()

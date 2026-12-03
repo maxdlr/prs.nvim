@@ -24,11 +24,47 @@ M.MENU = {
 	danger = M.COLORS.red,
 }
 
+---Menu and state icons, as byte escapes: literal Nerd Font glyphs get lost in editing.
+M.ICONS = {
+	reply = "\239\132\146", -- nf-fa-reply, U+F112
+	edit = "\243\176\143\171", -- nf-md-pencil, U+F03EB
+	rerequest = "\239\145\170", -- nf-oct-sync, U+F46A
+	copy = "\239\131\133", -- nf-fa-copy, U+F0C5
+	file = "\239\135\137", -- nf-fa-file_code_o, U+F1C9
+	resolve = "\239\129\152", -- nf-fa-check_circle, U+F058
+	unresolve = "\239\131\162", -- nf-fa-undo, U+F0E2
+	expand = "\239\131\190", -- nf-fa-plus_square, U+F0FE
+	collapse = "\239\133\134", -- nf-fa-minus_square, U+F146
+	diff = "\239\145\128", -- nf-oct-diff, U+F440
+	checks = "\239\145\158", -- nf-oct-checklist, U+F45E
+	branch = "\239\144\152", -- nf-oct-git_branch, U+F418
+	pr = "\239\144\135", -- nf-oct-git_pull_request, U+F407
+	draft = "\239\147\157", -- nf-oct-git_pull_request_draft, U+F4DD
+	merge = "\239\144\153", -- nf-oct-git_merge, U+F419
+	closed = "\239\147\156", -- nf-oct-git_pull_request_closed, U+F4DC
+	person = "\239\144\149", -- nf-oct-person, U+F415
+	eye = "\239\145\129", -- nf-oct-eye, U+F441
+	tag = "\239\144\146", -- nf-oct-tag, U+F412
+	compare = "\239\145\191", -- nf-oct-git_compare, U+F47F
+	browser = "\239\130\172", -- nf-fa-globe, U+F0AC
+	refresh = "\239\128\161", -- nf-fa-refresh, U+F021
+	list = "\239\128\186", -- nf-fa-list, U+F03A
+	create = "\239\129\167", -- nf-fa-plus, U+F067
+	search = "\239\128\130", -- nf-fa-search, U+F002
+	resume = "\239\135\154", -- nf-fa-history, U+F1DA
+	repo = "\239\144\129", -- nf-oct-repo, U+F401
+	cancel = "\239\128\141", -- nf-fa-times, U+F00D
+	confirm = "\239\128\140", -- nf-fa-check, U+F00C
+	snapshot = "\239\128\176", -- nf-fa-camera, U+F030
+	local_file = "\239\133\155", -- nf-fa-file, U+F15B
+	copilot = "\239\146\184", -- nf-oct-copilot, U+F4B8
+}
+
 M.PR_STATES = {
-	DRAFT = { icon = "", color = M.COLORS.gray },
-	OPEN = { icon = "", color = M.COLORS.green },
-	MERGED = { icon = "", color = M.COLORS.purple },
-	CLOSED = { icon = "", color = M.COLORS.red },
+	DRAFT = { icon = M.ICONS.draft, color = M.COLORS.gray },
+	OPEN = { icon = M.ICONS.pr, color = M.COLORS.green },
+	MERGED = { icon = M.ICONS.merge, color = M.COLORS.purple },
+	CLOSED = { icon = M.ICONS.closed, color = M.COLORS.red },
 }
 
 ---@param pr { state: string, is_draft: boolean } a PR or a list item
@@ -107,7 +143,6 @@ M.SEVERITIES = {
 	high = { rank = 3, text = "High", color = M.COLORS.red },
 }
 
-M.COPILOT_ICON = "\239\146\184" -- nf-oct-copilot, U+F4B8
 
 ---@param value string? any case: GitHub sends "MEDIUM", badges say "Medium severity"
 ---@return PrsSeverity?
@@ -130,7 +165,7 @@ end
 ---@return string?
 function M.severity_text(severity)
 	local style = severity and M.SEVERITIES[severity]
-	return style and (M.COPILOT_ICON .. " " .. style.text) or nil
+	return style and (M.ICONS.copilot .. " " .. style.text) or nil
 end
 
 ---@param severity PrsSeverity?

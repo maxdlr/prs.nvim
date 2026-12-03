@@ -1,0 +1,125 @@
+local notify = require("prs.notify")
+local pr_api = require("prs.pr")
+local render = require("prs.render")
+local ui = require("prs.ui")
+
+local M = {}
+
+local FOCUS_ID = "prs_hover"
+local CACHE_MS = 60000
+local MAX_BODY_LINES = 8
+local NS = vim.api.nvim_create_namespace("prs_hover")
+
+---@type table<string, { pr: PrsPullRequest, at: integer }> "owner/repo#12" -> fetched PR
+local cache = {}
+---@type table<string, boolean>
+local loading = {}
+
+---@param url string
+---@return string? repo owner/name
+---@return integer? number
+function M.parse_url(url)
+	local repo, number = url:match("^https?://[^/]+/([^/]+/[^/]+)/pull/(%d+)")
+	return repo, tonumber(number)
+end
+
+---@param lines string[]
+---@param extmarks { line: integer, col: integer, opts: table }[]
+---@return integer
+local function display_width(lines, extmarks)
+	local widths = vim.tbl_map(vim.fn.strdisplaywidth, lines)
+	for _, m in ipairs(extmarks) do
+		if m.opts.virt_text_pos == "inline" then
+			for _, chunk in ipairs(m.opts.virt_text) do
+				widths[m.line + 1] = widths[m.line + 1] + vim.fn.strdisplaywidth(chunk[1])
+			end
+		end
+	end
+	return math.max(unpack(widths))
+end
+
+---@param lines string[]
+---@param extmarks table[]?
+---@param focus boolean
+local function open_float(lines, extmarks, focus)
+	local buf, win = vim.lsp.util.open_floating_preview(lines, "", { focus_id = FOCUS_ID, focus = focus, border = "rounded" })
+	if extmarks then
+		render.apply_extmarks(buf, NS, extmarks)
+		vim.api.nvim_win_set_config(win, { width = math.min(display_width(lines, extmarks), vim.o.columns - 4) })
+	end
+	return buf, win
+end
+
+---@param pr PrsPullRequest
+---@param focus boolean
+function M.show_pr(pr, focus)
+	local layout = render.layout(pr, { preview = true, max_body_lines = MAX_BODY_LINES })
+	while layout.lines[#layout.lines] == "" do
+		table.remove(layout.lines)
+	end
+	return open_float(layout.lines, layout.extmarks, focus)
+end
+
+---@return string? repo
+---@return integer? number
+function M.pr_under_cursor()
+	local url = ui.url_under_cursor()
+	if url then
+		return M.parse_url(url)
+	end
+end
+
+---Fetches the PR, unless seen in the last minute, and shows it under the cursor. A second
+---call while it's shown focuses it, like `K`.
+---@param repo string
+---@param number integer
+function M.show(repo, number)
+	local key = string.format("%s#%d", repo, number)
+	local cached = cache[key]
+	if cached and vim.uv.now() - cached.at < CACHE_MS then
+		M.show_pr(cached.pr, true)
+		return
+	end
+	if loading[key] then
+		return
+	end
+	loading[key] = true
+	local origin = { buf = vim.api.nvim_get_current_buf(), cursor = vim.api.nvim_win_get_cursor(0) }
+	open_float({ "Loading " .. key .. "…" }, nil, false)
+	pr_api.fetch(repo, number, function(pr, err)
+		loading[key] = nil
+		local still_there = vim.api.nvim_get_current_buf() == origin.buf
+			and vim.deep_equal(vim.api.nvim_win_get_cursor(0), origin.cursor)
+		if err then
+			if still_there then
+				open_float({ key .. ": " .. err.message }, nil, false)
+			else
+				notify.error(err)
+			end
+			return
+		end
+		cache[key] = { pr = pr, at = vim.uv.now() }
+		if still_there then
+			M.show_pr(pr, false)
+		end
+	end)
+end
+
+---For `K` mappings, other plugins' included: safe in an `expr` mapping.
+---@return boolean false when the cursor isn't on a PR link
+function M.at_cursor()
+	local repo, number = M.pr_under_cursor()
+	if not repo then
+		return false
+	end
+	vim.schedule(function()
+		M.show(repo, number)
+	end)
+	return true
+end
+
+function M._reset()
+	cache, loading = {}, {}
+end
+
+return M

@@ -112,6 +112,7 @@ https://github.com/owner/repo/pull/42
 | `gf`      | On a thread: open its file at its line. Elsewhere: the usual `gf`. |
 | `za`      | On a thread (header or anywhere in it): expand / collapse it        |
 | `go`      | Open the URL under the cursor                                       |
+| `K`       | On a PR link: that PR's state, branches, checks, reviewers, labels and the start of its description, in a float (`K` again to enter it). Elsewhere: the usual `K`. |
 | `:w`      | Save pending edits now                                              |
 
 **Editing.** Only the title and the description can be edited. Typing anywhere else

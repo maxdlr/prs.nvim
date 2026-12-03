@@ -147,7 +147,7 @@ end
 ---@return PrsLauncherAction
 local function list_action(index)
 	return {
-		icon = "",
+		icon = style.ICONS.list,
 		label = "List",
 		color = style.MENU.edit,
 		list = index,
@@ -165,17 +165,17 @@ end
 -- By id: config `menu.actions` picks and orders them. Keys must match config.ACTIONS.
 ---@type table<string, PrsLauncherAction>
 M.ACTIONS = {
-	create = { icon = "", label = "Create", color = style.MENU.create, desc = "draft from the last commit", action = M.create },
-	view = { icon = "", label = "View", color = style.MENU.navigate, desc = "this branch's PR", action = M.view },
-	find = { icon = "", label = "Find PR", color = style.MENU.navigate, desc = "by number", action = M.find },
-	resume = { icon = "", label = "Resume", color = style.MENU.navigate, desc = "last viewed PR", action = M.resume },
-	diff = { icon = "", label = "Diff", color = style.MENU.navigate, desc = "review this branch's PR", action = M.diff },
+	create = { icon = style.ICONS.create, label = "Create", color = style.MENU.create, desc = "draft from the last commit", action = M.create },
+	view = { icon = style.ICONS.pr, label = "View", color = style.MENU.navigate, desc = "this branch's PR", action = M.view },
+	find = { icon = style.ICONS.search, label = "Find PR", color = style.MENU.navigate, desc = "by number", action = M.find },
+	resume = { icon = style.ICONS.resume, label = "Resume", color = style.MENU.navigate, desc = "last viewed PR", action = M.resume },
+	diff = { icon = style.ICONS.diff, label = "Diff", color = style.MENU.navigate, desc = "review this branch's PR", action = M.diff },
 	list = list_action(1),
 	list_review = list_action(2),
 	list_branch = list_action(3),
-	open = { icon = "", label = "Open", color = style.MENU.browser, desc = "in the browser", action = M.open },
-	url = { icon = "", label = "Url", color = style.MENU.copy, desc = "copy", action = M.url },
-	repo = { icon = "", label = "Open repo", color = style.MENU.browser, desc = "in the browser", action = M.repo },
+	open = { icon = style.ICONS.browser, label = "Open", color = style.MENU.browser, desc = "in the browser", action = M.open },
+	url = { icon = style.ICONS.copy, label = "Url", color = style.MENU.copy, desc = "copy", action = M.url },
+	repo = { icon = style.ICONS.repo, label = "Open repo", color = style.MENU.browser, desc = "in the browser", action = M.repo },
 }
 
 ---@return PrsMenuItem[]
