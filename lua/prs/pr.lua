@@ -367,6 +367,14 @@ function M.edit_list(repo, number, kind, add, remove, callback)
 	gh.run(pr_args(repo, number, args), nil, gh.ok(callback))
 end
 
+---On someone who already reviewed, this is GitHub's "re-request review".
+---@param login string a user, not a team
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.request_review(repo, number, login, callback)
+	local path = string.format("repos/%s/pulls/%d/requested_reviewers", repo, number)
+	gh.run({ "api", "--method", "POST", path, "-f", "reviewers[]=" .. login }, nil, gh.ok(callback))
+end
+
 function M.set_base(repo, number, base, callback)
 	gh.run(pr_args(repo, number, { "edit", "--base", base }), nil, gh.ok(callback))
 end

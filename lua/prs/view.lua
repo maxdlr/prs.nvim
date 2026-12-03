@@ -200,7 +200,10 @@ local function render_into(session, pr, opts)
 	session.sections = {}
 	for _, section in ipairs(layout.sections) do
 		local mark = vim.api.nvim_buf_set_extmark(buf, M.SECTION_NS, section.row, 0, { right_gravity = false })
-		table.insert(session.sections, { kind = section.kind, thread = section.thread, comment = section.comment, mark = mark })
+		local kept = vim.tbl_extend("force", section, { mark = mark })
+		-- Edits above move it: the mark is the truth.
+		kept.row = nil
+		table.insert(session.sections, kept)
 	end
 
 	session.regions = regions.attach(buf, layout.regions)
@@ -377,7 +380,7 @@ function M.foldtext()
 end
 
 ---@param session PrsSession
----@return table? section { kind, thread? }
+---@return PrsSection?
 function M.section_at_cursor(session)
 	local row = current_cursor(session)
 	if not row then
@@ -405,6 +408,22 @@ end
 function M.comment_at_cursor(session)
 	local section = M.section_at_cursor(session)
 	return section and section.kind == "comment" and section.comment or nil
+end
+
+---@param session PrsSession
+---@return PrsReviewer? the reviewer whose handle (or state icon) is under the cursor
+function M.reviewer_at_cursor(session)
+	local section = M.section_at_cursor(session)
+	if not (section and section.reviewers) then
+		return nil
+	end
+	local _, col = current_cursor(session)
+	for _, span in ipairs(section.reviewers) do
+		if col >= span.start_col and col < span.end_col then
+			return span.reviewer
+		end
+	end
+	return nil
 end
 
 ---@param session PrsSession

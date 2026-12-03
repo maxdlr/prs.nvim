@@ -218,6 +218,27 @@ describe("pr.fetch", function()
 	end)
 end)
 
+describe("pr.request_review", function()
+	it("asks GitHub to request the review again", function()
+		local calls, restore = helpers.stub_system(function()
+			return { stdout = "{}" }
+		end)
+		local result
+		pr_api.request_review("owner/repo", 7, "alice", function(ok)
+			result = ok
+		end)
+		helpers.wait_for(function()
+			return result ~= nil
+		end)
+		restore()
+		assert.is_true(result)
+		assert.same(
+			{ "gh", "api", "--method", "POST", "repos/owner/repo/pulls/7/requested_reviewers", "-f", "reviewers[]=alice" },
+			calls[1].cmd
+		)
+	end)
+end)
+
 describe("pr.edit_comment", function()
 	local calls, restore
 

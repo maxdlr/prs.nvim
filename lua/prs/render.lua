@@ -29,9 +29,18 @@ local BOX_WIDTH = 72
 ---@field hl string?
 ---@field border { [1]: string, [2]: string }?
 
+---@alias PrsMetaField 'state'|'assignees'|'reviewers'|'labels'|'checks'|'url'
+
+---@class PrsReviewerSpan
+---@field start_col integer
+---@field end_col integer exclusive
+---@field reviewer PrsReviewer
+
 ---@class PrsSection
 ---@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'|'comment'
 ---@field row integer
+---@field field PrsMetaField? the metadata row, on a 'meta'
+---@field reviewers PrsReviewerSpan[]? where each reviewer is, on the reviewers row
 ---@field thread PrsThread? on a 'thread' header, and on the 'comment's inside it
 ---@field comment PrsComment?
 
@@ -103,10 +112,9 @@ function Builder:blank()
 end
 
 ---@param kind string
----@param target { thread: PrsThread?, comment: PrsComment? }?
-function Builder:section(kind, target)
-	target = target or {}
-	table.insert(self.sections, { kind = kind, row = #self.lines, thread = target.thread, comment = target.comment })
+---@param fields { thread: PrsThread?, comment: PrsComment?, field: PrsMetaField?, reviewers: PrsReviewerSpan[]? }?
+function Builder:section(kind, fields)
+	table.insert(self.sections, vim.tbl_extend("force", fields or {}, { kind = kind, row = #self.lines }))
 end
 
 ---@return PrsLayout
@@ -270,9 +278,9 @@ end
 ---@param b PrsLayoutBuilder
 ---@param pr PrsPullRequest
 local function add_meta(b, pr, opts)
-	b:section("meta")
 	local hl = opts.editable and editable_hl() or "Comment"
 
+	b:section("meta", { field = "state" })
 	local state_row = b:add({
 		{ string.format("#%d", pr.number), "Number" },
 		{ "  " },
@@ -297,9 +305,11 @@ local function add_meta(b, pr, opts)
 	for i, name in ipairs(pr.assignees) do
 		table.insert(assignees, { (i > 1 and "  " or "") .. "@" .. name, "Special" })
 	end
+	b:section("meta", { field = "assignees" })
 	b:add(assignees, hl)
 
 	local reviewers = { label("Reviewers") }
+	local spans, col = {}, LABEL_WIDTH
 	if #pr.reviewers == 0 then
 		table.insert(reviewers, { "—", "Comment" })
 	end
@@ -307,12 +317,18 @@ local function add_meta(b, pr, opts)
 		local review = style.review(reviewer.state)
 		if i > 1 then
 			table.insert(reviewers, { "  " })
+			col = col + 2
 		end
-		table.insert(reviewers, { review.icon .. " ", review.hl })
-		table.insert(reviewers, { (reviewer.team and "" or "@") .. reviewer.login, "Special" })
+		local icon, name = review.icon .. " ", (reviewer.team and "" or "@") .. reviewer.login
+		table.insert(reviewers, { icon, review.hl })
+		table.insert(reviewers, { name, "Special" })
+		table.insert(spans, { start_col = col, end_col = col + #icon + #name, reviewer = reviewer })
+		col = col + #icon + #name
 	end
+	b:section("meta", { field = "reviewers", reviewers = spans })
 	b:add(reviewers, hl)
 
+	b:section("meta", { field = "labels" })
 	local label_row = b:add({ label("Labels"), { #pr.labels == 0 and "—" or "", "Comment" } }, hl)
 	if #pr.labels > 0 then
 		local pills = {}
@@ -342,7 +358,9 @@ local function add_meta(b, pr, opts)
 			table.insert(status, { "   " .. decision.icon .. " " .. decision.text, decision.hl })
 		end
 	end
+	b:section("meta", { field = "checks" })
 	b:add(status, hl)
+	b:section("meta", { field = "url" })
 	b:add({ { pr.url or "", "Comment" } }, hl)
 	b:blank()
 end

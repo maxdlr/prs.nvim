@@ -13,6 +13,7 @@ local M = {}
 
 local REPLY_ICON = "\239\132\146" -- nf-fa-reply, U+F112
 local EDIT_ICON = "\243\176\143\171" -- nf-md-pencil, U+F03EB
+local REREQUEST_ICON = "\239\145\170" -- nf-oct-sync, U+F46A
 
 -- prs.view requires this module: required lazily to break the cycle.
 local function view()
@@ -252,17 +253,20 @@ function M.set_resolved(session, thread, resolved)
 	end)
 end
 
----@param session PrsSession
+---@param text string
+local function copy(text)
+	vim.fn.setreg("+", text)
+	notify.notify("Copied", text, vim.log.levels.INFO)
+end
+
 ---@param session PrsSession
 ---@param comment PrsComment? the comment under the cursor
 ---@param thread PrsThread?
----@return PrsMenuItem[] "Edit comment…" when the comment is the viewer's, else nothing
-local function edit_items(session, comment, thread)
-	if not (comment and comment.mine) then
-		return {}
-	end
-	return {
-		{
+---@return PrsMenuItem[] "Edit comment…" when it's the viewer's, "Copy comment URL"
+local function comment_actions(session, comment, thread)
+	local items = {}
+	if comment and comment.mine then
+		table.insert(items, {
 			icon = EDIT_ICON,
 			label = "Edit comment…",
 			color = style.MENU.edit,
@@ -270,8 +274,20 @@ local function edit_items(session, comment, thread)
 			action = function()
 				comments.edit(session, comment, thread)
 			end,
-		},
-	}
+		})
+	end
+	if comment and comment.url then
+		table.insert(items, {
+			icon = "",
+			label = "Copy comment URL",
+			color = style.MENU.copy,
+			desc = "@" .. comment.author,
+			action = function()
+				copy(comment.url)
+			end,
+		})
+	end
+	return items
 end
 
 ---@param session PrsSession
@@ -292,7 +308,7 @@ local function thread_items(session, thread, comment)
 			end,
 		},
 	}
-	vim.list_extend(items, edit_items(session, comment, thread))
+	vim.list_extend(items, comment_actions(session, comment, thread))
 	vim.list_extend(items, {
 		{
 			icon = thread.is_resolved and "" or "",
@@ -321,7 +337,6 @@ local function thread_items(session, thread, comment)
 				files.open_thread(session.pr, thread)
 			end,
 		},
-		{ label = "─────────── pr", action = false },
 	})
 	return items
 end
@@ -341,57 +356,45 @@ local function comment_items(session, comment)
 			end,
 		},
 	}
-	vim.list_extend(items, edit_items(session, comment))
-	table.insert(items, { label = "─────────── pr", action = false })
+	vim.list_extend(items, comment_actions(session, comment))
 	return items
 end
 
 ---@param session PrsSession
----@return PrsMenuItem[]
-local function state_items(session)
+---@param reviewer PrsReviewer
+function M.rerequest_review(session, reviewer)
 	local pr = session.pr
-	if pr.state ~= "OPEN" then
+	pr_api.request_review(pr.repo, pr.number, reviewer.login, view().after_write(session, "review re-requested from @" .. reviewer.login))
+end
+
+---@param session PrsSession
+---@param reviewer PrsReviewer? the reviewer under the cursor
+---@return PrsMenuItem[] "Re-request review" once they've reviewed
+local function reviewer_items(session, reviewer)
+	if not reviewer or reviewer.team or reviewer.state == "REQUESTED" or reviewer.state == "PENDING" then
 		return {}
 	end
 	return {
 		{
-			icon = pr.is_draft and "" or "",
-			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
-			color = pr.is_draft and style.MENU.create or style.MENU.muted,
+			icon = REREQUEST_ICON,
+			label = "Re-request review",
+			color = style.MENU.create,
+			desc = "@" .. reviewer.login .. " · " .. style.review(reviewer.state).text,
 			action = function()
-				M.toggle_draft(session)
-			end,
-		},
-		{
-			icon = "",
-			label = "Merge…",
-			color = style.PR_STATES.MERGED.color,
-			action = function()
-				M.merge(session)
-			end,
-		},
-		{
-			icon = "",
-			label = "Close PR…",
-			color = style.MENU.danger,
-			action = function()
-				M.close(session)
+				M.rerequest_review(session, reviewer)
 			end,
 		},
 	}
 end
 
----The buffer's <CR> menu; the actions on the thread or conversation comment under the
----cursor come first.
+---The PR's own actions, by id; the draft, merge and close ones only on an open PR.
 ---@param session PrsSession
-function M.open(session)
+---@return table<string, PrsMenuItem>
+local function pr_actions(session)
 	local pr = session.pr
-	local thread = view().thread_at_cursor(session)
-	local comment = view().comment_at_cursor(session)
-	local items = thread and thread_items(session, thread, comment) or comment and comment_items(session, comment) or {}
-
-	vim.list_extend(items, {
-		{
+	local open = pr.state == "OPEN"
+	return {
+		diff = {
 			icon = "",
 			label = "Diff",
 			color = style.MENU.navigate,
@@ -400,7 +403,7 @@ function M.open(session)
 				require("prs.diff").pick(pr.repo, pr.number, pr)
 			end,
 		},
-		{
+		checks = {
 			icon = "",
 			label = "Checks",
 			color = style.MENU.navigate,
@@ -408,7 +411,7 @@ function M.open(session)
 				require("prs.checks").open(session)
 			end,
 		},
-		{
+		checkout = {
 			icon = "",
 			label = "Checkout branch",
 			color = style.MENU.navigate,
@@ -417,11 +420,31 @@ function M.open(session)
 				files.checkout(pr)
 			end,
 		},
-		{ label = "─────────── edit", action = false },
-	})
-	vim.list_extend(items, state_items(session))
-	vim.list_extend(items, {
-		{
+		draft = open and {
+			icon = pr.is_draft and "" or "",
+			label = pr.is_draft and "Mark ready for review" or "Convert to draft",
+			color = pr.is_draft and style.MENU.create or style.MENU.muted,
+			action = function()
+				M.toggle_draft(session)
+			end,
+		} or nil,
+		merge = open and {
+			icon = "",
+			label = "Merge…",
+			color = style.PR_STATES.MERGED.color,
+			action = function()
+				M.merge(session)
+			end,
+		} or nil,
+		close = open and {
+			icon = "",
+			label = "Close PR…",
+			color = style.MENU.danger,
+			action = function()
+				M.close(session)
+			end,
+		} or nil,
+		assignees = {
 			icon = "",
 			label = "Assignees",
 			color = style.MENU.edit,
@@ -430,7 +453,7 @@ function M.open(session)
 				M.edit_assignees(session)
 			end,
 		},
-		{
+		reviewers = {
 			icon = "",
 			label = "Reviewers",
 			color = style.MENU.edit,
@@ -438,7 +461,7 @@ function M.open(session)
 				M.edit_reviewers(session)
 			end,
 		},
-		{
+		labels = {
 			icon = "",
 			label = "Labels",
 			color = style.MENU.edit,
@@ -446,7 +469,7 @@ function M.open(session)
 				M.edit_labels(session)
 			end,
 		},
-		{
+		base = {
 			icon = "",
 			label = "Base branch",
 			color = style.MENU.edit,
@@ -455,24 +478,23 @@ function M.open(session)
 				M.edit_base(session)
 			end,
 		},
-		{
-			icon = "󰏫",
+		title = {
+			icon = EDIT_ICON,
 			label = "Edit title",
 			color = style.MENU.edit,
 			action = function()
 				view().focus_field(session, "title")
 			end,
 		},
-		{
-			icon = "󰏫",
+		description = {
+			icon = EDIT_ICON,
 			label = "Edit description",
 			color = style.MENU.edit,
 			action = function()
 				view().focus_field(session, "body")
 			end,
 		},
-		{ label = "─────────── more", action = false },
-		{
+		browser = {
 			icon = "",
 			label = "Open in browser",
 			color = style.MENU.browser,
@@ -480,16 +502,15 @@ function M.open(session)
 				vim.ui.open(pr.url)
 			end,
 		},
-		{
+		copy_url = {
 			icon = "",
 			label = "Copy URL",
 			color = style.MENU.copy,
 			action = function()
-				vim.fn.setreg("+", pr.url)
-				notify.notify("Copied", pr.url, vim.log.levels.INFO)
+				copy(pr.url)
 			end,
 		},
-		{
+		refresh = {
 			icon = "",
 			label = "Refresh",
 			color = style.MENU.muted,
@@ -497,9 +518,75 @@ function M.open(session)
 				view().refresh(session)
 			end,
 		},
-	})
+	}
+end
 
-	menu.open(string.format("#%d", pr.number), items, { border_color = config.options.menu.border_color })
+---Where each PR action sits by default.
+local GROUPS = {
+	{ name = "pr", ids = { "diff", "checks", "checkout" } },
+	{ name = "edit", ids = { "draft", "merge", "close", "assignees", "reviewers", "labels", "base", "title", "description" } },
+	{ name = "more", ids = { "browser", "copy_url", "refresh" } },
+}
+
+---The PR actions about the part of the buffer under the cursor, by section kind or
+---metadata row: they move to the top.
+local PINNED = {
+	title = { "title" },
+	body = { "description" },
+	state = { "base", "checkout", "diff" },
+	assignees = { "assignees" },
+	reviewers = { "reviewers" },
+	labels = { "labels" },
+	checks = { "checks", "merge" },
+	url = { "browser", "copy_url" },
+}
+
+---@param name string
+---@return PrsMenuItem
+local function separator(name)
+	return { label = "─────────── " .. name, action = false }
+end
+
+---The actions on what's under the cursor first (a thread, a comment, a reviewer, a
+---metadata row), then the rest of the PR's in their usual groups.
+---@param session PrsSession
+---@return PrsMenuItem[]
+function M.items(session)
+	local section = view().section_at_cursor(session)
+	local thread = view().thread_at_cursor(session)
+	local comment = view().comment_at_cursor(session)
+	local items = thread and thread_items(session, thread, comment)
+		or comment and comment_items(session, comment)
+		or reviewer_items(session, view().reviewer_at_cursor(session))
+
+	local actions = pr_actions(session)
+	local pinned = section and PINNED[section.field or section.kind] or {}
+	for _, id in ipairs(pinned) do
+		if actions[id] then
+			table.insert(items, actions[id])
+			actions[id] = nil
+		end
+	end
+	for _, group in ipairs(GROUPS) do
+		local rest = {}
+		for _, id in ipairs(group.ids) do
+			if actions[id] then
+				table.insert(rest, actions[id])
+			end
+		end
+		if #rest > 0 then
+			if #items > 0 then
+				table.insert(items, separator(group.name))
+			end
+			vim.list_extend(items, rest)
+		end
+	end
+	return items
+end
+
+---@param session PrsSession
+function M.open(session)
+	menu.open(string.format("#%d", session.pr.number), M.items(session), { border_color = config.options.menu.border_color })
 end
 
 return M

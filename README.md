@@ -140,13 +140,21 @@ Copilot's review overview in the conversation ("Changes recommended", its list o
 issues, "What changed in this PR") is shown as plain markdown instead of the HTML
 GitHub renders, with the same pill on each listed issue.
 
-**`<CR>` menu:**
+**`<CR>` menu:** what's under the cursor comes first. On a thread, a comment or a
+reviewer's handle, their own actions lead the menu. On the title, the description or a
+metadata row, the matching PR action moves to the top: *Reviewers* on the reviewers
+row, *Labels* on the labels row, *Base branch*, *Checkout* and *Diff* on the first
+row, *Checks* and *Merge…* on the checks row, *Open in browser* and *Copy URL* on the
+URL. Everything else stays in its usual place.
 
 - On a thread (collapsed or expanded): *Reply…*, *Edit comment…* (with the cursor in
-  one of your comments), *Resolve thread* / *Unresolve thread*, *Expand* / *Collapse
-  thread*, *Open thread file*. Resolving collapses the thread and marks it resolved;
-  unresolving expands it again.
-- On a conversation comment: *Reply…* (a quote reply), *Edit comment…* (yours).
+  one of your comments), *Copy comment URL*, *Resolve thread* / *Unresolve thread*,
+  *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the thread and
+  marks it resolved; unresolving expands it again.
+- On a conversation comment: *Reply…* (a quote reply), *Edit comment…* (yours),
+  *Copy comment URL*.
+- On a reviewer's handle, once they've reviewed (approved, commented, requested
+  changes): *Re-request review*.
 - *Diff*, *Checks*, *Checkout branch*
 - *Convert to draft* / *Mark ready for review*, *Merge…*, *Close PR…* (open PRs only)
 - *Assignees*, *Reviewers*, *Labels*: multi-select, current values pre-selected.
