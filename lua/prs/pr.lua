@@ -422,6 +422,35 @@ function M.set_thread_resolved(thread_id, resolved, callback)
 	end)
 end
 
+local REPLY = [[
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
+}
+]]
+
+---@param thread_id string GraphQL node id ("PRRT_...")
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.reply_to_thread(thread_id, body, callback)
+	gh.graphql(REPLY, { thread = thread_id, body = body }, function(data, err)
+		if err then
+			callback(false, err)
+			return
+		end
+		local payload = data and data.addPullRequestReviewThreadReply
+		if not (payload and payload.comment) then
+			callback(false, { category = "Response Error", message = "unexpected response to the reply" })
+			return
+		end
+		callback(true, nil)
+	end)
+end
+
+---A new conversation comment; the body goes through stdin like `update`'s.
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.comment(repo, number, body, callback)
+	gh.run(pr_args(repo, number, { "comment", "--body-file", "-" }), { stdin = body }, gh.ok(callback))
+end
+
 function M._reset_cache()
 	with_copilot = true
 end

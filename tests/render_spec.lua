@@ -72,6 +72,16 @@ describe("render.layout", function()
 		assert.truthy(helpers.find_row(lines, "Looks good"))
 	end)
 
+	it("makes each conversation comment its own section, starting at its header", function()
+		local layout = render.layout(helpers.pr())
+		local comments = vim.tbl_filter(function(s)
+			return s.kind == "comment"
+		end, layout.sections)
+		assert.equals(1, #comments)
+		assert.equals("alice", comments[1].comment.author)
+		assert.equals(helpers.find_row(layout.lines, "@alice  ✓ approved"), comments[1].row)
+	end)
+
 	it("leaves threads and conversation out of the preview", function()
 		local lines = render.layout(helpers.pr(), { preview = true }).lines
 		assert.is_nil(helpers.find_row(lines, "## Review threads"))

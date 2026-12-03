@@ -198,6 +198,42 @@ describe("pr.fetch", function()
 	end)
 end)
 
+describe("pr.reply_to_thread", function()
+	local calls, restore
+
+	after_each(function()
+		restore()
+	end)
+
+	local function run(stdout)
+		calls, restore = helpers.stub_system(function()
+			return { stdout = stdout }
+		end)
+		local result
+		pr_api.reply_to_thread("PRRT_1", "Fixed, thanks", function(ok, err)
+			result = { ok = ok, err = err }
+		end)
+		helpers.wait_for(function()
+			return result ~= nil
+		end)
+		return result, table.concat(calls[1].cmd, " ")
+	end
+
+	it("replies in the thread with addPullRequestReviewThreadReply", function()
+		local result, cmd = run('{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C1"}}}}')
+		assert.is_true(result.ok)
+		assert.matches("addPullRequestReviewThreadReply%(input: { pullRequestReviewThreadId: %$thread, body: %$body }%)", cmd)
+		assert.matches("%-f thread=PRRT_1", cmd)
+		assert.matches("%-f body=Fixed, thanks", cmd)
+	end)
+
+	it("reports GitHub's refusal", function()
+		local result = run('{"data":null,"errors":[{"message":"Resource not accessible by integration"}]}')
+		assert.is_false(result.ok)
+		assert.equals("Resource not accessible by integration", result.err.message)
+	end)
+end)
+
 describe("pr writes", function()
 	local calls, restore
 
@@ -272,6 +308,18 @@ describe("pr writes", function()
 		end)
 		assert.same({ "gh", "pr", "merge", "7", "-R", "owner/repo", "--squash" }, calls[1].cmd)
 		assert.same({ "gh", "pr", "close", "7", "-R", "owner/repo" }, calls[2].cmd)
+	end)
+
+	it("posts a conversation comment with its body through stdin", function()
+		local done
+		pr_api.comment("owner/repo", 7, "> quoted\n\nanswer", function(ok)
+			done = ok
+		end)
+		helpers.wait_for(function()
+			return done ~= nil
+		end)
+		assert.same({ "gh", "pr", "comment", "7", "-R", "owner/repo", "--body-file", "-" }, calls[1].cmd)
+		assert.equals("> quoted\n\nanswer", calls[1].stdin)
 	end)
 
 	it("reads the Actions run and job from a check's link", function()

@@ -209,10 +209,22 @@ describe("PR actions", function()
 			})
 			actions.open(session)
 			assert.same(
-				{ "Resolve thread", "Collapse thread", "Open thread file" },
-				{ opened.items[1].label, opened.items[2].label, opened.items[3].label }
+				{ "Reply…", "Resolve thread", "Collapse thread", "Open thread file" },
+				{ opened.items[1].label, opened.items[2].label, opened.items[3].label, opened.items[4].label }
 			)
-			assert.equals("src/a.lua:12", opened.items[1].desc)
+			assert.equals("src/a.lua:12", opened.items[2].desc)
+		end)
+
+		it("offers Reply first on a conversation comment, quoting its author", function()
+			restores[#restores + 1] = helpers.stub(view, {
+				comment_at_cursor = function()
+					return session.pr.comments[1]
+				end,
+			})
+			actions.open(session)
+			assert.equals("Reply…", opened.items[1].label)
+			assert.equals("quoting @alice", opened.items[1].desc)
+			assert.falsy(vim.tbl_contains(labels(), "Resolve thread"))
 		end)
 	end)
 

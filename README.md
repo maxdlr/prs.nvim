@@ -6,8 +6,8 @@ Manage pull requests from Neovim, from a developer's point of view.
   review the diff, copy the URL.
 - **A PR buffer** where you edit the title and description in place, like any text,
   autosaved. Metadata (assignees, reviewers, labels, base, draft state) lives in the
-  `<CR>` menu. Review threads can be resolved and unresolved; their comments and the
-  conversation are read-only.
+  `<CR>` menu. Review threads can be replied to, resolved and unresolved; conversation
+  comments can be quote-replied. Existing comments are read-only.
 - **A review diff picker**: one entry per hunk, with its review threads in the
   preview. `<CR>` opens the real file in Neovim at that hunk.
 
@@ -116,9 +116,10 @@ https://github.com/owner/repo/pull/42
 
 **Editing.** Only the title and the description can be edited. Typing anywhere else
 is refused, and an edit that crosses into the read-only text (e.g. `dG`) is
-reverted, keeping your field edits. Changes are saved `autosave.debounce_ms` after
-you stop typing (title and description in one `gh pr edit`), on `:w`, when you
-leave the buffer, and when Neovim exits. The end of the title line shows the state:
+reverted, keeping your field edits. Nothing is saved while you're in insert mode:
+changes go out `autosave.debounce_ms` after you leave it, or after a normal-mode edit
+(title and description in one `gh pr edit`), on `:w`, when you leave the buffer, and
+when Neovim exits. The end of the title line shows the state:
 `● unsaved`, `… saving`, `✓ saved`, `✗ not saved`.
 
 **Review threads.** Open threads (orange `○ Open`) are expanded: the end of the diff
@@ -141,15 +142,24 @@ GitHub renders, with the same pill on each listed issue.
 
 **`<CR>` menu:**
 
-- On a thread (collapsed or expanded): *Resolve thread* / *Unresolve thread*,
-  *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the thread
-  and marks it resolved; unresolving expands it again.
+- On a thread (collapsed or expanded): *Reply…*, *Resolve thread* / *Unresolve
+  thread*, *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the
+  thread and marks it resolved; unresolving expands it again.
+- On a conversation comment: *Reply…*, a quote reply.
 - *Diff*, *Checks*, *Checkout branch*
 - *Convert to draft* / *Mark ready for review*, *Merge…*, *Close PR…* (open PRs only)
 - *Assignees*, *Reviewers*, *Labels*: multi-select, current values pre-selected.
   `<Tab>` toggles, `<CR>` applies. Users are the repo's assignable users.
 - *Base branch*, *Edit title*, *Edit description*
 - *Open in browser*, *Copy URL*, *Refresh*
+
+**Replying** opens a floating markdown buffer. On a thread, the reply goes into the
+thread itself. A conversation comment has no thread on GitHub, so its reply is a new
+PR comment that starts with the original quoted (`> @alice: …`), like GitHub's *Quote
+reply*; trim it as you like. `<C-CR>` sends, after a confirmation, then the PR buffer
+reloads to show it; `q` closes. Text closed unsent is kept as a draft and comes back
+the next time you reply to the same thread or comment. `<C-CR>` needs a terminal that
+sends it distinctly (kitty, WezTerm, Ghostty, Alacritty, iTerm2 with CSI u).
 
 **Checks** lists the last commit's checks, failing first. On a GitHub Actions check,
 `<CR>` offers its log (only the failed steps when it failed) in a read-only split
@@ -255,8 +265,8 @@ require('prs').setup({
 
 ## Scope
 
-- Review comments are **read-only**: threads can be resolved and unresolved, but not
-  replied to, and reviews can't be submitted yet.
+- Comments can be replied to, but not edited or deleted, and reviews can't be
+  submitted yet. A conversation reply is a new comment: GitHub has no threads there.
 - Merging never deletes the branch. A closed PR can't be reopened from here.
 - Up to 100 review threads, comments and checks are loaded per PR.
 - Assignable users and labels are cached for the session; PRs are always re-fetched.
@@ -271,5 +281,5 @@ make e2e    # live run against real GitHub data; writes are intercepted, never s
 `make test` runs isolated from your config and installed plugins. `make e2e` reads
 neovim/neovim#42378 (a public PR with review threads) and `../airtable.nvim`
 (override with `PRS_E2E_THREADS=owner/repo#N` and `PRS_E2E_REPO=/path/to/clone`).
-Every write it triggers (`gh pr edit/ready/checkout/create/merge/close`, GraphQL
+Every write it triggers (`gh pr edit/ready/checkout/create/merge/close/comment`, GraphQL
 mutations) is recorded and asserted instead of executed.

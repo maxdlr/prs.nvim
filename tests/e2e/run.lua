@@ -28,20 +28,20 @@ gh.system = function(cmd, opts, on_exit)
 			is_write = true
 		end
 	end
-	-- GraphQL mutations (resolve/unresolve a thread) go through `gh api graphql` like
-	-- reads do: catch them by their query, and answer like GitHub would.
+	-- GraphQL mutations (resolve/unresolve a thread, reply in one) go through `gh api
+	-- graphql` like reads do: catch them by their query, and answer like GitHub would.
 	local stdout = ""
 	for i, arg in ipairs(cmd) do
 		if arg:match("^query=%s*mutation") then
 			is_write = true
-			local name = arg:match("(%a+ReviewThread)%(") or "unknown"
+			local name = arg:match("(%a+)%(input:") or "unknown"
 			local id = ""
 			for j = i, #cmd do
 				id = cmd[j]:match("^id=(.+)$") or id
 			end
-			stdout = vim.json.encode({
-				data = { [name] = { thread = { id = id, isResolved = name == "resolveReviewThread" } } },
-			})
+			local payload = name == "addPullRequestReviewThreadReply" and { comment = { id = "e2e" } }
+				or { thread = { id = id, isResolved = name == "resolveReviewThread" } }
+			stdout = vim.json.encode({ data = { [name] = payload } })
 		end
 	end
 	if not is_write then
@@ -257,8 +257,8 @@ check("Resolve thread sends the mutation (intercepted), then collapses and marks
 
 	key("<CR>")
 	local p = picker(5)
-	eq(p:items()[1].menu_item.label, "Resolve thread", "first menu item")
-	p.list:view(1)
+	eq(p:items()[2].menu_item.label, "Resolve thread", "second menu item")
+	p.list:view(2)
 	p:action("confirm")
 	expect(wait_for(function()
 		return #intercepted > 0 and vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) ~= -1
@@ -277,13 +277,59 @@ check("Unresolve thread on the collapsed thread reopens and expands it", functio
 	expect(thread and thread.is_resolved, "cursor should still be on the resolved thread")
 	key("<CR>")
 	local p = picker(5)
-	eq(p:items()[1].menu_item.label, "Unresolve thread", "first menu item")
-	p.list:view(1)
+	eq(p:items()[2].menu_item.label, "Unresolve thread", "second menu item")
+	p.list:view(2)
 	p:action("confirm")
 	expect(wait_for(function()
 		return #intercepted > 0 and vim.fn.foldclosed(vim.api.nvim_win_get_cursor(0)[1]) == -1
 	end, 5000), "thread not expanded after unresolving")
 	expect(cmdline(intercepted[1].cmd):match("unresolveReviewThread"), "mutation")
+end)
+
+-- Types `text` on the last line of the current compose float, sends it, confirms.
+local function send_reply(text)
+	vim.api.nvim_buf_set_lines(0, -2, -1, false, { text })
+	key("<Esc><C-CR>")
+	local p = picker(3)
+	for idx, item in ipairs(p:items()) do
+		if item.menu_item.label == "Yes, send" then
+			p.list:view(idx)
+		end
+	end
+	p:action("confirm")
+	expect(wait_for(function()
+		return #intercepted > 0
+	end, 5000), "nothing sent")
+	expect(wait_for(function()
+		return vim.api.nvim_get_current_buf() == threads_buf
+	end, 5000), "compose not closed after sending")
+end
+
+check("Reply… on a thread sends the threaded reply mutation (intercepted)", function()
+	local session = view.session(threads_buf)
+	vim.api.nvim_set_current_buf(threads_buf)
+	vim.api.nvim_win_set_cursor(0, { 1, 0 })
+	key("]t")
+	local thread = view.thread_at_cursor(session)
+	require("prs.reply").to_thread(session, thread)
+	send_reply("e2e reply")
+	local sent = cmdline(intercepted[1].cmd)
+	expect(sent:match("addPullRequestReviewThreadReply"), "mutation: " .. sent)
+	expect(sent:find("thread=" .. thread.id, 1, true), "thread id not sent")
+	expect(sent:find("body=e2e reply", 1, true), "body not sent")
+end)
+
+check("Reply… on a conversation comment posts a quote reply through stdin (intercepted)", function()
+	local session = view.session(threads_buf)
+	vim.api.nvim_set_current_buf(threads_buf)
+	local comment = session.pr.comments[1]
+	expect(comment, "no conversation comment on this PR")
+	require("prs.reply").to_comment(session, comment)
+	send_reply("e2e answer")
+	local last = intercepted[#intercepted]
+	eq(cmdline(last.cmd), string.format("gh pr comment %d -R %s --body-file -", THREADS_PR, THREADS_REPO), "command")
+	expect(vim.startswith(last.stdin, "> @" .. comment.author .. ": "), "not a quote: " .. last.stdin)
+	expect(vim.endswith(last.stdin, "e2e answer"), "answer missing: " .. last.stdin)
 end)
 
 check("<CR> menu offers the PR actions (merge/close only on an open PR)", function()

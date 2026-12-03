@@ -1,6 +1,8 @@
 -- A field is dirty when its text differs from its baseline, the text last known to be
--- on GitHub. One debounce timer per buffer; when it fires, every dirty field goes out
--- in a single `gh pr edit`. Saves never overlap: edits made during one queue another.
+-- on GitHub. One debounce timer per buffer, held while the user is in insert mode in
+-- it and started on InsertLeave, like an auto-save on Neovim's own buffers; when it
+-- fires, every dirty field goes out in a single `gh pr edit`. Saves never overlap:
+-- edits made during one queue another.
 -- A save never re-renders the buffer (the user may still be typing), only moves the
 -- baselines.
 
@@ -193,6 +195,13 @@ function M.flush_sync(session)
 end
 
 ---@param session PrsSession
+---@return boolean
+local function typing(session)
+	return vim.api.nvim_get_current_buf() == session.buf and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
+end
+
+---Called on every change and on InsertLeave.
+---@param session PrsSession
 function M.changed(session)
 	M.refresh_status(session)
 	local opts = config.options.autosave
@@ -203,11 +212,17 @@ function M.changed(session)
 		session.timer = assert(vim.uv.new_timer())
 	end
 	session.timer:stop()
+	if typing(session) then
+		return
+	end
 	session.timer:start(
 		opts.debounce_ms,
 		0,
 		vim.schedule_wrap(function()
-			M.flush(session)
+			-- Insert mode entered after a normal-mode edit: InsertLeave restarts the timer.
+			if not typing(session) then
+				M.flush(session)
+			end
 		end)
 	)
 end

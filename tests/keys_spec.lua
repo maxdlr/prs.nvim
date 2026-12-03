@@ -90,6 +90,28 @@ describe("PR buffer keystrokes", function()
 		assert.same({ body = "Line 1 more\nLine 2" }, updates[1])
 	end)
 
+	it("waits for insert mode to end before autosaving", function()
+		-- Real insert mode can't be held across vim.wait headlessly: the mode is stubbed.
+		local restore_mode = helpers.stub(vim.api, {
+			nvim_get_mode = function()
+				return { mode = "i", blocking = false }
+			end,
+		})
+		local row = row_of("Line 1")
+		cursor(row, 0)
+		vim.api.nvim_buf_set_text(session.buf, row, 6, row, 6, { " more" })
+		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = 0 })
+		vim.wait(100)
+		restore_mode()
+		assert.equals(0, #updates)
+
+		vim.api.nvim_exec_autocmds("InsertLeave", { buffer = 0 })
+		assert.is_true(helpers.wait_for(function()
+			return #updates == 1
+		end))
+		assert.same({ body = "Line 1 more\nLine 2" }, updates[1])
+	end)
+
 	it("adds description lines with o and <CR>", function()
 		cursor(row_of("Line 2"), 0)
 		keys("oLine 3<CR>Line 4<Esc>")

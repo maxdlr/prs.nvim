@@ -6,9 +6,12 @@ local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
 local repo_api = require("prs.repo")
+local reply = require("prs.reply")
 local style = require("prs.style")
 
 local M = {}
+
+local REPLY_ICON = "\239\132\146" -- nf-fa-reply, U+F112
 
 -- prs.view requires this module: required lazily to break the cycle.
 local function view()
@@ -256,6 +259,15 @@ local function thread_items(session, thread)
 	local collapsed = render.thread_collapsed(thread, session.expanded)
 	return {
 		{
+			icon = REPLY_ICON,
+			label = "Reply…",
+			color = style.MENU.create,
+			desc = "in this thread",
+			action = function()
+				reply.to_thread(session, thread)
+			end,
+		},
+		{
 			icon = thread.is_resolved and "" or "",
 			label = thread.is_resolved and "Unresolve thread" or "Resolve thread",
 			color = thread.is_resolved and style.THREADS.open.color or style.THREADS.resolved.color,
@@ -280,6 +292,24 @@ local function thread_items(session, thread)
 			desc = "gf",
 			action = function()
 				files.open_thread(session.pr, thread)
+			end,
+		},
+		{ label = "─────────── pr", action = false },
+	}
+end
+
+---@param session PrsSession
+---@param comment PrsComment
+---@return PrsMenuItem[]
+local function comment_items(session, comment)
+	return {
+		{
+			icon = REPLY_ICON,
+			label = "Reply…",
+			color = style.MENU.create,
+			desc = "quoting @" .. comment.author,
+			action = function()
+				reply.to_comment(session, comment)
 			end,
 		},
 		{ label = "─────────── pr", action = false },
@@ -321,12 +351,14 @@ local function state_items(session)
 	}
 end
 
----The buffer's <CR> menu; thread actions first when the cursor is on a thread.
+---The buffer's <CR> menu; the actions on the thread or conversation comment under the
+---cursor come first.
 ---@param session PrsSession
 function M.open(session)
 	local pr = session.pr
 	local thread = view().thread_at_cursor(session)
-	local items = thread and thread_items(session, thread) or {}
+	local comment = not thread and view().comment_at_cursor(session)
+	local items = thread and thread_items(session, thread) or comment and comment_items(session, comment) or {}
 
 	vim.list_extend(items, {
 		{

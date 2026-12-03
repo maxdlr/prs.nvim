@@ -30,9 +30,10 @@ local BOX_WIDTH = 72
 ---@field border { [1]: string, [2]: string }?
 
 ---@class PrsSection
----@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'
+---@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'|'comment'
 ---@field row integer
 ---@field thread PrsThread?
+---@field comment PrsComment? a conversation comment
 
 ---@class PrsFold
 ---@field start_row integer
@@ -102,9 +103,10 @@ function Builder:blank()
 end
 
 ---@param kind string
----@param thread PrsThread?
-function Builder:section(kind, thread)
-	table.insert(self.sections, { kind = kind, row = #self.lines, thread = thread })
+---@param target { thread: PrsThread?, comment: PrsComment? }?
+function Builder:section(kind, target)
+	target = target or {}
+	table.insert(self.sections, { kind = kind, row = #self.lines, thread = target.thread, comment = target.comment })
 end
 
 ---@return PrsLayout
@@ -421,7 +423,7 @@ local function add_thread(b, thread)
 	local box = { border = THREAD_BORDER, tint = M.thread_background(thread) }
 	local rule = string.rep("─", BOX_WIDTH)
 
-	b:section("thread", thread)
+	b:section("thread", { thread = thread })
 	local header_row = b:add({
 		{ "### " },
 		-- Inline code: in plain text, markdown reads the `[id]` of `pages/[id].js` as a
@@ -484,6 +486,7 @@ local function add_conversation(b, pr)
 		b:blank()
 	end
 	for _, comment in ipairs(pr.comments) do
+		b:section("comment", { comment = comment })
 		local header = { { "@" .. comment.author, "Special" } }
 		if comment.state then
 			local review = style.review(comment.state)

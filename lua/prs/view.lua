@@ -200,7 +200,7 @@ local function render_into(session, pr, opts)
 	session.sections = {}
 	for _, section in ipairs(layout.sections) do
 		local mark = vim.api.nvim_buf_set_extmark(buf, M.SECTION_NS, section.row, 0, { right_gravity = false })
-		table.insert(session.sections, { kind = section.kind, thread = section.thread, mark = mark })
+		table.insert(session.sections, { kind = section.kind, thread = section.thread, comment = section.comment, mark = mark })
 	end
 
 	session.regions = regions.attach(buf, layout.regions)
@@ -398,6 +398,13 @@ end
 function M.thread_at_cursor(session)
 	local section = M.section_at_cursor(session)
 	return section and section.kind == "thread" and section.thread or nil
+end
+
+---@param session PrsSession
+---@return PrsComment? the conversation comment under the cursor
+function M.comment_at_cursor(session)
+	local section = M.section_at_cursor(session)
+	return section and section.kind == "comment" and section.comment or nil
 end
 
 ---@param session PrsSession
@@ -613,6 +620,14 @@ local function set_autocmds(session)
 	end)
 	on("BufWriteCmd", function()
 		autosave.flush_sync(session)
+	end)
+	-- Scheduled: the mode may still read as insert inside InsertLeave.
+	on("InsertLeave", function()
+		vim.schedule(function()
+			if not session.closed and autosave.is_dirty(session) then
+				autosave.changed(session)
+			end
+		end)
 	end)
 	-- Deferred a tick: when the buffer is being deleted, BufUnload runs right after and
 	-- saves synchronously; the deferred flush then sees the closed session and skips.
