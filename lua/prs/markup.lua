@@ -74,12 +74,13 @@ end
 
 ---Comment HTML meant for GitHub's page (bots, Copilot) -> readable markdown. Copilot's
 ---severity badges (`alt="Low severity"`) are cut out and returned as flags, to be
----drawn as pills. Text without HTML comes back unchanged.
+---drawn as pills. Runs of blank lines become one, as GitHub shows them. Text without
+---HTML or such runs comes back unchanged.
 ---@param body string
 ---@return string body
 ---@return table<integer, PrsSeverity>? flags line index (1-based, in the returned body) -> severity
 function M.clean(body)
-	if not body:find("[<%[\226]") then
+	if not body:find("[<%[\226]") and not body:find("\n[ \t]*\n[ \t]*\n") then
 		return body, nil
 	end
 	body = body:gsub("<!%-%-.-%-%->", "")

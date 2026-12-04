@@ -113,7 +113,7 @@ describe("thread rendering", function()
 			local found = { border = nil, dimmed = false }
 			for _, m in ipairs(layout.extmarks) do
 				if m.line == row and m.opts.virt_text_pos == "inline" then
-					found.border = m.opts.virt_text[1][2]
+					found.border = vim.inspect(m.opts.virt_text[1][2])
 				elseif m.line == row and m.opts.hl_group == "Comment" then
 					found.dimmed = true
 				end
@@ -125,19 +125,20 @@ describe("thread rendering", function()
 		assert.are_not.equal(marks(open_row).border, marks(resolved_row).border)
 	end)
 
-	it("lists one fold per thread, from its header to its last line", function()
+	it("lists one fold per thread, from its header to its blank last line", function()
 		local layout = render.layout(helpers.pr())
 		assert.equals(2, #layout.folds)
 		for _, fold in ipairs(layout.folds) do
 			assert.matches("^### ", layout.lines[fold.start_row + 1])
-			assert.are_not.equal("", layout.lines[fold.end_row + 1])
+			assert.are_not.equal("", layout.lines[fold.end_row])
+			assert.equals("", layout.lines[fold.end_row + 1])
 			assert.equals("", layout.lines[fold.end_row + 2])
 		end
 		assert.equals("T1", layout.folds[1].thread.id)
 		assert.truthy(layout.folds[2].end_row > layout.folds[2].start_row)
 	end)
 
-	it("draws every thread as a box: rules above and below, a tinted left border on each row", function()
+	it("draws every thread as a box: rules above and below to the window's edge, a tinted left border on each row", function()
 		local layout = render.layout(helpers.pr())
 		local fold = layout.folds[1]
 		local above, below = 0, 0
@@ -146,16 +147,18 @@ describe("thread rendering", function()
 			if m.opts.virt_lines then
 				local text = m.opts.virt_lines[1][1][1]
 				if m.opts.virt_lines_above and m.line == fold.start_row then
-					assert.equals("╭" .. string.rep("─", 72), text)
+					assert.equals("╭" .. string.rep("─", 500), text)
 					above = above + 1
 				elseif m.line == fold.end_row then
-					assert.equals("╰" .. string.rep("─", 72), text)
+					assert.equals("╰" .. string.rep("─", 500), text)
 					below = below + 1
 				end
 			end
-			if m.opts.line_hl_group then
+			if m.opts.hl_eol and m.opts.hl_group then
 				tinted[m.line] = true
+				assert.is_true(m.opts.priority < 4096, "the tint must stay under pills' backgrounds")
 			end
+			assert.is_nil(m.opts.line_hl_group, "a line_hl_group background would hide every other one")
 			if m.opts.virt_text_pos == "inline" and m.col == 0 and m.opts.virt_text[1][1] == "│ " then
 				bordered[m.line] = true
 			end
@@ -174,8 +177,8 @@ describe("thread rendering", function()
 		local layout = render.layout(helpers.pr())
 		local function tint(row)
 			for _, m in ipairs(layout.extmarks) do
-				if m.line == row and m.opts.line_hl_group then
-					return m.opts.line_hl_group
+				if m.line == row and m.opts.hl_eol then
+					return m.opts.hl_group
 				end
 			end
 		end
@@ -186,8 +189,8 @@ describe("thread rendering", function()
 		local function tints(layout)
 			local found = {}
 			for _, m in ipairs(layout.extmarks) do
-				if m.opts.line_hl_group then
-					found[m.opts.line_hl_group] = true
+				if m.opts.hl_eol then
+					found[m.opts.hl_group] = true
 				end
 			end
 			return vim.tbl_keys(found)
