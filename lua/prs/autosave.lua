@@ -2,7 +2,8 @@
 -- on GitHub. One debounce timer per buffer, held while the user is in insert mode in
 -- it and started on InsertLeave, like an auto-save on Neovim's own buffers; when it
 -- fires, every dirty field goes out in a single `gh pr edit`. Saves never overlap:
--- edits made during one queue another.
+-- edits made during one queue another. `:w` starts a save the same way, in the
+-- background; only a buffer or Neovim going away waits for one (`settle`).
 -- A save never re-renders the buffer (the user may still be typing), only moves the
 -- baselines.
 
@@ -79,13 +80,30 @@ function M.pending_changes(session)
 	return fields, errors
 end
 
+-- Edits no save has taken yet: what 'modified' shows, so `:wq` quits once `:w` has
+-- handed them to a save, without waiting for GitHub.
+---@param session PrsSession
+---@return boolean
+local function unsaved(session)
+	if session.pending then
+		return false
+	end
+	for _, region in ipairs(session.regions) do
+		local text = current_text(session, region)
+		if text ~= session.baseline[region.field] and text ~= (session.inflight or {})[region.field] then
+			return true
+		end
+	end
+	return false
+end
+
 ---@param session PrsSession
 function M.refresh_status(session)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
 	local dirty = M.is_dirty(session)
-	vim.bo[session.buf].modified = dirty
+	vim.bo[session.buf].modified = unsaved(session)
 	if session.saving then
 		set_status(session, "saving")
 	elseif session.last_error then
@@ -137,6 +155,7 @@ function M.flush(session)
 	end
 	if session.saving then
 		session.pending = true
+		M.refresh_status(session)
 		return
 	end
 
@@ -150,9 +169,11 @@ function M.flush(session)
 	end
 
 	session.saving = true
+	session.inflight = fields
 	M.refresh_status(session)
 	pr_api.update(session.repo, session.number, fields, function(_, err)
 		session.saving = false
+		session.inflight = nil
 		if session.closed then
 			return
 		end
@@ -170,7 +191,7 @@ function M.flush(session)
 	end)
 end
 
--- Blocking: for `:w`, and when the buffer or Neovim is going away.
+-- Blocking.
 ---@param session PrsSession
 ---@return boolean saved
 function M.flush_sync(session)
@@ -192,6 +213,24 @@ function M.flush_sync(session)
 	end
 	M.refresh_status(session)
 	return err == nil
+end
+
+-- Long enough for a slow `gh pr edit`; past it, the edits are sent again rather than lost.
+local SETTLE_TIMEOUT_MS = 15000
+
+---Blocking: waits for the save in flight (and the one queued behind it), then saves
+---what's left. For when the buffer or Neovim is going away, or fresh data is about to
+---replace the buffer.
+---@param session PrsSession
+function M.settle(session)
+	if session.saving or session.pending then
+		vim.wait(SETTLE_TIMEOUT_MS, function()
+			return not session.saving and not session.pending
+		end, 20)
+	end
+	if M.is_dirty(session) then
+		M.flush_sync(session)
+	end
 end
 
 ---@param session PrsSession

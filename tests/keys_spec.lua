@@ -194,6 +194,9 @@ describe("PR buffer keystrokes", function()
 		keys("u")
 		assert.equals("Fix login", text("title"))
 		vim.cmd("write")
+		helpers.wait_for(function()
+			return #updates == 2
+		end)
 		assert.same({ title = "Fix login" }, updates[#updates])
 	end)
 

@@ -125,14 +125,15 @@ https://github.com/owner/repo/pull/42
 | `gb`      | On a PR link: open that PR in a vertical split to the right          |
 | `gB`      | On a PR link: open that PR in this window                            |
 | `K`       | On a PR link: that PR's state, branches, checks, reviewers, labels and the start of its description, in a float (`K` again to enter it). Elsewhere: the usual `K`. |
-| `:w`      | Save pending edits now                                              |
+| `:w`      | Save pending edits now, in the background                           |
 
 **Editing.** Only the title and the description can be edited. Typing anywhere else
 is refused, and an edit that crosses into the read-only text (e.g. `dG`) is
 reverted, keeping your field edits. Nothing is saved while you're in insert mode:
 changes go out `autosave.debounce_ms` after you leave it, or after a normal-mode edit
 (title and description in one `gh pr edit`), on `:w`, when you leave the buffer, and
-when Neovim exits. The end of the title line shows the state:
+when Neovim exits. Saves never block the cursor; only closing the buffer or quitting
+Neovim waits for one still running. The end of the title line shows the state:
 `● unsaved`, `… saving`, `✓ saved`, `✗ not saved`.
 
 **Review threads.** Open threads (orange `○ Open`) are expanded: the end of the diff

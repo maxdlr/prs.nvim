@@ -564,9 +564,7 @@ end
 ---@param opts { quiet: boolean? }?
 function M.refresh(session, opts)
 	opts = opts or {}
-	if autosave.is_dirty(session) then
-		autosave.flush_sync(session)
-	end
+	autosave.settle(session)
 	pr_api.fetch(session.repo, session.number, function(pr, err)
 		if err then
 			notify.error(err)
@@ -679,9 +677,7 @@ local function close_session(session)
 	if session.closed then
 		return
 	end
-	if autosave.is_dirty(session) then
-		autosave.flush_sync(session)
-	end
+	autosave.settle(session)
 	autosave.close(session)
 	sessions[session.buf] = nil
 	local key = pr_key(session.repo, session.number)
@@ -706,7 +702,7 @@ local function set_autocmds(session)
 		update_gate(session)
 	end)
 	on("BufWriteCmd", function()
-		autosave.flush_sync(session)
+		autosave.flush(session)
 	end)
 	-- Scheduled: the mode may still read as insert inside InsertLeave.
 	on("InsertLeave", function()
@@ -742,8 +738,8 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 	group = vim.api.nvim_create_augroup("prs_view", { clear = true }),
 	callback = function()
 		for _, session in pairs(sessions) do
-			if not session.closed and autosave.is_dirty(session) then
-				autosave.flush_sync(session)
+			if not session.closed then
+				autosave.settle(session)
 			end
 		end
 	end,
