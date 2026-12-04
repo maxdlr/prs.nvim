@@ -428,10 +428,24 @@ local function add_comment_body(b, comment, border_hl, box)
 	local tables = markup.tables(lines)
 	local suggestion_rows = {}
 	for _, s in ipairs(comment.suggestions or {}) do
-		suggestion_rows[s.row] = true
+		-- On the diff's first line: Neovim's markdown queries conceal fence lines whole
+		-- (`conceal_lines`), and an eol pill with them.
+		suggestion_rows[s.row + 1] = true
 	end
+	local fence, is_diff
 	for i, line in ipairs(lines) do
-		local row = b:add(tables[i] or { { line } }, border_hl, box)
+		local chunks = tables[i] or { { line } }
+		local marker, lang = line:match("^%s*(```+)%s*(%S*)")
+		if fence then
+			if marker and #marker >= #fence and lang == "" then
+				fence = nil
+			elseif is_diff then
+				chunks = { { line, style.DIFF_LINES[line:sub(1, 1)] } }
+			end
+		elseif marker then
+			fence, is_diff = marker, lang == "diff"
+		end
+		local row = b:add(chunks, border_hl, box)
 		local flag = comment.flags and comment.flags[i]
 		if flag then
 			-- After the list bullet, where GitHub draws its badge.
@@ -467,7 +481,7 @@ local function add_thread(b, thread)
 
 	b:add({ { "```diff" } }, hl, box)
 	for _, hunk_line in ipairs(M.hunk_tail(thread.diff_hunk, config.options.threads.hunk_lines)) do
-		b:add({ { hunk_line } }, hl, box)
+		b:add({ { hunk_line, style.DIFF_LINES[hunk_line:sub(1, 1)] } }, hl, box)
 	end
 	b:add({ { "```" } }, hl, box)
 	for _, comment in ipairs(thread.comments) do

@@ -104,29 +104,52 @@ describe("suggested changes in the PR", function()
 		assert.equals("Rename:\n```diff\n+local b = 20\n+local c = 30\n```", comment.body)
 	end)
 
-	it("labels the diff as a suggested change in the PR buffer", function()
+	local function layout_of(t)
 		helpers.setup()
-		local t = normalize(thread())
-		local layout = render.layout(helpers.pr({ threads = { t } }))
-		local row = helpers.find_row(layout.lines, "```diff", nil)
-		-- The first "```diff" is the thread's hunk excerpt; the suggestion's comes after.
-		local fence
-		for i = row + 1, #layout.lines - 1 do
-			if layout.lines[i + 1] == "```diff" then
-				fence = i
-				break
+		return render.layout(helpers.pr({ threads = { t } }))
+	end
+
+	local function marks_on(layout, text)
+		local row = assert(helpers.find_row(layout.lines, text))
+		assert.equals(text, layout.lines[row + 1])
+		return vim.tbl_filter(function(m)
+			return m.line == row
+		end, layout.extmarks)
+	end
+
+	local function hl_of(layout, text)
+		for _, m in ipairs(marks_on(layout, text)) do
+			if m.opts.hl_group then
+				return m.opts.hl_group
 			end
 		end
-		assert.truthy(fence)
+	end
+
+	it("labels the diff as a suggested change on its first line, its fence being concealed", function()
 		local labelled = false
-		for _, m in ipairs(layout.extmarks) do
-			if m.line == fence and m.opts.virt_text_pos == "eol" then
-				for _, chunk in ipairs(m.opts.virt_text) do
-					labelled = labelled or chunk[1]:find("Suggested change", 1, true) ~= nil
-				end
+		for _, m in ipairs(marks_on(layout_of(normalize(thread())), "-local b = 2")) do
+			for _, chunk in ipairs(m.opts.virt_text_pos == "eol" and m.opts.virt_text or {}) do
+				labelled = labelled or chunk[1]:find("Suggested change", 1, true) ~= nil
 			end
 		end
 		assert.is_true(labelled)
+	end)
+
+	it("colors removed lines red and added ones green, in the suggestion and the thread's excerpt", function()
+		local layout = layout_of(normalize(thread()))
+		assert.equals("Removed", hl_of(layout, "-local b = 2"))
+		assert.equals("Added", hl_of(layout, "+local b = 20"))
+		assert.equals("Removed", hl_of(layout, "-local b = 1"))
+		assert.equals("Added", hl_of(layout, "+local c = 3"))
+		assert.is_nil(hl_of(layout, " local a = 1"))
+	end)
+
+	it("leaves lines starting with - or + alone outside diff blocks", function()
+		local t = thread()
+		t.comments.nodes[1].body = "- a list item\n```lua\n-x\n```"
+		local layout = layout_of(normalize(t))
+		assert.is_nil(hl_of(layout, "- a list item"))
+		assert.is_nil(hl_of(layout, "-x"))
 	end)
 end)
 

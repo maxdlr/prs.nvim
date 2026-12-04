@@ -140,6 +140,11 @@ end
 ---Labels a suggested change's diff in a review comment.
 M.SUGGESTION = { text = M.ICONS.suggestion .. " Suggested change", color = M.COLORS.blue }
 
+---Text color of diff lines, by first character. Colorschemes often give the diff
+---parser's `@diff.plus`/`@diff.minus` a background only, leaving every line the code
+---block's color; Neovim's `Added`/`Removed` are text colors in every colorscheme.
+M.DIFF_LINES = { ["+"] = "Added", ["-"] = "Removed" }
+
 ---Copilot's review comment severities, colored like GitHub's.
 M.SEVERITIES = {
 	low = { rank = 1, text = "Low", color = M.COLORS.blue },
