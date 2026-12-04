@@ -3,6 +3,7 @@ local markup = require("prs.markup")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
 local suggestion = require("prs.suggestion")
+local LABEL = require("prs.style").SUGGESTION.text
 
 local HUNK = table.concat({
 	"@@ -10,4 +10,5 @@ local M = {}",
@@ -25,7 +26,7 @@ describe("suggestion.render", function()
 	it("turns a suggestion block into a diff of the commented lines against it", function()
 		local commented = { original = { "local c = 3" }, context = { "local b = 2" } }
 		local body, suggestions = suggestion.render("Use a constant:\n```suggestion\nlocal c = C\n```\nThanks", commented)
-		assert.equals("Use a constant:\n```diff\n-local c = 3\n+local c = C\n```\nThanks", body)
+		assert.equals("Use a constant:\n" .. LABEL .. "\n```diff\n-local c = 3\n+local c = C\n```\nThanks", body)
 		assert.same({
 			{ row = 2, original = { "local c = 3" }, context = { "local b = 2" }, replacement = { "local c = C" } },
 		}, suggestions)
@@ -33,17 +34,17 @@ describe("suggestion.render", function()
 
 	it("shows a suggestion that deletes the lines as only '-' lines", function()
 		local body = suggestion.render("```suggestion\n```", { original = { "a", "b" }, context = {} })
-		assert.equals("```diff\n-a\n-b\n```", body)
+		assert.equals(LABEL .. "\n```diff\n-a\n-b\n```", body)
 	end)
 
 	it("shows only the '+' lines when the commented lines are unknown", function()
 		local body = suggestion.render("```suggestion\nnew\n```", nil)
-		assert.equals("```diff\n+new\n```", body)
+		assert.equals(LABEL .. "\n```diff\n+new\n```", body)
 	end)
 
 	it("keeps longer fences, so the suggestion can contain backticks", function()
 		local body, suggestions = suggestion.render("````suggestion\n```lua\n```\n````", { original = { "x" }, context = {} })
-		assert.equals("````diff\n-x\n+```lua\n+```\n````", body)
+		assert.equals(LABEL .. "\n````diff\n-x\n+```lua\n+```\n````", body)
 		assert.same({ "```lua", "```" }, suggestions[1].replacement)
 	end)
 
@@ -93,7 +94,7 @@ describe("suggested changes in the PR", function()
 
 	it("shows the suggestion as a diff of the thread's lines, keeping the comment as written", function()
 		local comment = normalize(thread()).comments[1]
-		assert.equals("Rename:\n```diff\n-local b = 2\n-local c = 3\n+local b = 20\n+local c = 30\n```", comment.body)
+		assert.equals("Rename:\n" .. LABEL .. "\n```diff\n-local b = 2\n-local c = 3\n+local b = 20\n+local c = 30\n```", comment.body)
 		assert.equals("Rename:\n```suggestion\nlocal b = 20\nlocal c = 30\n```", comment.raw_body)
 		assert.same({ "local b = 2", "local c = 3" }, comment.suggestions[1].original)
 		assert.is_nil(normalize(thread()).comments[2].suggestions)
@@ -101,7 +102,7 @@ describe("suggested changes in the PR", function()
 
 	it("doesn't guess the lines of a comment on the base side", function()
 		local comment = normalize(thread({ diffSide = "LEFT" })).comments[1]
-		assert.equals("Rename:\n```diff\n+local b = 20\n+local c = 30\n```", comment.body)
+		assert.equals("Rename:\n" .. LABEL .. "\n```diff\n+local b = 20\n+local c = 30\n```", comment.body)
 	end)
 
 	local function layout_of(t)
@@ -119,20 +120,23 @@ describe("suggested changes in the PR", function()
 
 	local function hl_of(layout, text)
 		for _, m in ipairs(marks_on(layout, text)) do
-			if m.opts.hl_group then
+			if m.opts.hl_group and not m.opts.hl_eol then
 				return m.opts.hl_group
 			end
 		end
 	end
 
-	it("labels the diff as a suggested change on its first line, its fence being concealed", function()
-		local labelled = false
-		for _, m in ipairs(marks_on(layout_of(normalize(thread())), "-local b = 2")) do
-			for _, chunk in ipairs(m.opts.virt_text_pos == "eol" and m.opts.virt_text or {}) do
-				labelled = labelled or chunk[1]:find("Suggested change", 1, true) ~= nil
+	it("labels the diff with a line of its own, drawn as a pill", function()
+		local layout = layout_of(normalize(thread()))
+		local row = assert(helpers.find_row(layout.lines, "Suggested change"))
+		assert.equals("```diff", layout.lines[row + 2])
+		local pill_bg = false
+		for _, m in ipairs(layout.extmarks) do
+			if m.line == row and m.opts.hl_group and m.opts.hl_group:match("^PrsBg") then
+				pill_bg = true
 			end
 		end
-		assert.is_true(labelled)
+		assert.is_true(pill_bg)
 	end)
 
 	it("colors removed lines red and added ones green, in the suggestion and the thread's excerpt", function()

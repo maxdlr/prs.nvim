@@ -2,6 +2,8 @@
 -- lines the comment is on. Shown as a diff of those lines against the suggestion, and
 -- applied locally only where those exact lines, and the ones above them, are found.
 
+local style = require("prs.style")
+
 local M = {}
 
 -- Lines above the commented ones checked when applying, like `git apply`'s context: a
@@ -9,7 +11,7 @@ local M = {}
 local CONTEXT_LINES = 3
 
 ---@class PrsSuggestion
----@field row integer 1-based line of the diff's opening fence in the rendered body
+---@field row integer 1-based line of its label in the rendered body, the diff right below
 ---@field original string[]? the lines it replaces, as of the comment; nil when unknown
 ---@field context string[] the lines right above `original`, as of the comment
 ---@field replacement string[]
@@ -51,7 +53,8 @@ local function closing(lines, from, fence)
 	end
 end
 
----Each suggestion block becomes a diff block, "-" lines from `commented.original`.
+---Each suggestion block becomes a label line and a diff block, "-" lines from
+---`commented.original`.
 ---@param body string
 ---@param commented PrsCommentedLines? nil: unknown, only the "+" lines are shown
 ---@return string body
@@ -68,8 +71,9 @@ function M.render(body, commented)
 		local close = fence and closing(lines, i + 1, fence)
 		if close then
 			local replacement = vim.list_slice(lines, i + 1, close - 1)
+			table.insert(out, style.SUGGESTION.text)
 			table.insert(suggestions, {
-				row = #out + 1,
+				row = #out,
 				original = commented and commented.original,
 				context = commented and commented.context or {},
 				replacement = replacement,

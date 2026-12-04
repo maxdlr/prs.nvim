@@ -13,7 +13,9 @@ M.NO_DESCRIPTION = "No description."
 
 local LABEL_WIDTH = 11
 local THREAD_BORDER = "│ "
-local BOX_WIDTH = 72
+-- Wider than any window: virtual lines are cut at the window's edge, not wrapped, so
+-- the box's rules always reach it.
+local RULE_WIDTH = 500
 
 ---@class PrsRegionSpec
 ---@field key string
@@ -76,11 +78,18 @@ local function new_builder()
 end
 
 function Builder:mark(row, col, opts)
+	-- "combine": text without a background of its own (spacing, a marker) takes the
+	-- line's, e.g. a thread box's tint, instead of showing the window's.
+	if opts.virt_text and not opts.hl_mode then
+		opts.hl_mode = "combine"
+	end
 	table.insert(self.extmarks, { line = row, col = col, opts = opts })
 end
 
-function Builder:border(row, hl, text)
-	self:mark(row, 0, { virt_text = { { text or section_border(), hl } }, virt_text_pos = "inline", right_gravity = false })
+---@param tint string? background: inline virtual text at col 0 doesn't take the line's
+function Builder:border(row, hl, text, tint)
+	local groups = tint and { tint, hl } or hl
+	self:mark(row, 0, { virt_text = { { text or section_border(), groups } }, virt_text_pos = "inline", right_gravity = false })
 end
 
 ---@param chunks PrsChunk[]
@@ -99,10 +108,13 @@ function Builder:add(chunks, border_hl, box)
 	end
 	table.insert(self.lines, table.concat(text))
 	if border_hl then
-		self:border(row, border_hl, box and box.border)
+		self:border(row, border_hl, box and box.border, box and box.tint)
 	end
 	if box and box.tint then
-		self:mark(row, 0, { line_hl_group = box.tint })
+		-- Not `line_hl_group`: its background beats every other one on the line whatever
+		-- the priorities (a pill's). Under the chunks' highlights (default 4096), over the
+		-- treesitter ones (inline code's background).
+		self:mark(row, 0, { end_row = row + 1, end_col = 0, hl_group = box.tint, hl_eol = true, priority = 4095 })
 	end
 	return row
 end
@@ -426,15 +438,16 @@ end
 local function add_comment_body(b, comment, border_hl, box)
 	local lines = vim.split(comment.body, "\n", { plain = true })
 	local tables = markup.tables(lines)
-	local suggestion_rows = {}
+	local labels = {}
 	for _, s in ipairs(comment.suggestions or {}) do
-		-- On the diff's first line: Neovim's markdown queries conceal fence lines whole
-		-- (`conceal_lines`), and an eol pill with them.
-		suggestion_rows[s.row + 1] = true
+		labels[s.row] = true
 	end
 	local fence, is_diff
 	for i, line in ipairs(lines) do
 		local chunks = tables[i] or { { line } }
+		if labels[i] then
+			chunks = ui.pill(style.SUGGESTION.text, style.SUGGESTION.color)
+		end
 		local marker, lang = line:match("^%s*(```+)%s*(%S*)")
 		if fence then
 			if marker and #marker >= #fence and lang == "" then
@@ -451,11 +464,6 @@ local function add_comment_body(b, comment, border_hl, box)
 			-- After the list bullet, where GitHub draws its badge.
 			add_severity_pill(b, row, #(line:match("^%s*[-*+] ") or ""), flag, { after = " " })
 		end
-		if suggestion_rows[i] then
-			local pill = ui.pill(style.SUGGESTION.text, style.SUGGESTION.color)
-			table.insert(pill, 1, { "  " })
-			b:mark(row, 0, { virt_text = pill, virt_text_pos = "eol" })
-		end
 	end
 end
 
@@ -466,7 +474,7 @@ end
 local function add_thread(b, thread)
 	local hl = ui.fg(style.thread(thread).color)
 	local box = { border = THREAD_BORDER, tint = M.thread_background(thread) }
-	local rule = string.rep("─", BOX_WIDTH)
+	local rule = string.rep("─", RULE_WIDTH)
 
 	b:section("thread", { thread = thread })
 	local header_row = b:add({
@@ -487,14 +495,16 @@ local function add_thread(b, thread)
 	for _, comment in ipairs(thread.comments) do
 		b:add({}, hl, box)
 		b:section("comment", { thread = thread, comment = comment })
-		local author ={ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
+		local author = { { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
 		local author_row = b:add(author, hl, box)
 		if comment.severity then
 			add_severity_pill(b, author_row, #b.lines[author_row + 1], comment.severity, { before = "  " })
 		end
 		add_comment_body(b, comment, hl, box)
 	end
-	local last_row = #b.lines - 1
+	-- A real last line for the bottom rule: a comment ending in a code fence would hide
+	-- it, Neovim's markdown queries concealing fence lines whole.
+	local last_row = b:add({}, hl, box)
 	b:mark(last_row, 0, { virt_lines = { { { "╰" .. rule, hl } } } })
 	table.insert(b.folds, { start_row = header_row, end_row = last_row, thread = thread })
 	b:blank()
