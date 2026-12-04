@@ -13,7 +13,9 @@ M.NO_DESCRIPTION = "No description."
 
 local LABEL_WIDTH = 11
 local THREAD_BORDER = "│ "
-local BOX_WIDTH = 72
+-- Wider than any window: virtual lines are cut at the window's edge, not wrapped, so
+-- the box's rules always reach it.
+local RULE_WIDTH = 500
 
 ---@class PrsRegionSpec
 ---@field key string
@@ -76,6 +78,11 @@ local function new_builder()
 end
 
 function Builder:mark(row, col, opts)
+	-- "combine": text without a background of its own (spacing, a marker) takes the
+	-- line's, e.g. a thread box's tint, instead of showing the window's.
+	if opts.virt_text and not opts.hl_mode then
+		opts.hl_mode = "combine"
+	end
 	table.insert(self.extmarks, { line = row, col = col, opts = opts })
 end
 
@@ -426,15 +433,16 @@ end
 local function add_comment_body(b, comment, border_hl, box)
 	local lines = vim.split(comment.body, "\n", { plain = true })
 	local tables = markup.tables(lines)
-	local suggestion_rows = {}
+	local labels = {}
 	for _, s in ipairs(comment.suggestions or {}) do
-		-- On the diff's first line: Neovim's markdown queries conceal fence lines whole
-		-- (`conceal_lines`), and an eol pill with them.
-		suggestion_rows[s.row + 1] = true
+		labels[s.row] = true
 	end
 	local fence, is_diff
 	for i, line in ipairs(lines) do
 		local chunks = tables[i] or { { line } }
+		if labels[i] then
+			chunks = ui.pill(style.SUGGESTION.text, style.SUGGESTION.color)
+		end
 		local marker, lang = line:match("^%s*(```+)%s*(%S*)")
 		if fence then
 			if marker and #marker >= #fence and lang == "" then
@@ -451,11 +459,6 @@ local function add_comment_body(b, comment, border_hl, box)
 			-- After the list bullet, where GitHub draws its badge.
 			add_severity_pill(b, row, #(line:match("^%s*[-*+] ") or ""), flag, { after = " " })
 		end
-		if suggestion_rows[i] then
-			local pill = ui.pill(style.SUGGESTION.text, style.SUGGESTION.color)
-			table.insert(pill, 1, { "  " })
-			b:mark(row, 0, { virt_text = pill, virt_text_pos = "eol" })
-		end
 	end
 end
 
@@ -466,7 +469,7 @@ end
 local function add_thread(b, thread)
 	local hl = ui.fg(style.thread(thread).color)
 	local box = { border = THREAD_BORDER, tint = M.thread_background(thread) }
-	local rule = string.rep("─", BOX_WIDTH)
+	local rule = string.rep("─", RULE_WIDTH)
 
 	b:section("thread", { thread = thread })
 	local header_row = b:add({
@@ -475,6 +478,10 @@ local function add_thread(b, thread)
 		-- link and conceals its brackets.
 		{ "`" .. M.thread_location(thread) .. "`", thread.is_resolved and "Comment" or nil },
 	}, hl, box)
+	if box.tint then
+		-- Over the inline code's own background, which colorschemes often give one.
+		b:mark(header_row, 0, { end_col = #b.lines[header_row + 1], hl_group = box.tint })
+	end
 	b:mark(header_row, 4, { virt_text = { { "▾ ", hl } }, virt_text_pos = "inline" })
 	b:mark(header_row, 0, { virt_text = thread_tags(thread, false), virt_text_pos = "eol" })
 	b:mark(header_row, 0, { virt_lines = { { { "╭" .. rule, hl } } }, virt_lines_above = true })
@@ -487,14 +494,16 @@ local function add_thread(b, thread)
 	for _, comment in ipairs(thread.comments) do
 		b:add({}, hl, box)
 		b:section("comment", { thread = thread, comment = comment })
-		local author ={ { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
+		local author = { { "@" .. comment.author, "Special" }, { " · " .. ui.ago(comment.created_at), "Comment" } }
 		local author_row = b:add(author, hl, box)
 		if comment.severity then
 			add_severity_pill(b, author_row, #b.lines[author_row + 1], comment.severity, { before = "  " })
 		end
 		add_comment_body(b, comment, hl, box)
 	end
-	local last_row = #b.lines - 1
+	-- A real last line for the bottom rule: a comment ending in a code fence would hide
+	-- it, Neovim's markdown queries concealing fence lines whole.
+	local last_row = b:add({}, hl, box)
 	b:mark(last_row, 0, { virt_lines = { { { "╰" .. rule, hl } } } })
 	table.insert(b.folds, { start_row = header_row, end_row = last_row, thread = thread })
 	b:blank()

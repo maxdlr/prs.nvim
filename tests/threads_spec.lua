@@ -125,19 +125,20 @@ describe("thread rendering", function()
 		assert.are_not.equal(marks(open_row).border, marks(resolved_row).border)
 	end)
 
-	it("lists one fold per thread, from its header to its last line", function()
+	it("lists one fold per thread, from its header to its blank last line", function()
 		local layout = render.layout(helpers.pr())
 		assert.equals(2, #layout.folds)
 		for _, fold in ipairs(layout.folds) do
 			assert.matches("^### ", layout.lines[fold.start_row + 1])
-			assert.are_not.equal("", layout.lines[fold.end_row + 1])
+			assert.are_not.equal("", layout.lines[fold.end_row])
+			assert.equals("", layout.lines[fold.end_row + 1])
 			assert.equals("", layout.lines[fold.end_row + 2])
 		end
 		assert.equals("T1", layout.folds[1].thread.id)
 		assert.truthy(layout.folds[2].end_row > layout.folds[2].start_row)
 	end)
 
-	it("draws every thread as a box: rules above and below, a tinted left border on each row", function()
+	it("draws every thread as a box: rules above and below to the window's edge, a tinted left border on each row", function()
 		local layout = render.layout(helpers.pr())
 		local fold = layout.folds[1]
 		local above, below = 0, 0
@@ -146,10 +147,10 @@ describe("thread rendering", function()
 			if m.opts.virt_lines then
 				local text = m.opts.virt_lines[1][1][1]
 				if m.opts.virt_lines_above and m.line == fold.start_row then
-					assert.equals("╭" .. string.rep("─", 72), text)
+					assert.equals("╭" .. string.rep("─", 500), text)
 					above = above + 1
 				elseif m.line == fold.end_row then
-					assert.equals("╰" .. string.rep("─", 72), text)
+					assert.equals("╰" .. string.rep("─", 500), text)
 					below = below + 1
 				end
 			end
