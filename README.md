@@ -151,6 +151,18 @@ included) show as a diff labelled *Suggested change*: the lines the comment is o
 `-`, the suggestion as `+`. A suggestion on the base side of the diff shows only its
 `+` lines. The diff picker's preview shows them the same way.
 
+*Apply suggestion* (`<CR>` on the comment, or on its thread) applies it to your local
+file instead of committing it on GitHub. It's an edit of the file's buffer, left
+unsaved: you see it, `u` undoes it, `:w` and your commit keep it. The PR's branch must
+be checked out (it offers to). It only edits where it's sure:
+
+- the lines it replaces, and the 3 lines above them, must be exactly as they were
+  when the comment was written;
+- they're looked for at the thread's line, else anywhere in the file, but only if
+  they're in exactly one place (your local edits may have moved them);
+- otherwise nothing changes and it says why: the lines changed, they're in several
+  places, it's already applied, or the thread is outdated (GitHub refuses those too).
+
 **Copilot reviews.** Copilot's review comments carry its severity flag as a pill
 (`Low` blue, `Medium` orange, `High` red, after the Copilot icon): on each of its comments, and on the
 thread's header (expanded or collapsed) with the thread's highest one. The diff
@@ -169,7 +181,7 @@ cursor stays on what it was on (the same comment, thread or row), even when the 
 above it changed. If that's inside a thread that just collapsed, it goes to the
 thread's folded line.
 
-- On a thread (collapsed or expanded): *Reply…*, *Edit comment…* (with the cursor in
+- On a thread (collapsed or expanded): *Apply suggestion* (when it has one), *Reply…*, *Edit comment…* (with the cursor in
   one of your comments), *Copy comment URL*, *Resolve thread* / *Unresolve thread*,
   *Expand* / *Collapse thread*, *Open thread file*. Resolving collapses the thread and
   marks it resolved; unresolving expands it again.
@@ -303,6 +315,8 @@ require('prs').setup({
 
 - Comments can be replied to, and yours edited, but not deleted; reviews can't be
   submitted yet. A conversation reply is a new comment: GitHub has no threads there.
+- Suggested changes are the ` ```suggestion ` blocks written in comments. Copilot's
+  *Suggested changeset* (its autofix) isn't shown: GitHub's API doesn't expose it.
 - Merging never deletes the branch. A closed PR can't be reopened from here.
 - Up to 100 review threads, comments and checks are loaded per PR.
 - Assignable users and labels are cached for the session; PRs are always re-fetched.
