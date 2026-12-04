@@ -86,8 +86,10 @@ function Builder:mark(row, col, opts)
 	table.insert(self.extmarks, { line = row, col = col, opts = opts })
 end
 
-function Builder:border(row, hl, text)
-	self:mark(row, 0, { virt_text = { { text or section_border(), hl } }, virt_text_pos = "inline", right_gravity = false })
+---@param tint string? background: inline virtual text at col 0 doesn't take the line's
+function Builder:border(row, hl, text, tint)
+	local groups = tint and { tint, hl } or hl
+	self:mark(row, 0, { virt_text = { { text or section_border(), groups } }, virt_text_pos = "inline", right_gravity = false })
 end
 
 ---@param chunks PrsChunk[]
@@ -106,10 +108,13 @@ function Builder:add(chunks, border_hl, box)
 	end
 	table.insert(self.lines, table.concat(text))
 	if border_hl then
-		self:border(row, border_hl, box and box.border)
+		self:border(row, border_hl, box and box.border, box and box.tint)
 	end
 	if box and box.tint then
-		self:mark(row, 0, { line_hl_group = box.tint })
+		-- Not `line_hl_group`: its background beats every other one on the line whatever
+		-- the priorities (a pill's). Under the chunks' highlights (default 4096), over the
+		-- treesitter ones (inline code's background).
+		self:mark(row, 0, { end_row = row + 1, end_col = 0, hl_group = box.tint, hl_eol = true, priority = 4095 })
 	end
 	return row
 end
@@ -478,10 +483,6 @@ local function add_thread(b, thread)
 		-- link and conceals its brackets.
 		{ "`" .. M.thread_location(thread) .. "`", thread.is_resolved and "Comment" or nil },
 	}, hl, box)
-	if box.tint then
-		-- Over the inline code's own background, which colorschemes often give one.
-		b:mark(header_row, 0, { end_col = #b.lines[header_row + 1], hl_group = box.tint })
-	end
 	b:mark(header_row, 4, { virt_text = { { "▾ ", hl } }, virt_text_pos = "inline" })
 	b:mark(header_row, 0, { virt_text = thread_tags(thread, false), virt_text_pos = "eol" })
 	b:mark(header_row, 0, { virt_lines = { { { "╭" .. rule, hl } } }, virt_lines_above = true })

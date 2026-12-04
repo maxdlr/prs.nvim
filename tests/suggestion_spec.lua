@@ -120,7 +120,7 @@ describe("suggested changes in the PR", function()
 
 	local function hl_of(layout, text)
 		for _, m in ipairs(marks_on(layout, text)) do
-			if m.opts.hl_group then
+			if m.opts.hl_group and not m.opts.hl_eol then
 				return m.opts.hl_group
 			end
 		end

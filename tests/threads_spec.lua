@@ -113,7 +113,7 @@ describe("thread rendering", function()
 			local found = { border = nil, dimmed = false }
 			for _, m in ipairs(layout.extmarks) do
 				if m.line == row and m.opts.virt_text_pos == "inline" then
-					found.border = m.opts.virt_text[1][2]
+					found.border = vim.inspect(m.opts.virt_text[1][2])
 				elseif m.line == row and m.opts.hl_group == "Comment" then
 					found.dimmed = true
 				end
@@ -154,9 +154,11 @@ describe("thread rendering", function()
 					below = below + 1
 				end
 			end
-			if m.opts.line_hl_group then
+			if m.opts.hl_eol and m.opts.hl_group then
 				tinted[m.line] = true
+				assert.is_true(m.opts.priority < 4096, "the tint must stay under pills' backgrounds")
 			end
+			assert.is_nil(m.opts.line_hl_group, "a line_hl_group background would hide every other one")
 			if m.opts.virt_text_pos == "inline" and m.col == 0 and m.opts.virt_text[1][1] == "│ " then
 				bordered[m.line] = true
 			end
@@ -175,8 +177,8 @@ describe("thread rendering", function()
 		local layout = render.layout(helpers.pr())
 		local function tint(row)
 			for _, m in ipairs(layout.extmarks) do
-				if m.line == row and m.opts.line_hl_group then
-					return m.opts.line_hl_group
+				if m.line == row and m.opts.hl_eol then
+					return m.opts.hl_group
 				end
 			end
 		end
@@ -187,8 +189,8 @@ describe("thread rendering", function()
 		local function tints(layout)
 			local found = {}
 			for _, m in ipairs(layout.extmarks) do
-				if m.opts.line_hl_group then
-					found[m.opts.line_hl_group] = true
+				if m.opts.hl_eol then
+					found[m.opts.hl_group] = true
 				end
 			end
 			return vim.tbl_keys(found)
