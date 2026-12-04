@@ -55,6 +55,23 @@ describe("menu.open", function()
 		assert.is_false(ran)
 	end)
 
+	it("hides explanation and separator rows when filtering, shows them again after", function()
+		menu.confirm("Merge #4", { "Your branch is left as it is." }, "Yes, merge", function() end)
+		local picker = helpers.picker(4)
+		local function visible(query, count)
+			picker.input:set(query)
+			picker:find({ refresh = false })
+			helpers.wait_for(function()
+				return #picker:items() == count
+			end, 2000)
+			return vim.tbl_map(function(i)
+				return i.menu_item.label
+			end, picker:items())
+		end
+		assert.same({ "Yes, merge" }, visible("y", 1))
+		assert.equals(4, #visible("", 4))
+	end)
+
 	it("calls on_cancel when closed without choosing", function()
 		local cancelled = false
 		menu.open("Test", { { label = "Go", action = function() end } }, {

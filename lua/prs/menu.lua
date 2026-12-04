@@ -65,7 +65,9 @@ function M.open(title, items, opts)
 	for i, item in ipairs(items) do
 		table.insert(picker_items, {
 			idx = i,
-			text = item.label .. " " .. (item.desc or ""),
+			-- Nothing to match in a separator or an explanation line: typing to filter
+			-- hides them instead of picking letters out of them.
+			text = item.action == false and "" or (item.label .. " " .. (item.desc or "")),
 			menu_item = item,
 		})
 	end
