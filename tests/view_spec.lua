@@ -37,9 +37,9 @@ describe("PR buffer", function()
 		notified, restore_notify = helpers.capture_notifications()
 		updates = {}
 		restore_api = helpers.stub(pr_api, {
-			fetch = function(_, _, callback)
+			fetch = function(_, number, callback)
 				vim.schedule(function()
-					callback(vim.deepcopy(current_pr), nil)
+					callback(vim.tbl_extend("force", vim.deepcopy(current_pr), { number = number }), nil)
 				end)
 			end,
 			update = function(repo, number, fields, callback)
@@ -56,6 +56,7 @@ describe("PR buffer", function()
 	end)
 
 	after_each(function()
+		vim.cmd("silent! only")
 		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 			if vim.api.nvim_buf_get_name(buf):match("^prs://") then
 				vim.api.nvim_buf_delete(buf, { force = true })
@@ -181,6 +182,104 @@ describe("PR buffer", function()
 		open()
 		assert.equals(session.buf, view.session().buf)
 		assert.same({ repo = "owner/repo", number = 7 }, view.last_viewed())
+	end)
+
+	it("opens in the window the cursor was in when asked, even if it moved during the fetch", function()
+		current_pr = helpers.pr()
+		local asked_from = vim.api.nvim_get_current_win()
+		vim.cmd("vsplit")
+		local other = vim.api.nvim_get_current_win()
+		vim.api.nvim_set_current_win(asked_from)
+		view.open("owner/repo", 7, { quiet = true })
+		vim.api.nvim_set_current_win(other)
+		helpers.wait_for(function()
+			return view.session() ~= nil
+		end)
+		local session = view.session()
+		assert.equals(asked_from, vim.api.nvim_get_current_win())
+		assert.equals(session.buf, vim.api.nvim_win_get_buf(asked_from))
+		assert.are_not.equals(session.buf, vim.api.nvim_win_get_buf(other))
+	end)
+
+	it("opens in a vertical split right of the window with split", function()
+		current_pr = helpers.pr()
+		local asked_from = vim.api.nvim_get_current_win()
+		local before = vim.api.nvim_win_get_buf(asked_from)
+		view.open("owner/repo", 7, { quiet = true, split = true })
+		helpers.wait_for(function()
+			return view.session() ~= nil
+		end)
+		local win = vim.api.nvim_get_current_win()
+		assert.are_not.equals(asked_from, win)
+		assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+		assert.is_true(vim.fn.win_screenpos(win)[2] > vim.fn.win_screenpos(asked_from)[2])
+		assert.equals(before, vim.api.nvim_win_get_buf(asked_from))
+	end)
+
+	describe("on a PR link", function()
+		local function on_link()
+			local session = open(helpers.pr({ body = "See https://github.com/owner/repo/pull/9 too" }))
+			local row = helpers.find_row(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), "pull/9")
+			vim.api.nvim_win_set_cursor(0, { row + 1, 10 })
+			return session
+		end
+		local function keys(str)
+			vim.api.nvim_feedkeys(str, "xt", false)
+		end
+		local function shown()
+			return helpers.wait_for(function()
+				return vim.api.nvim_buf_get_name(0) == "prs://owner/repo/9"
+			end)
+		end
+
+		it("gb opens the linked PR in a split to the right", function()
+			on_link()
+			local from = vim.api.nvim_get_current_win()
+			keys("gb")
+			assert.is_true(shown())
+			assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+			assert.is_true(vim.fn.win_screenpos(0)[2] > vim.fn.win_screenpos(from)[2])
+			assert.equals("prs://owner/repo/7", vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(from)))
+		end)
+
+		it("gB opens the linked PR in the same window", function()
+			on_link()
+			local from = vim.api.nvim_get_current_win()
+			keys("gB")
+			assert.is_true(shown())
+			assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
+			assert.equals(from, vim.api.nvim_get_current_win())
+		end)
+
+		it("says so off a PR link", function()
+			open()
+			vim.api.nvim_win_set_cursor(0, { 1, 0 })
+			keys("gb")
+			assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
+			assert.equals("no PR link under cursor", notified[#notified].message)
+		end)
+	end)
+
+	it("keeps the cursor on the comment it was on when a refresh adds lines above it", function()
+		local session = open()
+		local lines = vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)
+		vim.api.nvim_win_set_cursor(0, { helpers.find_row(lines, "Looks good") + 1, 4 })
+		current_pr = helpers.pr()
+		table.insert(current_pr.threads[1].comments, {
+			id = "PRRC_3",
+			type = "review_comment",
+			mine = true,
+			author = "max",
+			body = "Because\nof\nreasons",
+			raw_body = "Because\nof\nreasons",
+			created_at = "2026-01-03T00:00:00Z",
+		})
+		view.refresh(session, { quiet = true })
+		helpers.wait_for(function()
+			return helpers.find_row(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), "reasons") ~= nil
+		end)
+		assert.equals("Looks good", vim.api.nvim_get_current_line())
+		assert.equals(4, vim.api.nvim_win_get_cursor(0)[2])
 	end)
 
 	it("parses its buffer names", function()

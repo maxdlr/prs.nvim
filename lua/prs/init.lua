@@ -38,6 +38,22 @@ function M.view(number, repo)
 	end)
 end
 
+---Opens the PR linked under the cursor in a PR buffer. Safe in an `expr` mapping, so
+---it can back mappings in any buffer.
+---@param opts { split: boolean? }? split: in a vertical split right of the current window
+---@return boolean false when the cursor isn't on a PR link
+function M.open_link(opts)
+	local repo, number = require("prs.hover").pr_under_cursor()
+	if not repo then
+		return false
+	end
+	local win = vim.api.nvim_get_current_win()
+	vim.schedule(function()
+		require("prs.view").open(repo, number, { win = win, split = (opts or {}).split })
+	end)
+	return true
+end
+
 ---@param name string? a `lists` entry name, defaults to the first
 function M.list(name)
 	require("prs.list").open(name)

@@ -84,11 +84,22 @@ function M.clean(body)
 	end
 	body = body:gsub("<!%-%-.-%-%->", "")
 	local lines, flags = {}, {}
+	-- Code is kept as written: `<div>` in a suggestion is code, not markup.
+	local fence
 	for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
+		local marker = line:match("^%s*(```+)")
 		-- Link definitions GitHub never displays (`[vc]: #data`). Ones pointing at a URL
 		-- stay: a `[text][ref]` may use them.
 		local hidden = line:match("^%s*%[[^%]]+%]:%s*%S") and not line:match("^%s*%[[^%]]+%]:%s*<?https?://")
-		if not hidden then
+		if fence then
+			table.insert(lines, line)
+			if marker and #marker >= #fence and line:match("^%s*`+%s*$") then
+				fence = nil
+			end
+		elseif marker then
+			fence = marker
+			table.insert(lines, line)
+		elseif not hidden then
 			local flag = style.severity(line:match('alt="(%a+) severity"'))
 			if flag then
 				line = line:gsub("<picture>.-</picture>%s*", "", 1)

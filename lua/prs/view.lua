@@ -149,6 +149,84 @@ local function apply_folds(session)
 end
 
 ---@param session PrsSession
+---@param section table
+---@return integer? row
+local function section_row(session, section)
+	local pos = vim.api.nvim_buf_get_extmark_by_id(session.buf, M.SECTION_NS, section.mark, {})
+	return pos[1]
+end
+
+---@param section table
+---@return string identifies the section across renders
+local function section_key(section)
+	if section.comment and section.comment.id then
+		return "comment:" .. section.comment.id
+	end
+	if section.thread then
+		return "thread:" .. section.thread.id
+	end
+	return section.field and ("meta:" .. section.field) or section.kind
+end
+
+---@class PrsCursorAnchor
+---@field win integer
+---@field key string? the section the cursor is in
+---@field offset integer rows below that section's start
+---@field row integer 0-based, used when the section is gone
+---@field col integer
+
+-- A re-render moves text around (a reply grows its thread, a refresh re-sorts the
+-- threads): cursors are kept relative to their section, not to a row number.
+---@param session PrsSession
+---@return PrsCursorAnchor[]
+local function anchor_cursors(session)
+	local anchors = {}
+	for _, win in ipairs(vim.fn.win_findbuf(session.buf)) do
+		local pos = vim.api.nvim_win_get_cursor(win)
+		local anchor = { win = win, row = pos[1] - 1, col = pos[2], offset = 0 }
+		for _, section in ipairs(session.sections or {}) do
+			local start = section_row(session, section)
+			if start and start <= anchor.row then
+				anchor.key, anchor.offset = section_key(section), anchor.row - start
+			end
+		end
+		table.insert(anchors, anchor)
+	end
+	return anchors
+end
+
+---@param session PrsSession
+---@param anchors PrsCursorAnchor[]
+local function restore_cursors(session, anchors)
+	local buf = session.buf
+	local line_count = vim.api.nvim_buf_line_count(buf)
+	local spans = {}
+	for i, section in ipairs(session.sections) do
+		local next_section = session.sections[i + 1]
+		spans[section_key(section)] = {
+			start = section_row(session, section),
+			last = next_section and section_row(session, next_section) - 1 or line_count - 1,
+		}
+	end
+	for _, anchor in ipairs(anchors) do
+		if vim.api.nvim_win_is_valid(anchor.win) and vim.api.nvim_win_get_buf(anchor.win) == buf then
+			local span = anchor.key and spans[anchor.key]
+			local row = span and math.min(span.start + anchor.offset, span.last) or anchor.row
+			row = math.max(0, math.min(row, line_count - 1))
+			-- Inside a thread that just collapsed: onto its fold line.
+			vim.api.nvim_win_call(anchor.win, function()
+				local fold_start = vim.fn.foldclosed(row + 1)
+				if fold_start ~= -1 then
+					row = fold_start - 1
+				end
+			end)
+			local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+			pcall(vim.api.nvim_win_set_cursor, anchor.win, { row + 1, math.min(anchor.col, #line) })
+		end
+	end
+end
+
+---@param session PrsSession
 ---@param pr PrsPullRequest
 ---@param opts { values: table<string, string>?, preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean?, capture: boolean? }?
 ---  values: buffer text per field, overriding the PR's values.
@@ -176,7 +254,7 @@ local function render_into(session, pr, opts)
 	end
 
 	local layout = render.layout(pr, { editable = true, values = values })
-	local row, col = current_cursor(session)
+	local anchors = anchor_cursors(session)
 
 	session.rendering = true
 	vim.bo[buf].modifiable = true
@@ -218,13 +296,7 @@ local function render_into(session, pr, opts)
 	apply_folds(session)
 	session.static = regions.static_text(buf, session.regions)
 	regions.decorate(buf, session.regions)
-
-	if row then
-		local line_count = vim.api.nvim_buf_line_count(buf)
-		row = math.min(row, line_count - 1)
-		local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
-		pcall(vim.api.nvim_win_set_cursor, 0, { row + 1, math.min(col, #line) })
-	end
+	restore_cursors(session, anchors)
 
 	session.tick = vim.api.nvim_buf_get_changedtick(buf)
 	session.line_count = vim.api.nvim_buf_line_count(buf)
@@ -310,14 +382,6 @@ function on_change(session)
 	session.line_count = line_count
 	regions.decorate(session.buf, session.regions)
 	autosave.changed(session)
-end
-
----@param session PrsSession
----@param section table
----@return integer? row
-local function section_row(session, section)
-	local pos = vim.api.nvim_buf_get_extmark_by_id(session.buf, M.SECTION_NS, section.mark, {})
-	return pos[1]
 end
 
 ---@return integer? win A window showing the session's buffer, the current one first
@@ -451,24 +515,14 @@ local function jump_thread(session, direction)
 	notify.notify("Threads", direction > 0 and "no next thread" or "no previous thread", vim.log.levels.INFO)
 end
 
--- From the PR already loaded, without fetching. With `thread_id`, the cursor lands on
--- that thread's header.
+-- From the PR already loaded, without fetching.
 ---@param session PrsSession
----@param thread_id string?
 ---@param opts { capture: boolean? }?
-function M.rerender(session, thread_id, opts)
+function M.rerender(session, opts)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
 	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true, capture = (opts or {}).capture })
-	if not thread_id or vim.api.nvim_get_current_buf() ~= session.buf then
-		return
-	end
-	for _, section in ipairs(session.sections) do
-		if section.kind == "thread" and section.thread.id == thread_id then
-			pcall(vim.api.nvim_win_set_cursor, 0, { section_row(session, section) + 1, 0 })
-		end
-	end
 end
 
 ---@param session PrsSession
@@ -557,6 +611,16 @@ local function set_keymaps(session)
 		end
 		vim.ui.open(url)
 	end, "Open URL under cursor")
+
+	local function open_link(split)
+		return function()
+			if not require("prs").open_link({ split = split }) then
+				notify.notify("No PR Link", "no PR link under cursor", vim.log.levels.INFO)
+			end
+		end
+	end
+	map("n", "gb", open_link(true), "Open the linked PR in a split to the right")
+	map("n", "gB", open_link(false), "Open the linked PR in this window")
 
 	map("n", "K", function()
 		return require("prs.hover").at_cursor() and "" or "K"
@@ -739,12 +803,33 @@ local function create_session(pr, buf)
 	return session
 end
 
+---@param session PrsSession
+---@param win integer
+---@param split boolean
+local function show(session, win, split)
+	if not vim.api.nvim_win_is_valid(win) then
+		win = vim.api.nvim_get_current_win()
+	end
+	if split then
+		vim.api.nvim_open_win(session.buf, true, { split = "right", win = win })
+		return
+	end
+	if vim.api.nvim_win_get_buf(win) ~= session.buf then
+		vim.api.nvim_win_set_buf(win, session.buf)
+	end
+	vim.api.nvim_set_current_win(win)
+end
+
 ---@param repo string owner/name
 ---@param number integer
----@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean? }?
+---@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean?, win: integer?, split: boolean? }?
+---  win: where to show it, defaults to the current window as of this call (the fetch
+---    is async: the cursor may have moved by the time it's back).
+---  split: in a new vertical split, right of `win`.
 function M.open(repo, number, opts)
 	opts = opts or {}
 	number = tonumber(number) --[[@as integer]]
+	local win = opts.win or vim.api.nvim_get_current_win()
 	if not opts.quiet then
 		notify.notify("Loading", string.format("fetching %s#%d…", repo, number), vim.log.levels.INFO, { id = "prs_loading" })
 	end
@@ -768,9 +853,7 @@ function M.open(repo, number, opts)
 			session = create_session(pr, opts.buf)
 		end
 
-		if vim.api.nvim_get_current_buf() ~= session.buf then
-			vim.api.nvim_set_current_buf(session.buf)
-		end
+		show(session, win, opts.split == true)
 		update_gate(session)
 		if opts.focus_field then
 			M.focus_field(session, opts.focus_field)

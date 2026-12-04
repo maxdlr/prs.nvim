@@ -10,6 +10,11 @@ local M = {}
 ---@field desc string? dimmed, after the label
 ---@field action fun()|false false: a separator / heading row
 
+-- For every picker's `main`. On close, snacks focuses its "main" window, which by
+-- default skips non-file buffers: from a PR buffer (acwrite) focus would land in another
+-- window, and what the action opens or moves would happen there.
+M.MAIN = { current = true }
+
 -- The list's sign/prefix gutter plus breathing room.
 local PAD_X = 8
 -- Prompt line, its separator, one spare row.
@@ -85,6 +90,7 @@ function M.open(title, items, opts)
 	local confirmed = false
 	Snacks.picker.pick({
 		source = "prs_menu",
+		main = M.MAIN,
 		title = title,
 		items = picker_items,
 		layout = M.fit_layout(title, vim.tbl_map(function(item)
@@ -173,6 +179,7 @@ function M.choose(title, choices, opts, on_done)
 	local full_title = title .. (opts.multi and "  <Tab> toggle · <CR> apply" or "")
 	Snacks.picker.pick({
 		source = "prs_choose",
+		main = M.MAIN,
 		title = full_title,
 		items = items,
 		layout = M.fit_layout(full_title, vim.tbl_map(function(item)

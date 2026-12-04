@@ -1,6 +1,7 @@
 local gh = require("prs.gh")
 local markup = require("prs.markup")
 local style = require("prs.style")
+local suggestion = require("prs.suggestion")
 
 local M = {}
 
@@ -11,7 +12,7 @@ local M = {}
 ---@field type PrsCommentType
 ---@field mine boolean written by the viewer
 ---@field author string
----@field body string cleaned for display (markup.clean)
+---@field body string cleaned for display (markup.clean), suggestions as diffs
 ---@field raw_body string as written, what an edit starts from
 ---@field created_at string
 ---@field url string?
@@ -19,6 +20,7 @@ local M = {}
 ---@field diff_hunk string?
 ---@field severity PrsSeverity? Copilot review comments only
 ---@field flags table<integer, PrsSeverity>? body line index -> severity, from Copilot's review overview
+---@field suggestions PrsSuggestion[]? review comments only
 
 ---@class PrsThread
 ---@field id string
@@ -219,6 +221,19 @@ local function normalize_conversation(raw)
 	return comments
 end
 
+---What a thread's suggestions replace. Suggestions only exist on the head side; the hunk
+---is GitHub's as of the comment, so it's the original range that ends it.
+---@param t table GraphQL review thread
+---@return string[]?
+local function commented_lines(t, diff_hunk)
+	if (t.diffSide or "RIGHT") ~= "RIGHT" or diff_hunk == "" then
+		return nil
+	end
+	local last, first = t.originalLine, t.originalStartLine
+	local count = (last and first) and (last - first + 1) or 1
+	return suggestion.commented_lines(diff_hunk, count)
+end
+
 ---@return PrsThread[]
 local function normalize_threads(raw)
 	local threads = {}
@@ -231,6 +246,11 @@ local function normalize_threads(raw)
 			comment.flags = nil
 			table.insert(comments, comment)
 		end
+		local diff_hunk = markup.normalize_text(comments[1] and comments[1].diff_hunk or "")
+		local original = commented_lines(t, diff_hunk)
+		for _, comment in ipairs(comments) do
+			comment.body, comment.suggestions = suggestion.render(comment.body, original)
+		end
 		table.insert(threads, {
 			id = t.id,
 			path = t.path,
@@ -240,7 +260,7 @@ local function normalize_threads(raw)
 			is_resolved = t.isResolved == true,
 			is_outdated = t.isOutdated == true,
 			diff_side = t.diffSide or "RIGHT",
-			diff_hunk = markup.normalize_text(comments[1] and comments[1].diff_hunk or ""),
+			diff_hunk = diff_hunk,
 			severity = severity,
 			comments = comments,
 		})

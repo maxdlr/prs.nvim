@@ -58,6 +58,7 @@ M.ICONS = {
 	snapshot = "\239\128\176", -- nf-fa-camera, U+F030
 	local_file = "\239\133\155", -- nf-fa-file, U+F15B
 	copilot = "\239\146\184", -- nf-oct-copilot, U+F4B8
+	suggestion = "\239\144\128", -- nf-oct-light_bulb, U+F400
 }
 
 M.PR_STATES = {
@@ -135,6 +136,9 @@ function M.thread(thread)
 end
 
 ---@alias PrsSeverity 'low'|'medium'|'high'
+
+---Labels a suggested change's diff in a review comment.
+M.SUGGESTION = { text = M.ICONS.suggestion .. " Suggested change", color = M.COLORS.blue }
 
 ---Copilot's review comment severities, colored like GitHub's.
 M.SEVERITIES = {

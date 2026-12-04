@@ -243,7 +243,7 @@ function M.set_resolved(session, thread, resolved)
 			end
 		end
 		session.expanded[thread.id] = nil
-		view().rerender(session, thread.id, { capture = false })
+		view().rerender(session, { capture = false })
 		local location = render.thread_location(thread)
 		notify.notify("Thread", location .. (is_resolved and " resolved" or " reopened"), vim.log.levels.INFO)
 	end)

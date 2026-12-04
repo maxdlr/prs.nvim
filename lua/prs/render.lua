@@ -426,12 +426,21 @@ end
 local function add_comment_body(b, comment, border_hl, box)
 	local lines = vim.split(comment.body, "\n", { plain = true })
 	local tables = markup.tables(lines)
+	local suggestion_rows = {}
+	for _, s in ipairs(comment.suggestions or {}) do
+		suggestion_rows[s.row] = true
+	end
 	for i, line in ipairs(lines) do
 		local row = b:add(tables[i] or { { line } }, border_hl, box)
 		local flag = comment.flags and comment.flags[i]
 		if flag then
 			-- After the list bullet, where GitHub draws its badge.
 			add_severity_pill(b, row, #(line:match("^%s*[-*+] ") or ""), flag, { after = " " })
+		end
+		if suggestion_rows[i] then
+			local pill = ui.pill(style.SUGGESTION.text, style.SUGGESTION.color)
+			table.insert(pill, 1, { "  " })
+			b:mark(row, 0, { virt_text = pill, virt_text_pos = "eol" })
 		end
 	end
 end

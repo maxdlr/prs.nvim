@@ -30,6 +30,7 @@ local function with_current_pr(fn)
 end
 
 function M.create()
+	local win = vim.api.nvim_get_current_win()
 	context.repo(function(repo, err)
 		if err then
 			notify.error(err)
@@ -61,7 +62,7 @@ function M.create()
 					-- `a pull request for branch "x" into branch "main" already exists:`
 					if create_err.message:match("already exists") then
 						notify.notify("Create", "PR already exists, opening it", vim.log.levels.INFO)
-						M.view()
+						M.view(win)
 						return
 					end
 					notify.error(create_err)
@@ -70,22 +71,25 @@ function M.create()
 				local number = tonumber((stdout or ""):match("/pull/(%d+)"))
 				notify.notify("Created", vim.trim(stdout or ""), vim.log.levels.INFO)
 				if number then
-					view().open(repo.name, number)
+					view().open(repo.name, number, { win = win })
 				else
-					M.view()
+					M.view(win)
 				end
 			end)
 		end)
 	end)
 end
 
-function M.view()
+---@param win integer? where to open it, defaults to the current window as of this call
+function M.view(win)
+	win = win or vim.api.nvim_get_current_win()
 	with_current_pr(function(current)
-		view().open(current.repo.name, current.number)
+		view().open(current.repo.name, current.number, { win = win })
 	end)
 end
 
 function M.find()
+	local win = vim.api.nvim_get_current_win()
 	context.repo(function(repo, err)
 		if err then
 			notify.error(err)
@@ -94,7 +98,7 @@ function M.find()
 		vim.ui.input({ prompt = "PR number: " }, function(input)
 			local number = tonumber(vim.trim(input or ""):match("^#?(%d+)$"))
 			if number then
-				view().open(repo.name, number)
+				view().open(repo.name, number, { win = win })
 			elseif input and input ~= "" then
 				notify.notify("Find", "not a PR number: " .. input, vim.log.levels.WARN)
 			end

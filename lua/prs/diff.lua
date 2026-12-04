@@ -1,5 +1,6 @@
 local files = require("prs.files")
 local markup = require("prs.markup")
+local menu = require("prs.menu")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local style = require("prs.style")
@@ -252,6 +253,7 @@ function M.show(pr, hunks)
 
 	local picker = Snacks.picker.pick({
 		source = "prs_diff",
+		main = menu.MAIN,
 		title = string.format("#%d  %s  ·  <CR> open · <C-b> browser · <C-y> copy path", pr.number, pr.title),
 		items = items,
 		sort = { fields = { "score:desc", "idx" } },

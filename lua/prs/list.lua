@@ -1,5 +1,6 @@
 local config = require("prs.config")
 local context = require("prs.context")
+local menu = require("prs.menu")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -101,6 +102,7 @@ function M.open(name)
 				end
 				Snacks.picker.pick({
 					source = "prs_list",
+					main = menu.MAIN,
 					title = string.format("%s · %s", list.name, repo.name),
 					items = items,
 					sort = { fields = { "score:desc", "idx" } },

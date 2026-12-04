@@ -79,7 +79,17 @@ vim.keymap.set('n', '<leader>gd', function() require('prs').diff() end, { desc =
 | **Open** / **Url**          | The current branch's PR in the browser / its URL to the clipboard.                                                                                                       |
 | **Open repo**               | The repo in the browser.                                                                                                                                                 |
 
-Lists open into a picker with a preview; `<CR>` opens the PR buffer.
+Lists open into a picker with a preview; `<CR>` opens the PR buffer. A PR buffer opens
+in the window the cursor was in when you asked for it, even if you moved while it was
+loading.
+
+`gb` / `gB` work in any buffer too, by mapping `open_link` (it returns `false` off a PR
+link, so it can fall back to another mapping):
+
+```lua
+vim.keymap.set('n', 'gb', function() require('prs').open_link({ split = true }) end)
+vim.keymap.set('n', 'gB', function() require('prs').open_link() end)
+```
 
 ### PR buffer
 
@@ -112,6 +122,8 @@ https://github.com/owner/repo/pull/42
 | `gf`      | On a thread: open its file at its line. Elsewhere: the usual `gf`. |
 | `za`      | On a thread (header or anywhere in it): expand / collapse it        |
 | `go`      | Open the URL under the cursor                                       |
+| `gb`      | On a PR link: open that PR in a vertical split to the right          |
+| `gB`      | On a PR link: open that PR in this window                            |
 | `K`       | On a PR link: that PR's state, branches, checks, reviewers, labels and the start of its description, in a float (`K` again to enter it). Elsewhere: the usual `K`. |
 | `:w`      | Save pending edits now                                              |
 
@@ -131,7 +143,13 @@ expanded.
 
 **Comments** are shown as readable markdown: the HTML bots and GitHub put in them
 (badges, avatars, hidden data, `<details>`) is reduced to its text, and links to
-markdown links, which show as just their text (`style.conceal`).
+markdown links, which show as just their text (`style.conceal`). Code blocks are left
+as written.
+
+**Suggested changes** (the ` ```suggestion ` blocks GitHub lets you apply, Copilot's
+included) show as a diff labelled *Suggested change*: the lines the comment is on as
+`-`, the suggestion as `+`. A suggestion on the base side of the diff shows only its
+`+` lines. The diff picker's preview shows them the same way.
 
 **Copilot reviews.** Copilot's review comments carry its severity flag as a pill
 (`Low` blue, `Medium` orange, `High` red, after the Copilot icon): on each of its comments, and on the
@@ -146,7 +164,10 @@ reviewer's handle, their own actions lead the menu. On the title, the descriptio
 metadata row, the matching PR action moves to the top: *Reviewers* on the reviewers
 row, *Labels* on the labels row, *Base branch*, *Checkout* and *Diff* on the first
 row, *Checks* and *Merge…* on the checks row, *Open in browser* and *Copy URL* on the
-URL. Everything else stays in its usual place.
+URL. Everything else stays in its usual place. After an action reloads the buffer, the
+cursor stays on what it was on (the same comment, thread or row), even when the text
+above it changed. If that's inside a thread that just collapsed, it goes to the
+thread's folded line.
 
 - On a thread (collapsed or expanded): *Reply…*, *Edit comment…* (with the cursor in
   one of your comments), *Copy comment URL*, *Resolve thread* / *Unresolve thread*,
