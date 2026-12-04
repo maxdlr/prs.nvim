@@ -102,6 +102,18 @@ describe("the <CR> menu follows the cursor", function()
 		assert.equals("Reviewers", labels()[1])
 	end)
 
+	it("offers to apply a suggestion first, on its comment or its thread's header", function()
+		session.pr.threads[1].comments[1].suggestions = {
+			{ row = 1, original = { "x" }, context = {}, replacement = { "y" } },
+		}
+		goto_text("Why b?")
+		assert.equals("Apply suggestion", labels()[1])
+		goto_text("src/a.lua:12")
+		assert.equals("Apply suggestion", labels()[1])
+		goto_text("Done")
+		assert.equals(0, count(labels(), "Apply suggestion"))
+	end)
+
 	it("offers to copy the URL of the comment under the cursor", function()
 		goto_text("Why b?")
 		local items = actions.items(session)

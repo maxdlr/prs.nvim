@@ -224,7 +224,7 @@ end
 ---What a thread's suggestions replace. Suggestions only exist on the head side; the hunk
 ---is GitHub's as of the comment, so it's the original range that ends it.
 ---@param t table GraphQL review thread
----@return string[]?
+---@return PrsCommentedLines?
 local function commented_lines(t, diff_hunk)
 	if (t.diffSide or "RIGHT") ~= "RIGHT" or diff_hunk == "" then
 		return nil
@@ -247,9 +247,9 @@ local function normalize_threads(raw)
 			table.insert(comments, comment)
 		end
 		local diff_hunk = markup.normalize_text(comments[1] and comments[1].diff_hunk or "")
-		local original = commented_lines(t, diff_hunk)
+		local commented = commented_lines(t, diff_hunk)
 		for _, comment in ipairs(comments) do
-			comment.body, comment.suggestions = suggestion.render(comment.body, original)
+			comment.body, comment.suggestions = suggestion.render(comment.body, commented)
 		end
 		table.insert(threads, {
 			id = t.id,

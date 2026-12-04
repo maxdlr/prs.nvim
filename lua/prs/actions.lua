@@ -286,6 +286,34 @@ local function comment_actions(session, comment, thread)
 	return items
 end
 
+---The suggestions of the comment under the cursor, else of the whole thread (on its
+---header).
+---@param session PrsSession
+---@param thread PrsThread
+---@param comment PrsComment?
+---@return PrsMenuItem[]
+local function suggestion_items(session, thread, comment)
+	local found = {}
+	for _, c in ipairs(comment and { comment } or thread.comments) do
+		for _, s in ipairs(c.suggestions or {}) do
+			table.insert(found, { comment = c, suggestion = s })
+		end
+	end
+	local items = {}
+	for i, entry in ipairs(found) do
+		table.insert(items, {
+			icon = style.ICONS.suggestion,
+			label = "Apply suggestion" .. (#found > 1 and (" " .. i) or ""),
+			color = style.SUGGESTION.color,
+			desc = "@" .. entry.comment.author .. " · to the local file, unsaved",
+			action = function()
+				require("prs.apply").apply(session.pr, thread, entry.suggestion)
+			end,
+		})
+	end
+	return items
+end
+
 ---@param session PrsSession
 ---@param thread PrsThread
 ---@param comment PrsComment? the thread's comment under the cursor
@@ -293,7 +321,8 @@ end
 local function thread_items(session, thread, comment)
 	view().capture_folds(session)
 	local collapsed = render.thread_collapsed(thread, session.expanded)
-	local items = {
+	local items = suggestion_items(session, thread, comment)
+	vim.list_extend(items, {
 		{
 			icon = style.ICONS.reply,
 			label = "Reply…",
@@ -303,7 +332,7 @@ local function thread_items(session, thread, comment)
 				comments.reply_to_thread(session, thread)
 			end,
 		},
-	}
+	})
 	vim.list_extend(items, comment_actions(session, comment, thread))
 	vim.list_extend(items, {
 		{

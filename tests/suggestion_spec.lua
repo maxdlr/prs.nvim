@@ -14,22 +14,25 @@ local HUNK = table.concat({
 }, "\n")
 
 describe("suggestion.commented_lines", function()
-	it("takes the head-side lines that end the hunk", function()
-		assert.same({ "local c = 3" }, suggestion.commented_lines(HUNK, 1))
-		assert.same({ "local a = 1", "local b = 2", "local c = 3" }, suggestion.commented_lines(HUNK, 3))
-		assert.same({ "local a = 1", "local b = 2", "local c = 3" }, suggestion.commented_lines(HUNK, 9))
+	it("takes the head-side lines that end the hunk, and the ones above as context", function()
+		assert.same({ original = { "local c = 3" }, context = { "local a = 1", "local b = 2" } }, suggestion.commented_lines(HUNK, 1))
+		assert.same({ original = { "local b = 2", "local c = 3" }, context = { "local a = 1" } }, suggestion.commented_lines(HUNK, 2))
+		assert.same({ original = { "local a = 1", "local b = 2", "local c = 3" }, context = {} }, suggestion.commented_lines(HUNK, 9))
 	end)
 end)
 
 describe("suggestion.render", function()
 	it("turns a suggestion block into a diff of the commented lines against it", function()
-		local body, suggestions = suggestion.render("Use a constant:\n```suggestion\nlocal c = C\n```\nThanks", { "local c = 3" })
+		local commented = { original = { "local c = 3" }, context = { "local b = 2" } }
+		local body, suggestions = suggestion.render("Use a constant:\n```suggestion\nlocal c = C\n```\nThanks", commented)
 		assert.equals("Use a constant:\n```diff\n-local c = 3\n+local c = C\n```\nThanks", body)
-		assert.same({ { row = 2, original = { "local c = 3" }, replacement = { "local c = C" } } }, suggestions)
+		assert.same({
+			{ row = 2, original = { "local c = 3" }, context = { "local b = 2" }, replacement = { "local c = C" } },
+		}, suggestions)
 	end)
 
 	it("shows a suggestion that deletes the lines as only '-' lines", function()
-		local body = suggestion.render("```suggestion\n```", { "a", "b" })
+		local body = suggestion.render("```suggestion\n```", { original = { "a", "b" }, context = {} })
 		assert.equals("```diff\n-a\n-b\n```", body)
 	end)
 
@@ -39,14 +42,14 @@ describe("suggestion.render", function()
 	end)
 
 	it("keeps longer fences, so the suggestion can contain backticks", function()
-		local body, suggestions = suggestion.render("````suggestion\n```lua\n```\n````", { "x" })
+		local body, suggestions = suggestion.render("````suggestion\n```lua\n```\n````", { original = { "x" }, context = {} })
 		assert.equals("````diff\n-x\n+```lua\n+```\n````", body)
 		assert.same({ "```lua", "```" }, suggestions[1].replacement)
 	end)
 
 	it("leaves other code blocks and an unclosed suggestion alone", function()
 		local text = "```lua\nx\n```\n```suggestion\ny"
-		local body, suggestions = suggestion.render(text, { "z" })
+		local body, suggestions = suggestion.render(text, { original = { "z" }, context = {} })
 		assert.equals(text, body)
 		assert.is_nil(suggestions)
 	end)
@@ -124,5 +127,158 @@ describe("suggested changes in the PR", function()
 			end
 		end
 		assert.is_true(labelled)
+	end)
+end)
+
+describe("suggestion.locate", function()
+	local FILE = { "local M = {}", "local a = 1", "local b = 2", "local c = 3", "return M" }
+	local S = { original = { "local c = 3" }, context = { "local a = 1", "local b = 2" }, replacement = { "local c = C" } }
+
+	it("finds the lines where the thread says", function()
+		assert.equals(4, suggestion.locate(FILE, S, 4))
+	end)
+
+	it("finds them where they moved, when they're in one place only", function()
+		local moved = vim.list_extend({ "-- new", "-- lines" }, FILE)
+		assert.equals(6, suggestion.locate(moved, S, 4))
+	end)
+
+	it("checks the lines above too, so a common line isn't matched just anywhere", function()
+		local s = { original = { "end" }, context = { "  x()" }, replacement = { "end -- x" } }
+		local lines = { "if a then", "  y()", "end", "if b then", "  x()", "end" }
+		assert.equals(6, suggestion.locate(lines, s, 3))
+	end)
+
+	it("refuses when the lines are in several places, none where expected", function()
+		local twice = vim.list_extend(vim.deepcopy(FILE), FILE)
+		local start, reason = suggestion.locate(twice, S, 2)
+		assert.is_nil(start)
+		assert.equals("its lines are in 2 places, not at line 2", reason)
+		assert.equals(9, suggestion.locate(twice, S, 9))
+	end)
+
+	it("refuses when the lines changed, and says when it's already applied", function()
+		local changed = vim.deepcopy(FILE)
+		changed[4] = "local c = 4"
+		assert.same({ nil, "the lines it replaces aren't in the file anymore" }, { suggestion.locate(changed, S, 4) })
+		changed[4] = "local c = C"
+		assert.same({ nil, "it's already applied" }, { suggestion.locate(changed, S, 4) })
+	end)
+
+	it("refuses a suggestion whose lines are unknown", function()
+		local s = { context = {}, replacement = { "y" } }
+		assert.same({ nil, "it's on the base side of the diff" }, { suggestion.locate(FILE, s, 4) })
+	end)
+end)
+
+describe("applying a suggestion", function()
+	local apply = require("prs.apply")
+	local files = require("prs.files")
+	local root, path, restores, notified, checked_out
+
+	local S = {
+		original = { "local c = 3" },
+		context = { "local a = 1", "local b = 2" },
+		replacement = { "local c = 30", "local d = 4" },
+	}
+	local FILE = { "local M = {}", "local a = 1", "local b = 2", "local c = 3", "return M" }
+
+	local function thread(overrides)
+		return vim.tbl_extend("force", { id = "T", path = "a.lua", line = 4, is_outdated = false, comments = {} }, overrides or {})
+	end
+
+	local function file_buf()
+		local buf = vim.fn.bufnr(path)
+		return buf ~= -1 and buf or nil
+	end
+
+	before_each(function()
+		helpers.setup()
+		root = vim.fn.tempname()
+		vim.fn.mkdir(root, "p")
+		path = root .. "/a.lua"
+		vim.fn.writefile(FILE, path)
+		checked_out = 0
+		local restore_notify
+		notified, restore_notify = helpers.capture_notifications()
+		restores = {
+			restore_notify,
+			helpers.stub(files, {
+				with_checkout = function(_, on_ready)
+					checked_out = checked_out + 1
+					on_ready(root)
+				end,
+			}),
+		}
+	end)
+
+	after_each(function()
+		local buf = file_buf()
+		if buf then
+			vim.api.nvim_buf_delete(buf, { force = true })
+		end
+		vim.fn.delete(root, "rf")
+		for i = #restores, 1, -1 do
+			restores[i]()
+		end
+	end)
+
+	it("replaces the lines in the file's buffer, unsaved, and shows it there", function()
+		apply.apply(helpers.pr(), thread(), S)
+		local buf = file_buf()
+		assert.equals(buf, vim.api.nvim_get_current_buf())
+		assert.same(
+			{ "local M = {}", "local a = 1", "local b = 2", "local c = 30", "local d = 4", "return M" },
+			vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		)
+		assert.is_true(vim.bo[buf].modified)
+		assert.same(FILE, vim.fn.readfile(path))
+		assert.equals(4, vim.api.nvim_win_get_cursor(0)[1])
+		assert.equals("a.lua:4, unsaved: review it, then :w", notified[#notified].message)
+		vim.cmd("silent undo")
+		assert.same(FILE, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+	end)
+
+	it("applies on top of the buffer's unsaved edits, where the lines moved", function()
+		local buf = vim.fn.bufadd(path)
+		vim.fn.bufload(buf)
+		vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- local", "-- edit" })
+		apply.apply(helpers.pr(), thread(), S)
+		assert.same({ "local c = 30", "local d = 4" }, vim.api.nvim_buf_get_lines(buf, 5, 7, false))
+		assert.equals("-- local", vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1])
+		assert.equals("a.lua:4 (found at line 6), unsaved: review it, then :w", notified[#notified].message)
+	end)
+
+	it("changes nothing when the lines aren't found, and stays where it is", function()
+		vim.fn.writefile({ "local a = 1", "local b = 2", "local c = 99" }, path)
+		local before = vim.api.nvim_get_current_buf()
+		apply.apply(helpers.pr(), thread({ line = 3 }), S)
+		assert.equals(before, vim.api.nvim_get_current_buf())
+		assert.same({ "local a = 1", "local b = 2", "local c = 99" }, vim.api.nvim_buf_get_lines(file_buf(), 0, -1, false))
+		assert.is_false(vim.bo[file_buf()].modified)
+		assert.equals(
+			"a.lua:3: not applied, the lines it replaces aren't in the file anymore",
+			notified[#notified].message
+		)
+	end)
+
+	it("says it's already applied when applied twice", function()
+		apply.apply(helpers.pr(), thread(), S)
+		apply.apply(helpers.pr(), thread(), S)
+		assert.equals("a.lua:4: not applied, it's already applied", notified[#notified].message)
+		assert.equals(1, #vim.tbl_filter(function(l)
+			return l == "local d = 4"
+		end, vim.api.nvim_buf_get_lines(file_buf(), 0, -1, false)))
+	end)
+
+	it("refuses an outdated thread without touching the checkout", function()
+		apply.apply(helpers.pr(), thread({ is_outdated = true }), S)
+		assert.equals(0, checked_out)
+		assert.equals("a.lua:4: not applied, the thread is outdated, the code changed since the comment", notified[#notified].message)
+	end)
+
+	it("refuses a file missing from the working tree", function()
+		apply.apply(helpers.pr(), thread({ path = "gone.lua" }), S)
+		assert.equals("gone.lua:4: not applied, gone.lua doesn't exist in the working tree", notified[#notified].message)
 	end)
 end)

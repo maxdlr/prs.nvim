@@ -8,7 +8,7 @@ local style = require("prs.style")
 local M = {}
 
 ---@param line integer
-local function goto_line(line)
+function M.goto_line(line)
 	local count = vim.api.nvim_buf_line_count(0)
 	pcall(vim.api.nvim_win_set_cursor, 0, { math.max(1, math.min(line, count)), 0 })
 	vim.cmd("normal! zz")
@@ -70,7 +70,7 @@ function M.open_snapshot(pr, path, line, ref)
 	local existing = vim.fn.bufnr(name)
 	if existing ~= -1 and vim.api.nvim_buf_is_loaded(existing) then
 		vim.api.nvim_set_current_buf(existing)
-		goto_line(line)
+		M.goto_line(line)
 		return
 	end
 	pr_api.file_at(pr.repo, ref, path, function(content, err)
@@ -95,7 +95,7 @@ function M.open_snapshot(pr, path, line, ref)
 			vim.bo[buf].filetype = ft
 		end
 		vim.api.nvim_set_current_buf(buf)
-		goto_line(line)
+		M.goto_line(line)
 	end)
 end
 
@@ -106,7 +106,44 @@ local function open_local(root, path, line)
 		return
 	end
 	vim.cmd.edit(vim.fn.fnameescape(full))
-	goto_line(line)
+	M.goto_line(line)
+end
+
+---@param pr PrsPullRequest
+---@param callback fun(clone: PrsRepo?, checked_out: boolean, branch: string?) clone: nil when the cwd is another repo
+local function checkout_state(pr, callback)
+	local_clone(pr, function(clone)
+		if not clone then
+			callback(nil, false)
+			return
+		end
+		gh.git({ "rev-parse", "HEAD", "--abbrev-ref", "HEAD" }, { cwd = clone.root }, function(stdout)
+			local parts = vim.split(vim.trim(stdout or ""), "\n")
+			local head_sha, branch = parts[1], parts[2]
+			callback(clone, head_sha == pr.head_oid or branch == pr.head, branch)
+		end)
+	end)
+end
+
+---@param pr PrsPullRequest
+---@param branch string?
+local function not_checked_out_title(pr, branch)
+	return string.format("#%d isn't checked out (on %s)", pr.number, branch or "?")
+end
+
+---@param pr PrsPullRequest
+---@param clone PrsRepo
+---@param then_do fun()
+---@return PrsMenuItem
+local function checkout_item(pr, clone, then_do)
+	return {
+		icon = style.ICONS.branch,
+		label = "Checkout " .. pr.head,
+		color = style.MENU.create,
+		action = function()
+			checkout_in(pr, clone, then_do)
+		end,
+	}
 end
 
 ---`path` at `line` as of the PR's head: the local file when the PR's branch or commit
@@ -118,49 +155,61 @@ function M.open(pr, path, line, opts)
 		M.open_snapshot(pr, path, line, pr.base)
 		return
 	end
-	local_clone(pr, function(clone)
+	checkout_state(pr, function(clone, checked_out, branch)
 		if not clone then
 			M.open_snapshot(pr, path, line)
 			return
 		end
-		gh.git({ "rev-parse", "HEAD", "--abbrev-ref", "HEAD" }, { cwd = clone.root }, function(stdout)
-			local parts = vim.split(vim.trim(stdout or ""), "\n")
-			local head_sha, branch = parts[1], parts[2]
-			if head_sha == pr.head_oid or branch == pr.head then
+		if checked_out then
+			open_local(clone.root, path, line)
+			return
+		end
+		menu.open(not_checked_out_title(pr, branch), {
+			checkout_item(pr, clone, function()
 				open_local(clone.root, path, line)
-				return
-			end
-			menu.open(string.format("#%d isn't checked out (on %s)", pr.number, branch or "?"), {
-				{
-					icon = style.ICONS.branch,
-					label = "Checkout " .. pr.head,
-					color = style.MENU.create,
-					action = function()
-						checkout_in(pr, clone, function()
-							open_local(clone.root, path, line)
-						end)
-					end,
-				},
-				{
-					icon = style.ICONS.snapshot,
-					label = "Open read-only snapshot",
-					color = style.MENU.navigate,
-					desc = pr.head_oid:sub(1, 7),
-					action = function()
-						M.open_snapshot(pr, path, line)
-					end,
-				},
-				{
-					icon = style.ICONS.local_file,
-					label = "Open the local file anyway",
-					color = style.MENU.muted,
-					desc = "may not match the diff",
-					action = function()
-						open_local(clone.root, path, line)
-					end,
-				},
-			})
-		end)
+			end),
+			{
+				icon = style.ICONS.snapshot,
+				label = "Open read-only snapshot",
+				color = style.MENU.navigate,
+				desc = pr.head_oid:sub(1, 7),
+				action = function()
+					M.open_snapshot(pr, path, line)
+				end,
+			},
+			{
+				icon = style.ICONS.local_file,
+				label = "Open the local file anyway",
+				color = style.MENU.muted,
+				desc = "may not match the diff",
+				action = function()
+					open_local(clone.root, path, line)
+				end,
+			},
+		})
+	end)
+end
+
+---Calls `on_ready` with the clone's root once the PR's branch or commit is checked out
+---in it, offering to check it out first when it isn't. For local edits: no snapshot.
+---@param pr PrsPullRequest
+---@param on_ready fun(root: string)
+function M.with_checkout(pr, on_ready)
+	checkout_state(pr, function(clone, checked_out, branch)
+		if not clone then
+			notify.notify("Not a Clone", "Neovim's cwd isn't a clone of " .. pr.repo, vim.log.levels.WARN)
+			return
+		end
+		if checked_out then
+			on_ready(clone.root)
+			return
+		end
+		menu.open(not_checked_out_title(pr, branch), {
+			checkout_item(pr, clone, function()
+				on_ready(clone.root)
+			end),
+			{ icon = style.ICONS.cancel, label = "Cancel", color = style.MENU.muted, action = function() end },
+		})
 	end)
 end
 
