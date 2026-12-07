@@ -3,6 +3,7 @@ local pr_api = require("prs.pr")
 local render = require("prs.render")
 local regions = require("prs.regions")
 local autosave = require("prs.autosave")
+local guard = require("prs.guard")
 local ui = require("prs.ui")
 
 local M = {}
@@ -75,36 +76,14 @@ function M.parse_name(name)
 end
 
 ---@param session PrsSession
-local function current_cursor(session)
+---@return integer? row 0-based, nil when the session's buffer isn't the current one
+---@return integer? col
+function M.cursor(session)
 	if vim.api.nvim_get_current_buf() ~= session.buf then
 		return nil
 	end
 	local pos = vim.api.nvim_win_get_cursor(0)
 	return pos[1] - 1, pos[2]
-end
-
-local on_change
-
--- Neovim has no read-only ranges: the buffer is modifiable only while the cursor is
--- in an editable region.
----@param session PrsSession
-local function update_gate(session)
-	if session.closed or session.rendering then
-		return
-	end
-	-- A change can reach us before its TextChanged (InsertEnter right after `o` added
-	-- a line): process it first, so the regions are where the cursor expects them.
-	if vim.api.nvim_buf_get_changedtick(session.buf) ~= session.tick then
-		on_change(session)
-	end
-	local row, col = current_cursor(session)
-	if not row then
-		return
-	end
-	local inside = regions.at(session.buf, session.regions, row, col) ~= nil
-	if vim.bo[session.buf].modifiable ~= inside then
-		vim.bo[session.buf].modifiable = inside
-	end
 end
 
 local FOLDTEXT = "v:lua.require'prs.view'.foldtext()"
@@ -228,8 +207,7 @@ end
 
 ---@param session PrsSession
 ---@param pr PrsPullRequest
----@param opts { values: table<string, string>?, preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean?, capture: boolean? }?
----  values: buffer text per field, overriding the PR's values.
+---@param opts { preserve_dirty: boolean?, keep_undo: boolean?, keep_baseline: boolean?, capture: boolean? }?
 ---  preserve_dirty: keep the text of fields with unsaved edits instead of the PR's.
 ---  keep_undo: join the re-render with the previous undo step (restores after a
 ---    read-only violation) instead of clearing the undo history (fresh data from
@@ -243,7 +221,7 @@ local function render_into(session, pr, opts)
 		M.capture_folds(session)
 	end
 	local buf = session.buf
-	local values = opts.values or {}
+	local values = {}
 	if opts.preserve_dirty then
 		for _, region in ipairs(session.regions) do
 			local text = regions.text(buf, region)
@@ -294,94 +272,13 @@ local function render_into(session, pr, opts)
 	session.pr = pr
 	session.folds = layout.folds
 	apply_folds(session)
-	session.static = regions.static_text(buf, session.regions)
 	regions.decorate(buf, session.regions)
 	restore_cursors(session, anchors)
 
-	session.tick = vim.api.nvim_buf_get_changedtick(buf)
-	session.line_count = vim.api.nvim_buf_line_count(buf)
+	guard.reset(session)
 	session.rendering = false
-	update_gate(session)
+	guard.update(session)
 	autosave.refresh_status(session)
-end
-
--- Rebuilds the read-only parts around the regions' current text: the user's field
--- edits survive, the stray change is dropped.
----@param session PrsSession
-local function restore(session)
-	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
-		return
-	end
-	local values = regions.values(session.buf, session.regions)
-	render_into(session, session.pr, { values = values, keep_undo = true, keep_baseline = true })
-	notify.notify("Read-only", "only the title and description can be edited, change reverted", vim.log.levels.WARN)
-	autosave.changed(session)
-end
-
----@param session PrsSession
-local function violates_structure(session)
-	if regions.static_text(session.buf, session.regions) ~= session.static then
-		return true
-	end
-	for _, region in ipairs(session.regions) do
-		if region.single_line then
-			local sr, _, er = regions.range(session.buf, region)
-			if er > sr then
-				return true
-			end
-		end
-	end
-	return false
-end
-
--- Some legitimate edits leave the region extmarks slightly off (regions.normalize,
--- regions.absorb). Keeps the first fix that makes the static text match again.
----@param session PrsSession
----@param added integer Lines added since the last good state
----@return boolean repaired
-local function repair(session, added)
-	local buf, regs = session.buf, session.regions
-	local snapshot = regions.snapshot(buf, regs)
-	local attempts = {
-		function()
-			regions.normalize(buf, regs)
-		end,
-		function()
-			regions.absorb(buf, regs, session.static, added)
-		end,
-	}
-	for _, attempt in ipairs(attempts) do
-		attempt()
-		if not violates_structure(session) then
-			return true
-		end
-		regions.restore_ranges(buf, regs, snapshot)
-	end
-	return false
-end
-
----@param session PrsSession
-function on_change(session)
-	if session.rendering or session.closed then
-		return
-	end
-	local tick = vim.api.nvim_buf_get_changedtick(session.buf)
-	if tick == session.tick then
-		return
-	end
-	session.tick = tick
-
-	local buf = session.buf
-	local line_count = vim.api.nvim_buf_line_count(buf)
-	if violates_structure(session) and not repair(session, line_count - session.line_count) then
-		vim.schedule(function()
-			restore(session)
-		end)
-		return
-	end
-	session.line_count = line_count
-	regions.decorate(session.buf, session.regions)
-	autosave.changed(session)
 end
 
 ---@return integer? win A window showing the session's buffer, the current one first
@@ -446,7 +343,7 @@ end
 ---@param session PrsSession
 ---@return PrsSection?
 function M.section_at_cursor(session)
-	local row = current_cursor(session)
+	local row = M.cursor(session)
 	if not row then
 		return nil
 	end
@@ -481,7 +378,7 @@ function M.reviewer_at_cursor(session)
 	if not (section and section.reviewers) then
 		return nil
 	end
-	local _, col = current_cursor(session)
+	local _, col = M.cursor(session)
 	for _, span in ipairs(section.reviewers) do
 		if col >= span.start_col and col < span.end_col then
 			return span.reviewer
@@ -493,7 +390,7 @@ end
 ---@param session PrsSession
 ---@param direction 1|-1
 local function jump_thread(session, direction)
-	local row = current_cursor(session)
+	local row = M.cursor(session)
 	if not row then
 		return
 	end
@@ -517,12 +414,13 @@ end
 
 -- From the PR already loaded, without fetching.
 ---@param session PrsSession
----@param opts { capture: boolean? }?
+---@param opts { capture: boolean?, keep_undo: boolean? }? as render_into's
 function M.rerender(session, opts)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
-	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true, capture = (opts or {}).capture })
+	opts = opts or {}
+	render_into(session, session.pr, { preserve_dirty = true, keep_baseline = true, capture = opts.capture, keep_undo = opts.keep_undo })
 end
 
 ---@param session PrsSession
@@ -536,7 +434,7 @@ function M.focus_field(session, field)
 				end
 				local _, _, er, ec = regions.range(session.buf, region)
 				vim.api.nvim_win_set_cursor(0, { er + 1, ec })
-				update_gate(session)
+				guard.update(session)
 				vim.cmd("startinsert!")
 			end)
 			return
@@ -583,7 +481,7 @@ end
 
 ---@param session PrsSession
 local function region_at_cursor(session)
-	local row, col = current_cursor(session)
+	local row, col = M.cursor(session)
 	if not row then
 		return nil
 	end
@@ -696,10 +594,10 @@ local function set_autocmds(session)
 	end
 
 	on({ "TextChanged", "TextChangedI", "TextChangedP" }, function()
-		on_change(session)
+		guard.on_change(session)
 	end)
 	on({ "CursorMoved", "CursorMovedI", "BufEnter", "InsertEnter" }, function()
-		update_gate(session)
+		guard.update(session)
 	end)
 	on("BufWriteCmd", function()
 		autosave.flush(session)
@@ -850,7 +748,7 @@ function M.open(repo, number, opts)
 		end
 
 		show(session, win, opts.split == true)
-		update_gate(session)
+		guard.update(session)
 		if opts.focus_field then
 			M.focus_field(session, opts.focus_field)
 		end
