@@ -68,6 +68,70 @@ In the PR buffer, edit the title and description in place (autosaved). Keys:
 | `K`       | Preview the linked PR                         |
 | `:w`      | Save now                                      |
 
+<details>
+<summary><b>All features</b></summary>
+
+No global keymaps are set; the default keys below are buffer-local to the PR buffer,
+a picker, or a float. `<CR> menu` means the PR buffer's `<CR>` actions menu.
+
+**Launcher**
+
+| Feature                                   | Command                   | Default key |
+| ----------------------------------------- | ------------------------- | ----------- |
+| Launcher menu                             | `:Prs`                    |             |
+| Create a draft PR from the last commit    | `:Prs create`             |             |
+| View the current branch's PR              | `:Prs view` / `:PrsView`  |             |
+| Open a PR by number                       | `:Prs find` / `:PrsView N` |            |
+| Resume the last viewed PR                 | `:Prs resume`             |             |
+| Review diff of the current branch's PR    | `:Prs diff` / `:PrsDiff`  |             |
+| List · Open                               | `:Prs list` / `:PrsList Open` |         |
+| List · Review requested                   | `:Prs list_review`        |             |
+| List · Branch                             | `:Prs list_branch`        |             |
+| Open the branch's PR in the browser       | `:Prs open`               |             |
+| Copy the branch's PR URL                  | `:Prs url`                |             |
+| Open the repo in the browser              | `:Prs repo`               |             |
+| Open a PR buffer directly                 | `:e prs://owner/repo/N`   |             |
+| Statusline summary                        | `require('prs').statusline()` |         |
+
+**PR buffer**
+
+| Feature                                   | Command                   | Default key |
+| ----------------------------------------- | ------------------------- | ----------- |
+| Actions menu                              |                           | `<CR>`      |
+| Edit title / description (autosaved)      | `<CR> menu`               | type in place |
+| Save now                                  | `:w`                      |             |
+| Next / previous review thread             |                           | `]t` / `[t` |
+| Expand / collapse a thread                | `<CR> menu`               | `za`        |
+| Open a thread's file at its line          | `<CR> menu`               | `gf`        |
+| Open the URL under the cursor             |                           | `go`        |
+| Open a linked PR in a split / this window | `require('prs').open_link()` | `gb` / `gB` |
+| Preview a linked PR                       |                           | `K`         |
+| Reply to a thread / quote-reply a comment | `<CR> menu`               |             |
+| Edit your own comment                     | `<CR> menu`               |             |
+| Copy a comment's URL                      | `<CR> menu`               |             |
+| Resolve / unresolve a thread              | `<CR> menu`               |             |
+| Apply a suggested change locally          | `<CR> menu`               |             |
+| Re-request a review (on a reviewer)       | `<CR> menu`               |             |
+| Diff, checks, checkout branch             | `<CR> menu`               |             |
+| Draft / ready, merge, close               | `<CR> menu`               |             |
+| Assignees, reviewers, labels, base branch | `<CR> menu`               |             |
+| Open in browser, copy URL, refresh        | `<CR> menu`               |             |
+
+**Pickers and floats**
+
+| Feature                                   | Where                     | Default key |
+| ----------------------------------------- | ------------------------- | ----------- |
+| Open the file at the hunk                 | Diff picker               | `<CR>`      |
+| Open the file in the browser's diff       | Diff picker               | `<C-b>`     |
+| Copy the file's path                      | Diff picker               | `<C-y>`     |
+| Search inside hunks                       | Diff picker               | type `--query` |
+| Toggle / apply a multi-select             | Assignees, reviewers, labels | `<Tab>` / `<CR>` |
+| Send / close keeping a draft              | Compose float             | `<C-CR>` / `q` |
+| Show log, re-run failed jobs              | Checks menu               | `<CR>`      |
+| Close a check log                         | Log split                 | `q`         |
+
+</details>
+
 ## Configuration
 
 The defaults; pass only what you want to change.
