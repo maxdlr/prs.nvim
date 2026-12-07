@@ -48,13 +48,3 @@ vim.api.nvim_create_autocmd("BufReadCmd", {
 		view.open(repo, number, { buf = args.buf })
 	end,
 })
-
-vim.api.nvim_create_user_command("Prs", function(opts)
-	require("prs").menu(opts.args ~= "" and opts.args or nil)
-end, {
-	nargs = "?",
-	desc = "PR launcher menu, or run one of its actions",
-	complete = function()
-		return require("prs.config").ACTIONS
-	end,
-})

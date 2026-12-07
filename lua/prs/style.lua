@@ -61,6 +61,9 @@ M.ICONS = {
 	suggestion = "\239\144\128", -- nf-oct-light_bulb, U+F400
 }
 
+---Review threads on a hunk, in the diff picker. An emoji, not a Nerd Font glyph.
+M.THREAD_COUNT_ICON = "💬"
+
 M.PR_STATES = {
 	DRAFT = { icon = M.ICONS.draft, color = M.COLORS.gray },
 	OPEN = { icon = M.ICONS.pr, color = M.COLORS.green },
@@ -151,7 +154,6 @@ M.SEVERITIES = {
 	medium = { rank = 2, text = "Medium", color = M.COLORS.orange },
 	high = { rank = 3, text = "High", color = M.COLORS.red },
 }
-
 
 ---@param value string? any case: GitHub sends "MEDIUM", badges say "Medium severity"
 ---@return PrsSeverity?

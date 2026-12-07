@@ -40,7 +40,7 @@ local function make_previewer()
 			local layout = render.layout(pr, { preview = true })
 			ctx.preview:set_lines(layout.lines)
 			ctx.preview:set_title(string.format("#%d", pr.number))
-			vim.bo[ctx.buf].filetype = "markdown"
+			ui.highlight_markdown(ctx.buf)
 			vim.api.nvim_buf_clear_namespace(ctx.buf, PREVIEW_NS, 0, -1)
 			render.apply_extmarks(ctx.buf, PREVIEW_NS, layout.extmarks)
 		end

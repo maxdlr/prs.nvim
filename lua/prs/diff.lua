@@ -209,7 +209,7 @@ local function format_item(item)
 		local open = vim.tbl_filter(function(t)
 			return not t.is_resolved
 		end, item.threads)
-		table.insert(chunks, { string.format(" 💬 %d", #item.threads), #open > 0 and "DiagnosticWarn" or "Comment" })
+		table.insert(chunks, { string.format(" %s %d", style.THREAD_COUNT_ICON, #item.threads), #open > 0 and "DiagnosticWarn" or "Comment" })
 	end
 	return chunks
 end
@@ -220,7 +220,7 @@ local function preview(ctx)
 	local lines = vim.deepcopy(item.hunk.lines)
 	for _, thread in ipairs(item.threads) do
 		table.insert(lines, "")
-		table.insert(lines, string.format("━━ 💬 line %d%s", thread.line, thread.is_resolved and " · resolved" or ""))
+		table.insert(lines, string.format("━━ %s line %d%s", style.THREAD_COUNT_ICON, thread.line, thread.is_resolved and " · resolved" or ""))
 		for _, comment in ipairs(thread.comments) do
 			local flag = style.severity_text(comment.severity)
 			table.insert(

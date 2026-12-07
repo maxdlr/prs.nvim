@@ -84,7 +84,6 @@ describe("markup.clean", function()
 			"[Request Review](https://vercel.com/request-review)",
 		}, vim.split(cleaned, "\n", { plain = true }))
 	end)
-
 end)
 
 describe("markup.tables", function()
