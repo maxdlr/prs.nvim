@@ -23,7 +23,11 @@ describe("statusline.format", function()
 
 	it("pluralizes threads and tolerates no checks", function()
 		local pr = helpers.pr({ checks = {} })
-		pr.threads = { { is_resolved = false }, { is_resolved = false }, { is_resolved = true } }
+		pr.threads = {
+			{ is_resolved = false, comments = {} },
+			{ is_resolved = false, comments = {} },
+			{ is_resolved = true, comments = {} },
+		}
 		assert.equals("PR #7 · 2 threads", statusline.format(pr))
 	end)
 

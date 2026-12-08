@@ -3,6 +3,7 @@
 
 local config = require("prs.config")
 local markup = require("prs.markup")
+local pr_api = require("prs.pr")
 local style = require("prs.style")
 local ui = require("prs.ui")
 
@@ -31,7 +32,7 @@ local RULE_WIDTH = 500
 ---@field hl string?
 ---@field border { [1]: string, [2]: string }?
 
----@alias PrsMetaField 'state'|'assignees'|'reviewers'|'labels'|'checks'|'url'
+---@alias PrsMetaField 'state'|'assignees'|'reviewers'|'comments'|'labels'|'checks'|'url'
 
 ---@class PrsReviewerSpan
 ---@field start_col integer
@@ -149,6 +150,46 @@ function M.checks_chunks(checks)
 			end
 			table.insert(chunks, { style.CHECKS[state].icon .. " " .. counts[state], style.CHECKS[state].hl })
 		end
+	end
+	return chunks
+end
+
+local TOP_AUTHORS = 3
+
+---@param pr PrsPullRequest
+---@return { [1]: string, [2]: string? }[] e.g. "12 comments   ○ 3 open (1 outdated)   ✓ 5 resolved   @alice 6  @bob 4  +2   last @bob 2h ago"
+function M.comments_chunks(pr)
+	local stats = pr_api.comment_stats(pr)
+	if stats.total == 0 and stats.open + stats.resolved == 0 then
+		return { { "—", "Comment" } }
+	end
+	local chunks = {
+		{ tostring(stats.total), "Number" },
+		{ stats.total == 1 and " comment" or " comments", "Comment" },
+	}
+	if stats.open > 0 then
+		local open = style.THREADS.open
+		table.insert(chunks, { string.format("   %s %d open", open.icon, stats.open), ui.fg(open.color) })
+		if stats.outdated > 0 then
+			table.insert(chunks, { string.format(" (%d outdated)", stats.outdated), "DiagnosticWarn" })
+		end
+	end
+	if stats.resolved > 0 then
+		local resolved = style.THREADS.resolved
+		table.insert(chunks, { string.format("   %s %d resolved", resolved.icon, stats.resolved), ui.fg(resolved.color) })
+	end
+	for i, author in ipairs(vim.list_slice(stats.authors, 1, TOP_AUTHORS)) do
+		table.insert(chunks, { i == 1 and "   " or "  " })
+		table.insert(chunks, { "@" .. author.login, "Special" })
+		table.insert(chunks, { " " .. author.count, "Comment" })
+	end
+	if #stats.authors > TOP_AUTHORS then
+		table.insert(chunks, { string.format("  +%d", #stats.authors - TOP_AUTHORS), "Comment" })
+	end
+	if stats.last then
+		table.insert(chunks, { "   last ", "Comment" })
+		table.insert(chunks, { "@" .. stats.last.author, "Special" })
+		table.insert(chunks, { " " .. ui.ago(stats.last.created_at), "Comment" })
 	end
 	return chunks
 end
@@ -340,6 +381,11 @@ local function add_meta(b, pr, opts)
 	b:section("meta", { field = "reviewers", reviewers = spans })
 	b:add(reviewers, hl)
 
+	local comments = { label("Comments") }
+	vim.list_extend(comments, M.comments_chunks(pr))
+	b:section("meta", { field = "comments" })
+	b:add(comments, hl)
+
 	b:section("meta", { field = "labels" })
 	local label_row = b:add({ label("Labels"), { #pr.labels == 0 and "—" or "", "Comment" } }, hl)
 	if #pr.labels > 0 then
@@ -406,12 +452,8 @@ local function add_description(b, pr, opts, values)
 	elseif vim.trim(text) == "" then
 		b:add({ { M.NO_DESCRIPTION, "Comment" } }, hl)
 	else
-		local max = opts.max_body_lines or #body_lines
-		for i = 1, math.min(max, #body_lines) do
-			b:add({ { body_lines[i] } }, hl)
-		end
-		if #body_lines > max then
-			b:add({ { "…", "Comment" } }, hl)
+		for _, line in ipairs(body_lines) do
+			b:add({ { line } }, hl)
 		end
 	end
 	b:blank()
@@ -513,13 +555,11 @@ end
 ---@param b PrsLayoutBuilder
 ---@param pr PrsPullRequest
 local function add_threads(b, pr)
-	local open = #vim.tbl_filter(function(t)
-		return not t.is_resolved
-	end, pr.threads)
+	local stats = pr_api.comment_stats(pr)
 	b:section("threads")
 	b:add({
 		{ "## Review threads" },
-		{ string.format("  %d open · %d resolved", open, #pr.threads - open), "Comment" },
+		{ string.format("  %d open · %d resolved", stats.open, stats.resolved), "Comment" },
 	})
 	b:blank()
 	if #pr.threads == 0 then
@@ -558,11 +598,10 @@ local function add_conversation(b, pr)
 end
 
 ---@param pr PrsPullRequest
----@param opts { editable: boolean?, values: table<string, string>?, preview: boolean?, max_body_lines: integer? }?
+---@param opts { editable: boolean?, values: table<string, string>?, preview: boolean? }?
 ---  editable: title and body as editable regions.
 ---  values: field -> text overriding the PR's (unsaved edits).
 ---  preview: no threads nor conversation (list preview, hover).
----  max_body_lines: description cut after this many lines.
 ---@return PrsLayout
 function M.layout(pr, opts)
 	opts = opts or {}

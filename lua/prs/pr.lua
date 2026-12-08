@@ -317,6 +317,55 @@ function M.normalize(raw, repo)
 	}
 end
 
+---@class PrsCommentStats
+---@field total integer comments with text, in threads and the conversation (a bare verdict isn't one)
+---@field open integer unresolved threads
+---@field outdated integer unresolved threads whose code changed since
+---@field resolved integer
+---@field authors { login: string, count: integer }[] most comments first
+---@field last PrsComment? the most recent
+
+---@param pr PrsPullRequest
+---@return PrsCommentStats
+function M.comment_stats(pr)
+	local stats = { total = 0, open = 0, outdated = 0, resolved = 0, authors = {} }
+	local counts = {}
+	local function count(comment)
+		if comment.body == "" then
+			return
+		end
+		stats.total = stats.total + 1
+		counts[comment.author] = (counts[comment.author] or 0) + 1
+		if not stats.last or (comment.created_at or "") > (stats.last.created_at or "") then
+			stats.last = comment
+		end
+	end
+	for _, thread in ipairs(pr.threads) do
+		if thread.is_resolved then
+			stats.resolved = stats.resolved + 1
+		else
+			stats.open = stats.open + 1
+			stats.outdated = stats.outdated + (thread.is_outdated and 1 or 0)
+		end
+		for _, comment in ipairs(thread.comments) do
+			count(comment)
+		end
+	end
+	for _, comment in ipairs(pr.comments) do
+		count(comment)
+	end
+	for author, n in pairs(counts) do
+		table.insert(stats.authors, { login = author, count = n })
+	end
+	table.sort(stats.authors, function(a, b)
+		if a.count ~= b.count then
+			return a.count > b.count
+		end
+		return a.login < b.login
+	end)
+	return stats
+end
+
 ---@param callback fun(pr: PrsPullRequest?, err: PrsError?)
 function M.fetch(repo, number, callback)
 	local owner, name = gh.split_repo(repo)

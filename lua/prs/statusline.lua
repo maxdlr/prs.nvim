@@ -46,12 +46,7 @@ function M.format(pr)
 		table.insert(parts, style.CHECKS.success.icon)
 	end
 	local text = table.concat(parts, " ")
-	local open_threads = 0
-	for _, thread in ipairs(pr.threads) do
-		if not thread.is_resolved then
-			open_threads = open_threads + 1
-		end
-	end
+	local open_threads = pr_api.comment_stats(pr).open
 	if open_threads > 0 then
 		text = string.format("%s · %d thread%s", text, open_threads, open_threads == 1 and "" or "s")
 	end

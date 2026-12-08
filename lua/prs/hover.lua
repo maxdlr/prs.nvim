@@ -7,7 +7,9 @@ local M = {}
 
 local FOCUS_ID = "prs_hover"
 local CACHE_MS = 60000
-local MAX_BODY_LINES = 8
+-- The metadata and the description's first lines; the rest scrolls.
+local MAX_HEIGHT = 22
+local MAX_WIDTH = 100
 local NS = vim.api.nvim_create_namespace("prs_hover")
 
 ---@type table<string, { pr: PrsPullRequest, at: integer }> "owner/repo#12" -> fetched PR
@@ -42,12 +44,21 @@ end
 ---@param extmarks table[]?
 ---@param focus boolean
 local function open_float(lines, extmarks, focus)
-	local buf, win = vim.lsp.util.open_floating_preview(lines, "", { focus_id = FOCUS_ID, focus = focus, border = "rounded" })
+	local opts = { focus_id = FOCUS_ID, focus = focus, border = "rounded" }
 	if extmarks then
+		-- The inline pills count too: open_floating_preview measures the text only.
+		opts.width = math.min(display_width(lines, extmarks), MAX_WIDTH, vim.o.columns - 4)
+		opts.max_height = MAX_HEIGHT
+	end
+	local buf, win = vim.lsp.util.open_floating_preview(lines, "", opts)
+	-- A second `K` focuses the float already shown (same buffer): its marks are there.
+	if extmarks and #vim.api.nvim_buf_get_extmarks(buf, NS, 0, -1, { limit = 1 }) == 0 then
 		ui.highlight_markdown(buf)
 		vim.wo[win].conceallevel = 2
 		render.apply_extmarks(buf, NS, extmarks)
-		vim.api.nvim_win_set_config(win, { width = math.min(display_width(lines, extmarks), vim.o.columns - 4) })
+		if vim.api.nvim_win_text_height(win, {}).all > vim.api.nvim_win_get_height(win) then
+			vim.api.nvim_win_set_config(win, { footer = " K again to scroll ", footer_pos = "right" })
+		end
 	end
 	return buf, win
 end
@@ -55,7 +66,7 @@ end
 ---@param pr PrsPullRequest
 ---@param focus boolean
 function M.show_pr(pr, focus)
-	local layout = render.layout(pr, { preview = true, max_body_lines = MAX_BODY_LINES })
+	local layout = render.layout(pr, { preview = true })
 	while layout.lines[#layout.lines] == "" do
 		table.remove(layout.lines)
 	end

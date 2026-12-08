@@ -291,6 +291,9 @@ local function window_of(session)
 end
 
 -- Into `session.expanded`, so a re-render or the <CR> menu starts from what the user sees.
+-- Only what differs from the default is kept: a thread left as shown follows its state
+-- when it changes (resolved on GitHub collapses), and a window whose folds are gone
+-- doesn't read as "all expanded".
 ---@param session PrsSession
 function M.capture_folds(session)
 	local win = window_of(session)
@@ -301,8 +304,11 @@ function M.capture_folds(session)
 	vim.api.nvim_win_call(win, function()
 		for _, section in ipairs(session.sections or {}) do
 			local row = section.kind == "thread" and section_row(session, section)
-			if row then
-				expanded[section.thread.id] = vim.fn.foldclosed(row + 1) == -1
+			if row and vim.fn.foldlevel(row + 1) > 0 then
+				local open = vim.fn.foldclosed(row + 1) == -1
+				if open == render.thread_collapsed(section.thread) then
+					expanded[section.thread.id] = open
+				end
 			end
 		end
 	end)

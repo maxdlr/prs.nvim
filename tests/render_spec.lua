@@ -42,7 +42,12 @@ describe("render.layout", function()
 		local lines = render.layout(helpers.pr()).lines
 		assert.truthy(helpers.find_row(lines, "#7  main ← fix-login  @max"))
 		assert.truthy(helpers.find_row(lines, "Assignees  @max"))
-		assert.truthy(helpers.find_row(lines, "Reviewers  ✓ @alice  ○ @bob"))
+		local reviewers = helpers.find_row(lines, "Reviewers  ✓ @alice  ○ @bob")
+		assert.truthy(reviewers)
+		assert.truthy(vim.startswith(
+			lines[reviewers + 2],
+			"Comments   3 comments   ○ 1 open   ✓ 1 resolved   @alice 2  @bob 1   last @alice "
+		))
 		assert.truthy(helpers.find_row(lines, "Checks     ✓ 1  ✗ 1   ✓ no conflicts   ○ review required"))
 		assert.truthy(helpers.find_row(lines, "https://github.com/owner/repo/pull/7"))
 	end)
@@ -90,6 +95,49 @@ describe("render.layout", function()
 		local lines = render.layout(helpers.pr(), { preview = true }).lines
 		assert.is_nil(helpers.find_row(lines, "## Review threads"))
 		assert.is_nil(helpers.find_row(lines, "## Conversation"))
+	end)
+end)
+
+describe("the Comments row", function()
+	before_each(function()
+		helpers.setup()
+	end)
+
+	local function text(pr)
+		return table.concat(vim.tbl_map(function(c)
+			return c[1]
+		end, render.comments_chunks(pr)))
+	end
+
+	local function comment(author, at, body)
+		return { author = author, created_at = at, body = body or "x" }
+	end
+
+	it("counts written comments only, flags outdated open threads, and caps the authors", function()
+		local pr = helpers.pr({
+			comments = {
+				comment("alice", "2026-01-01T00:00:00Z"),
+				comment("dan", "2026-01-05T00:00:00Z"),
+				comment("erin", "2026-01-01T00:00:00Z"),
+				-- A bare approval: a verdict, not a comment.
+				comment("frank", "2026-01-09T00:00:00Z", ""),
+			},
+		})
+		pr.threads[1].is_outdated = true
+		pr.threads[2].is_outdated = true
+		local stats = require("prs.pr").comment_stats(pr)
+		assert.same({ total = 5, open = 1, outdated = 1, resolved = 1 }, {
+			total = stats.total,
+			open = stats.open,
+			outdated = stats.outdated,
+			resolved = stats.resolved,
+		})
+		assert.equals("dan", stats.last.author)
+		assert.matches("^5 comments   ○ 1 open %(1 outdated%)   ✓ 1 resolved   @alice 2  @bob 1  @dan 1  %+1   last @dan ", text(pr))
+	end)
+
+	it("is a dash when nobody commented", function()
+		assert.equals("—", text(helpers.pr({ comments = {}, threads = {} })))
 	end)
 end)
 
