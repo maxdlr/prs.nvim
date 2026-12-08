@@ -1,6 +1,6 @@
--- A floating markdown buffer to write a comment in. <C-CR> sends, `q` closes. Closing
--- unsent keeps the text as a draft, reopened by the next compose with the same key,
--- until it's sent.
+-- A floating markdown buffer to write a comment in. <C-CR> closes it and sends in the
+-- background, `q` closes. The text stays a draft, reopened by the next compose with the
+-- same key, until GitHub has it: a failed send loses nothing.
 
 local config = require("prs.config")
 local notify = require("prs.notify")
@@ -15,13 +15,15 @@ M.FILETYPE = "prs_compose"
 local drafts = {}
 ---@type table<string, integer> key -> window of a compose already open
 local open_windows = {}
+---@type table<string, true> keys whose send GitHub hasn't answered yet
+local sending = {}
 
 ---@class PrsComposeOpts
 ---@field key string identifies the draft
 ---@field title string
 ---@field lines string[]? initial text, when there's no draft
 ---@field verb string? what <C-CR> does, in the footer: "send" by default
----@field send fun(body: string, done: fun(ok: boolean)) posts `body`; `done(true)` closes the compose
+---@field send fun(body: string, done: fun(ok: boolean)) posts `body`; `done(true)` drops the draft
 
 ---@param lines string[]
 ---@return string
@@ -46,6 +48,10 @@ function M.open(opts)
 	local existing = open_windows[opts.key]
 	if existing and vim.api.nvim_win_is_valid(existing) then
 		vim.api.nvim_set_current_win(existing)
+		return
+	end
+	if sending[opts.key] then
+		notify.notify("Comment", "still sending the last one, try again in a moment", vim.log.levels.INFO)
 		return
 	end
 
@@ -81,23 +87,26 @@ function M.open(opts)
 		end
 	end
 
-	local sending = false
 	local function send()
-		if sending or not vim.api.nvim_buf_is_valid(buf) then
+		if sending[opts.key] or not vim.api.nvim_buf_is_valid(buf) then
 			return
 		end
-		local body = body_of(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+		local current = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		local body = body_of(current)
 		if body == "" then
 			notify.notify("Comment", "nothing to send", vim.log.levels.WARN)
 			return
 		end
-		sending = true
+		drafts[opts.key] = current
+		sending[opts.key] = true
+		close()
 		notify.notify("Comment", "sending to GitHub…", vim.log.levels.INFO, { id = "prs_loading" })
 		opts.send(body, function(ok)
-			sending = false
+			sending[opts.key] = nil
 			if ok then
 				drafts[opts.key] = nil
-				close()
+			else
+				notify.notify("Comment", "not sent, your text is kept: open it again to retry", vim.log.levels.WARN)
 			end
 		end)
 	end
@@ -139,6 +148,7 @@ end
 function M._reset()
 	drafts = {}
 	open_windows = {}
+	sending = {}
 end
 
 return M

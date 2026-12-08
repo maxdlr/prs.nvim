@@ -139,15 +139,45 @@ describe("writing comments", function()
 		assert.matches("nothing to send", notified[#notified].message)
 	end)
 
-	it("keeps the float and its text when GitHub refuses", function()
+	it("keeps the text as a draft when GitHub refuses, reopened by the next reply", function()
 		answer = { false, { category = "GraphQL Error", message = "Resource not accessible" } }
 		comments.reply_to_thread(session, session.pr.threads[1])
 		local win = vim.api.nvim_get_current_win()
 		type_and_send("still here")
-		assert.is_true(vim.api.nvim_win_is_valid(win))
-		assert.same({ "still here" }, float_lines())
-		assert.equals("Resource not accessible", notified[#notified].message)
+		assert.is_false(vim.api.nvim_win_is_valid(win))
+		local messages = table.concat(vim.tbl_map(function(n)
+			return n.message
+		end, notified), "\n")
+		assert.matches("Resource not accessible", messages)
+		assert.matches("text is kept", messages)
 		assert.equals(0, refreshed)
+		comments.reply_to_thread(session, session.pr.threads[1])
+		assert.same({ "still here" }, float_lines())
+	end)
+
+	it("closes on send before GitHub answers, refusing a second send meanwhile", function()
+		local pending
+		table.insert(restores, helpers.stub(pr_api, {
+			reply_to_thread = function(thread_id, body, cb)
+				table.insert(sent, { thread = thread_id, body = body })
+				pending = cb
+			end,
+		}))
+		comments.reply_to_thread(session, session.pr.threads[1])
+		local win = vim.api.nvim_get_current_win()
+		type_and_send("async")
+		assert.is_false(vim.api.nvim_win_is_valid(win))
+		assert.is_false(is_float(vim.api.nvim_get_current_win()))
+
+		comments.reply_to_thread(session, session.pr.threads[1])
+		assert.is_false(is_float(vim.api.nvim_get_current_win()))
+		assert.matches("still sending", notified[#notified].message)
+
+		pending(true, nil)
+		assert.equals(1, #sent)
+		assert.equals(1, refreshed)
+		comments.reply_to_thread(session, session.pr.threads[1])
+		assert.same({ "" }, float_lines())
 	end)
 
 	it("edits a comment from its text as written, not as displayed", function()
