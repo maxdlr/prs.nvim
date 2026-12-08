@@ -55,6 +55,33 @@ describe("menu.open", function()
 		assert.is_false(ran)
 	end)
 
+	it("never rests the cursor on a separator, and numbers no rows", function()
+		local function go() end
+		menu.open("Test", {
+			{ label = "── one", action = false },
+			{ label = "A", action = go },
+			{ label = "── two", action = false },
+			{ label = "── three", action = false },
+			{ label = "B", action = go },
+		})
+		local picker = helpers.picker(5)
+		local function at(label)
+			return helpers.wait_for(function()
+				local item = picker:current()
+				return item ~= nil and item.menu_item.label == label
+			end, 1000)
+		end
+		assert.is_true(at("A"))
+		helpers.picker_action(picker, "list_down")
+		assert.is_true(at("B"))
+		helpers.picker_action(picker, "list_up")
+		assert.is_true(at("A"))
+		helpers.picker_action(picker, "list_up")
+		assert.is_true(at("A"))
+		assert.is_false(vim.wo[picker.list.win.win].number)
+		assert.is_false(vim.wo[picker.list.win.win].relativenumber)
+	end)
+
 	it("hides explanation and separator rows when filtering, shows them again after", function()
 		menu.confirm("Merge #4", { "Your branch is left as it is." }, "Yes, merge", function() end)
 		local picker = helpers.picker(4)

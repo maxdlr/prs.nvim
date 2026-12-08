@@ -56,6 +56,34 @@ local function chunks_text(chunks)
 	end, chunks))
 end
 
+---Keeps the cursor off separator rows. In `on_change` rather than on the move keys, so
+---every way of moving (the user's own keys, mouse, scrolling, the first row) is covered.
+---@return fun(picker: snacks.Picker, item: snacks.picker.Item?)
+local function skip_separators()
+	local last = 0
+	return function(picker, item)
+		local list = picker.list
+		local from = list.cursor
+		if item and item.menu_item.action == false then
+			local dir = from >= last and 1 or -1
+			for _, step in ipairs({ dir, -dir }) do
+				local i = from + step
+				local candidate = list:get(i)
+				while candidate and candidate.menu_item.action == false do
+					i = i + step
+					candidate = list:get(i)
+				end
+				if candidate then
+					from = i
+					list:view(i)
+					break
+				end
+			end
+		end
+		last = from
+	end
+end
+
 ---@param title string
 ---@param items PrsMenuItem[]
 ---@param opts { border_color: string?, on_cancel: fun()?, focus: integer? }? focus: 1-based index of the row the cursor starts on
@@ -100,6 +128,9 @@ function M.open(title, items, opts)
 		end, picker_items), opts.border_color),
 		sort = { fields = { "score:desc", "idx" } },
 		format = format,
+		-- Line numbers would count the separators as choices.
+		win = { list = { wo = { number = false, relativenumber = false } } },
+		on_change = skip_separators(),
 		confirm = function(picker, item)
 			if not item or item.menu_item.action == false then
 				return
