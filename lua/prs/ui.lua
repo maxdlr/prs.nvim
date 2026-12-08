@@ -163,6 +163,16 @@ function M.highlight_markdown(buf)
 	end
 end
 
+---Markdown highlighting under a filetype of ours: the user's markdown LSPs, linters and
+---formatters attach by filetype, so their diagnostics and rewrites stay out.
+---@param buf integer
+---@param filetype string
+function M.markdown_filetype(buf, filetype)
+	pcall(vim.treesitter.language.register, "markdown", filetype)
+	vim.bo[buf].filetype = filetype
+	M.highlight_markdown(buf)
+end
+
 ---@return string?
 function M.url_under_cursor()
 	local line = vim.api.nvim_get_current_line()

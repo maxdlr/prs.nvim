@@ -83,6 +83,9 @@ In the PR buffer, edit the title and description in place (autosaved). Keys:
 No global keymaps are set; the default keys below are buffer-local to the PR buffer,
 a picker, or a float. `<CR> menu` means the PR buffer's `<CR>` actions menu.
 
+Files opened from the PR buffer (`gf`, the diff picker, an applied suggestion) open
+beside it: in a window of the tab already showing a file, else a split to its right.
+
 **Launcher**
 
 | Feature                                   | Command                   | Default key |

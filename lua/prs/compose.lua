@@ -9,6 +9,7 @@ local ui = require("prs.ui")
 local M = {}
 
 M.SEND_KEY = "<C-CR>"
+M.FILETYPE = "prs_compose"
 
 ---@type table<string, string[]> key -> unsent text
 local drafts = {}
@@ -28,6 +29,18 @@ local function body_of(lines)
 	return (table.concat(lines, "\n"):gsub("^%s*\n", ""):gsub("%s+$", ""))
 end
 
+---No engine offers a per-buffer switch that beats the user's own config: these are the
+---ones each honors (blink.cmp's only with its default `enabled`).
+---@param buf integer the current buffer: nvim-cmp's setting applies to that one
+local function disable_completion(buf)
+	vim.b[buf].completion = false
+	vim.b[buf].minicompletion_disable = true
+	local cmp = package.loaded.cmp
+	if cmp and cmp.setup and cmp.setup.buffer then
+		pcall(cmp.setup.buffer, { enabled = false })
+	end
+end
+
 ---@param opts PrsComposeOpts
 function M.open(opts)
 	local existing = open_windows[opts.key]
@@ -40,7 +53,7 @@ function M.open(opts)
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "markdown"
+	ui.markdown_filetype(buf, M.FILETYPE)
 
 	local width = math.min(80, vim.o.columns - 8)
 	local height = math.min(math.max(8, #lines + 4), math.floor(vim.o.lines * 0.5))
@@ -56,6 +69,7 @@ function M.open(opts)
 		footer_pos = "right",
 	})
 	open_windows[opts.key] = win
+	disable_completion(buf)
 	local hl = ui.fg(config.options.menu.border_color)
 	vim.wo[win].winhighlight = string.format("FloatBorder:%s,FloatTitle:%s,FloatFooter:%s", hl, hl, hl)
 	vim.wo[win].wrap = true

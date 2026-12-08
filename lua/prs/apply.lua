@@ -49,6 +49,7 @@ local function apply_in(root, thread, s)
 	end
 	vim.api.nvim_buf_set_lines(buf, start - 1, start - 1 + #s.original, false, s.replacement)
 	vim.bo[buf].buflisted = true
+	files.focus_file_window()
 	vim.api.nvim_set_current_buf(buf)
 	files.goto_line(start)
 	local moved = start ~= expected and string.format(" (found at line %d)", start) or ""

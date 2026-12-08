@@ -14,6 +14,39 @@ function M.goto_line(line)
 	vim.cmd("normal! zz")
 end
 
+---@param buf integer
+---@return boolean
+local function shows_file(buf)
+	return vim.bo[buf].buftype == "" or vim.api.nvim_buf_get_name(buf):match("^prs://[^/]+/[^/]+/blob/") ~= nil
+end
+
+---Files opened from a PR buffer go beside it, not over it: into a window of the tab
+---already showing a file (the previous one first, so jumping between threads doesn't
+---pile up splits), else a new split to its right. Elsewhere, the current window.
+function M.focus_file_window()
+	local from = vim.api.nvim_get_current_win()
+	if not require("prs.view").session(vim.api.nvim_win_get_buf(from)) then
+		return
+	end
+	local candidates = { vim.fn.win_getid(vim.fn.winnr("#")) }
+	vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
+	for _, win in ipairs(candidates) do
+		if
+			win ~= 0
+			and win ~= from
+			and vim.api.nvim_win_get_config(win).relative == ""
+			and shows_file(vim.api.nvim_win_get_buf(win))
+		then
+			vim.api.nvim_set_current_win(win)
+			return
+		end
+	end
+	-- Wiped as soon as the file replaces it.
+	local placeholder = vim.api.nvim_create_buf(false, true)
+	vim.bo[placeholder].bufhidden = "wipe"
+	vim.api.nvim_open_win(placeholder, true, { split = "right", win = from })
+end
+
 ---The cwd's clone of the PR's repo: nil (and no error) when the cwd is another repo.
 ---@param pr PrsPullRequest
 ---@param callback fun(clone: PrsRepo?, err: PrsError?)
@@ -69,6 +102,7 @@ function M.open_snapshot(pr, path, line, ref)
 	local name = string.format("prs://%s/blob/%s/%s", pr.repo, ref:sub(1, 12), path)
 	local existing = vim.fn.bufnr(name)
 	if existing ~= -1 and vim.api.nvim_buf_is_loaded(existing) then
+		M.focus_file_window()
 		vim.api.nvim_set_current_buf(existing)
 		M.goto_line(line)
 		return
@@ -94,6 +128,7 @@ function M.open_snapshot(pr, path, line, ref)
 		if ft then
 			vim.bo[buf].filetype = ft
 		end
+		M.focus_file_window()
 		vim.api.nvim_set_current_buf(buf)
 		M.goto_line(line)
 	end)
@@ -105,6 +140,7 @@ local function open_local(root, path, line)
 		notify.notify("Not Found", path .. " doesn't exist in the working tree", vim.log.levels.WARN)
 		return
 	end
+	M.focus_file_window()
 	vim.cmd.edit(vim.fn.fnameescape(full))
 	M.goto_line(line)
 end

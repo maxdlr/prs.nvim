@@ -643,19 +643,16 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 	end,
 })
 
--- Own filetype with the markdown parser: markdown highlighting without the user's
--- markdown LSPs, linters and formatters (one rewriting the buffer on `:w` would fight
--- the read-only structure).
+-- Not the markdown filetype: a formatter rewriting the buffer on `:w` would fight the
+-- read-only structure.
 ---@param buf integer
 local function set_filetype(buf)
-	pcall(vim.treesitter.language.register, "markdown", M.FILETYPE)
-	vim.bo[buf].filetype = M.FILETYPE
+	ui.markdown_filetype(buf, M.FILETYPE)
 	-- Indent guides draw through the read-only text (tables, wrapped lines).
 	vim.b[buf].snacks_indent = false
 	vim.b[buf].miniindentscope_disable = true
 	vim.b[buf].disable_autoformat = true
 	vim.b[buf].autoformat = false
-	ui.highlight_markdown(buf)
 end
 
 ---@param pr PrsPullRequest

@@ -63,6 +63,7 @@ describe("files.open", function()
 		for i = #restores, 1, -1 do
 			restores[i]()
 		end
+		vim.cmd("silent! only")
 		vim.cmd("silent! %bwipeout!")
 		vim.fn.delete(tmp, "rf")
 	end)
@@ -165,6 +166,59 @@ describe("files.open", function()
 		files.open_thread(pr, thread)
 		assert.equals(7, select(2, current()))
 		assert.matches("changed since", notified[1].message)
+	end)
+
+	describe("from a PR buffer", function()
+		local pr_win, pr_buf
+
+		before_each(function()
+			pr_buf = vim.api.nvim_create_buf(true, true)
+			vim.api.nvim_set_current_buf(pr_buf)
+			pr_win = vim.api.nvim_get_current_win()
+			stub(require("prs.view"), {
+				session = function(buf)
+					return buf == pr_buf and {} or nil
+				end,
+			})
+			on_commit(pr.head_oid, pr.head)
+		end)
+
+		local function wins()
+			return vim.api.nvim_tabpage_list_wins(0)
+		end
+
+		it("opens the file in a split to its right, leaving the PR in its window", function()
+			files.open(pr, "src/a.lua", 12)
+			assert.equals(2, #wins())
+			assert.equals(pr_buf, vim.api.nvim_win_get_buf(pr_win))
+			assert.is_true(vim.fn.win_screenpos(0)[2] > vim.fn.win_screenpos(pr_win)[2])
+			assert.matches("src/a.lua$", (current()))
+			assert.equals(12, select(2, current()))
+		end)
+
+		it("reuses a window already showing a file instead of adding splits", function()
+			files.open(pr, "src/a.lua", 12)
+			vim.api.nvim_set_current_win(pr_win)
+			files.open_snapshot(pr, "src/a.lua", 2)
+			assert.equals(2, #wins())
+			assert.equals(pr_buf, vim.api.nvim_win_get_buf(pr_win))
+			assert.matches("/blob/", (current()))
+			vim.api.nvim_set_current_win(pr_win)
+			files.open(pr, "src/a.lua", 3)
+			assert.equals(2, #wins())
+		end)
+
+		it("leaves no placeholder buffer behind", function()
+			local before = #vim.api.nvim_list_bufs()
+			files.open(pr, "src/a.lua", 1)
+			assert.equals(before + 1, #vim.api.nvim_list_bufs())
+		end)
+	end)
+
+	it("opens in the current window outside a PR buffer", function()
+		on_commit(pr.head_oid, pr.head)
+		files.open(pr, "src/a.lua", 1)
+		assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
 	end)
 
 	it("refuses to check out a PR of another repo", function()
