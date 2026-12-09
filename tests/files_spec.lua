@@ -1,7 +1,7 @@
 local helpers = require("tests.helpers")
 local files = require("prs.files")
 local context = require("prs.context")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local pr_api = require("prs.pr")
 local gh = require("prs.gh")
 
@@ -42,8 +42,8 @@ describe("files.open", function()
 				cb({ name = "Owner/Repo", root = tmp, url = "u" })
 			end,
 		})
-		stub(menu, {
-			open = function(title, items)
+		stub(honcho, {
+			menu = function(title, items)
 				menu_opened = { title = title, items = items }
 			end,
 		})

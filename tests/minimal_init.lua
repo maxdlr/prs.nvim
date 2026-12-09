@@ -25,13 +25,15 @@ end
 
 local plenary = find(vim.env.PLENARY_DIR, "plenary.nvim", "https://github.com/nvim-lua/plenary.nvim")
 local snacks = find(vim.env.SNACKS_DIR, "snacks.nvim", "https://github.com/folke/snacks.nvim")
+-- A sibling checkout first: prs is developed against the local honcho.
+local honcho = find(vim.env.HONCHO_DIR or vim.fs.joinpath(root, "..", "honcho.nvim"), "honcho.nvim", "https://github.com/maxdlr/honcho.nvim")
 
 -- Explicit runtimepath and no packpath: Neovim's Lua loader also searches
 -- pack/*/opt/*, and installed plugins (telescope, snacks) ship their own
 -- tests/helpers.lua that would shadow ours.
 -- Neovim's own runtime dirs ($VIMRUNTIME, lib/nvim with the bundled parsers) stay.
 local nvim_prefix = vim.fn.fnamemodify(vim.env.VIMRUNTIME, ":h:h:h")
-local rtp = { root, plenary, snacks }
+local rtp = { root, plenary, snacks, honcho }
 for _, path in ipairs(vim.opt.rtp:get()) do
 	if vim.startswith(path, nvim_prefix) and not path:match("/site") then
 		table.insert(rtp, path)

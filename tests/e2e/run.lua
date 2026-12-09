@@ -267,7 +267,7 @@ check("Resolve thread sends the mutation (intercepted), then collapses and marks
 
 	key("<CR>")
 	local p = picker(5)
-	eq(p:items()[2].menu_item.label, "Resolve thread", "second menu item")
+	eq(p:items()[2].entry.label, "Resolve thread", "second menu item")
 	p.list:view(2)
 	p:action("confirm")
 	expect(wait_for(function()
@@ -287,7 +287,7 @@ check("Unresolve thread on the collapsed thread reopens and expands it", functio
 	expect(thread and thread.is_resolved, "cursor should still be on the resolved thread")
 	key("<CR>")
 	local p = picker(5)
-	eq(p:items()[2].menu_item.label, "Unresolve thread", "second menu item")
+	eq(p:items()[2].entry.label, "Unresolve thread", "second menu item")
 	p.list:view(2)
 	p:action("confirm")
 	expect(wait_for(function()
@@ -355,7 +355,7 @@ check("<CR> menu offers the PR actions (merge/close only on an open PR)", functi
 	local p = picker(8)
 	expect(p, "no menu")
 	local labels = vim.tbl_map(function(i)
-		return i.menu_item.label
+		return i.entry.label
 	end, p:items())
 	for _, want in ipairs({ "Diff", "Checks", "Checkout branch", "Assignees", "Reviewers", "Labels", "Base branch", "Refresh" }) do
 		expect(vim.tbl_contains(labels, want), "missing " .. want)
@@ -469,7 +469,7 @@ else
 		vim.cmd("Prs")
 		local p = picker(5)
 		local labels = vim.tbl_map(function(i)
-			return i.menu_item.label
+			return i.entry.label
 		end, p:items())
 		eq(labels[1], "Create", "first action")
 		expect(vim.tbl_contains(labels, "List · Review requested"), "review list")

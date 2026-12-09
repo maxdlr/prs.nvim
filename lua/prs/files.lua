@@ -1,6 +1,6 @@
 local context = require("prs.context")
 local gh = require("prs.gh")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local style = require("prs.style")
@@ -170,7 +170,7 @@ end
 ---@param pr PrsPullRequest
 ---@param clone PrsRepo
 ---@param then_do fun()
----@return PrsMenuItem
+---@return HonchoItem
 local function checkout_item(pr, clone, then_do)
 	return {
 		icon = style.ICONS.branch,
@@ -200,7 +200,7 @@ function M.open(pr, path, line, opts)
 			open_local(clone.root, path, line)
 			return
 		end
-		menu.open(not_checked_out_title(pr, branch), {
+		honcho.menu(not_checked_out_title(pr, branch), {
 			checkout_item(pr, clone, function()
 				open_local(clone.root, path, line)
 			end),
@@ -240,7 +240,7 @@ function M.with_checkout(pr, on_ready)
 			on_ready(clone.root)
 			return
 		end
-		menu.open(not_checked_out_title(pr, branch), {
+		honcho.menu(not_checked_out_title(pr, branch), {
 			checkout_item(pr, clone, function()
 				on_ready(clone.root)
 			end),

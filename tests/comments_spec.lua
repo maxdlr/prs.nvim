@@ -2,7 +2,7 @@ local helpers = require("tests.helpers")
 local actions = require("prs.actions")
 local comments = require("prs.comments")
 local compose = require("prs.compose")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local pr_api = require("prs.pr")
 local view = require("prs.view")
 
@@ -222,8 +222,8 @@ describe("the comment under the cursor", function()
 					cb(vim.deepcopy(server), nil)
 				end,
 			}),
-			helpers.stub(menu, {
-				open = function(title, items)
+			helpers.stub(honcho, {
+				menu = function(title, items)
 					opened = { title = title, items = items }
 				end,
 			}),

@@ -2,6 +2,11 @@
 
 local M = {}
 
+-- For every picker's `main`. On close, snacks focuses its "main" window, which by
+-- default skips non-file buffers: from a PR buffer (acwrite) focus would land in another
+-- window, and what the action opens or moves would happen there.
+M.PICKER_MAIN = { current = true }
+
 local hl_cache = {} ---@type table<string, string>
 
 local function normalize_hex(hex)

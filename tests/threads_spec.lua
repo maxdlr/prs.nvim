@@ -4,7 +4,7 @@ local render = require("prs.render")
 local style = require("prs.style")
 local view = require("prs.view")
 local actions = require("prs.actions")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 
 describe("pr.set_thread_resolved", function()
 	local calls, restore
@@ -342,8 +342,8 @@ describe("resolving in the PR buffer", function()
 				end)
 			end,
 		}))
-		table.insert(restores, helpers.stub(menu, {
-			open = function(title, items)
+		table.insert(restores, helpers.stub(honcho, {
+			menu = function(title, items)
 				opened_menu = { title = title, items = items }
 			end,
 		}))

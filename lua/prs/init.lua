@@ -2,9 +2,19 @@ local config = require("prs.config")
 
 local M = {}
 
+local HONCHO_API = 1
+
 ---@param opts PrsConfig?
 ---@return table
 function M.setup(opts)
+	local ok, honcho = pcall(require, "honcho")
+	if not ok or honcho.api_version ~= HONCHO_API then
+		require("prs.notify").notify(
+			"Missing Dependency",
+			("honcho.nvim (API v%d) is required for menus: install maxdlr/honcho.nvim"):format(HONCHO_API),
+			vim.log.levels.ERROR
+		)
+	end
 	config.setup(opts)
 	return M
 end

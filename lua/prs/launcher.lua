@@ -1,7 +1,7 @@
 local config = require("prs.config")
 local context = require("prs.context")
 local gh = require("prs.gh")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local notify = require("prs.notify")
 local style = require("prs.style")
 
@@ -144,7 +144,7 @@ function M.repo()
 	end)
 end
 
----@class PrsLauncherAction : PrsMenuItem
+---@class PrsLauncherAction : HonchoItem
 ---@field list integer? 1-based index into config.lists, for the List actions
 
 ---@param index integer 1-based index into config.lists
@@ -182,7 +182,7 @@ M.ACTIONS = {
 	repo = { icon = style.ICONS.repo, label = "Open repo", color = style.MENU.browser, desc = "in the browser", action = M.repo },
 }
 
----@return PrsMenuItem[]
+---@return HonchoItem[]
 function M.items()
 	local items = {}
 	for _, id in ipairs(config.options.menu.actions) do
@@ -202,7 +202,7 @@ function M.items()
 end
 
 function M.open_menu()
-	menu.open("PR", M.items(), { border_color = config.options.menu.border_color })
+	honcho.menu("PR", M.items(), { border_color = config.options.menu.border_color })
 end
 
 ---@param id string

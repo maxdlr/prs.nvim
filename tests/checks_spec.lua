@@ -1,6 +1,6 @@
 local helpers = require("tests.helpers")
 local checks = require("prs.checks")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local repo_api = require("prs.repo")
 local view = require("prs.view")
 
@@ -29,8 +29,8 @@ describe("checks", function()
 				refreshed = refreshed + 1
 			end,
 		})
-		stub(menu, {
-			open = function(title, items)
+		stub(honcho, {
+			menu = function(title, items)
 				opened = { title = title, items = items }
 			end,
 		})
@@ -58,12 +58,7 @@ describe("checks", function()
 	end)
 
 	it("offers logs, re-run and browser for a failed Actions check, re-running only after confirming", function()
-		local confirms, reruns, logs = {}, {}, {}
-		stub(menu, {
-			confirm = function(title, lines, label, on_confirm)
-				table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
-			end,
-		})
+		local reruns, logs = {}, {}
 		stub(repo_api, {
 			check_log = function(_, check, cb)
 				table.insert(logs, check.run_id)
@@ -92,10 +87,11 @@ describe("checks", function()
 		assert.same({ "9" }, logs)
 		assert.equals("a log", shown)
 
-		opened.items[2].action()
+		local rerun = opened.items[2]
+		assert.equals("Yes, re-run", rerun.confirm.label)
+		assert.matches("run 9", rerun.confirm.lines[1])
 		assert.equals(0, #reruns)
-		assert.matches("run 9", confirms[1].lines[1])
-		confirms[1].on_confirm()
+		rerun.action()
 		assert.same({ "9" }, reruns)
 		assert.equals(1, refreshed)
 	end)

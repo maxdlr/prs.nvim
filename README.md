@@ -18,6 +18,7 @@ threads, and a review diff picker. Everything goes through the
 - Neovim ≥ 0.10
 - [`gh`](https://cli.github.com), logged in (`gh auth login`)
 - [snacks.nvim](https://github.com/folke/snacks.nvim) with the picker enabled
+- [honcho.nvim](https://github.com/maxdlr/honcho.nvim) for menus, confirmations and choices (configure their look through `require('honcho').setup()`)
 
 ## Installation
 
@@ -27,6 +28,7 @@ threads, and a review diff picker. Everything goes through the
 ```lua
 vim.pack.add({
   'https://github.com/folke/snacks.nvim',
+  'https://github.com/maxdlr/honcho.nvim',
   'https://github.com/maxdlr/prs.nvim',
 })
 require('prs').setup()
@@ -40,7 +42,7 @@ require('prs').setup()
 ```lua
 {
   'maxdlr/prs.nvim',
-  dependencies = { 'folke/snacks.nvim' },
+  dependencies = { 'folke/snacks.nvim', 'maxdlr/honcho.nvim' },
   opts = {},
 }
 ```

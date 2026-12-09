@@ -1,6 +1,6 @@
 local helpers = require("tests.helpers")
 local actions = require("prs.actions")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local pr_api = require("prs.pr")
 local view = require("prs.view")
 local repo_api = require("prs.repo")
@@ -20,7 +20,7 @@ describe("PR actions", function()
 		table.insert(restores, restore_notify)
 		session = { repo = "owner/repo", number = 7, pr = helpers.pr({ author = "max", assignees = { "max" } }) }
 
-		stub(menu, {
+		stub(honcho, {
 			-- Records what the user was offered and answers with `next_choice`.
 			choose = function(title, choices, opts, on_done)
 				table.insert(choose_calls, { title = title, choices = choices, opts = opts })
@@ -160,8 +160,8 @@ describe("PR actions", function()
 		local opened
 
 		before_each(function()
-			stub(menu, {
-				open = function(title, items)
+			stub(honcho, {
+				menu = function(title, items)
 					opened = { title = title, items = items }
 				end,
 			})
@@ -233,9 +233,9 @@ describe("PR actions", function()
 
 		before_each(function()
 			confirms, writes = {}, {}
-			stub(menu, {
-				confirm = function(title, lines, label, on_confirm)
-					table.insert(confirms, { title = title, lines = lines, label = label, on_confirm = on_confirm })
+			stub(honcho, {
+				confirm = function(spec)
+					table.insert(confirms, spec)
 				end,
 			})
 			stub(repo_api, {

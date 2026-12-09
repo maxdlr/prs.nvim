@@ -2,7 +2,7 @@ local comments = require("prs.comments")
 local config = require("prs.config")
 local files = require("prs.files")
 local gh = require("prs.gh")
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -46,7 +46,7 @@ end
 ---@param kind 'assignee'|'reviewer'|'label'
 local function edit_list(session, title, kind, choices, current)
 	local pr = session.pr
-	menu.choose(title, choices, { multi = true, selected = current }, function(chosen)
+	honcho.choose(title, choices, { multi = true, selected = current }, function(chosen)
 		local add, remove = M._diff_sets(current, chosen)
 		if #add + #remove == 0 then
 			return
@@ -133,7 +133,7 @@ function M.edit_base(session)
 				table.insert(choices, { value = branch, desc = branch == pr.base and "current" or nil })
 			end
 		end
-		menu.choose("Base branch", choices, {}, function(chosen)
+		honcho.choose("Base branch", choices, {}, function(chosen)
 			local base = chosen[1]
 			if not base or base == pr.base then
 				return
@@ -171,14 +171,19 @@ end
 ---@param method PrsMergeMethod
 local function confirm_merge(session, method)
 	local pr = session.pr
-	menu.confirm(string.format("Merge #%d", pr.number), {
-		string.format("Merges \"%s\"", pr.title),
-		string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
-		"The PR can't be reopened as merged: this can't be undone from here.",
-		"Your branch (remote and local) is left as it is.",
-	}, "Yes, merge", function()
-		pr_api.merge(pr.repo, pr.number, method, view().after_write(session, "merged into " .. pr.base))
-	end)
+	honcho.confirm({
+		title = string.format("Merge #%d", pr.number),
+		lines = {
+			string.format("Merges \"%s\"", pr.title),
+			string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
+			"The PR can't be reopened as merged: this can't be undone from here.",
+			"Your branch (remote and local) is left as it is.",
+		},
+		label = "Yes, merge",
+		on_confirm = function()
+			pr_api.merge(pr.repo, pr.number, method, view().after_write(session, "merged into " .. pr.base))
+		end,
+	})
 end
 
 ---@param session PrsSession
@@ -203,7 +208,7 @@ function M.merge(session)
 		local choices = vim.tbl_map(function(method)
 			return { value = method, label = MERGE_METHODS[method].label, desc = MERGE_METHODS[method].desc }
 		end, methods)
-		menu.choose("Merge method", choices, {}, function(chosen)
+		honcho.choose("Merge method", choices, {}, function(chosen)
 			if chosen[1] then
 				confirm_merge(session, chosen[1])
 			end
@@ -217,12 +222,17 @@ function M.close(session)
 	if blocked_by_protection(pr) then
 		return
 	end
-	menu.confirm(string.format("Close #%d", pr.number), {
-		string.format("Closes \"%s\" without merging it.", pr.title),
-		"Nothing is deleted: the PR can be reopened on GitHub later.",
-	}, "Yes, close", function()
-		pr_api.close(pr.repo, pr.number, view().after_write(session, "closed"))
-	end)
+	honcho.confirm({
+		title = string.format("Close #%d", pr.number),
+		lines = {
+			string.format("Closes \"%s\" without merging it.", pr.title),
+			"Nothing is deleted: the PR can be reopened on GitHub later.",
+		},
+		label = "Yes, close",
+		on_confirm = function()
+			pr_api.close(pr.repo, pr.number, view().after_write(session, "closed"))
+		end,
+	})
 end
 
 ---Shows the thread in its new state: collapsed once resolved, expanded once reopened,
@@ -258,7 +268,7 @@ end
 ---@param session PrsSession
 ---@param comment PrsComment? the comment under the cursor
 ---@param thread PrsThread?
----@return PrsMenuItem[] "Edit comment…" when it's the viewer's, "Copy comment URL"
+---@return HonchoItem[] "Edit comment…" when it's the viewer's, "Copy comment URL"
 local function comment_actions(session, comment, thread)
 	local items = {}
 	if comment and comment.mine then
@@ -291,7 +301,7 @@ end
 ---@param session PrsSession
 ---@param thread PrsThread
 ---@param comment PrsComment?
----@return PrsMenuItem[]
+---@return HonchoItem[]
 local function suggestion_items(session, thread, comment)
 	local found = {}
 	for _, c in ipairs(comment and { comment } or thread.comments) do
@@ -317,7 +327,7 @@ end
 ---@param session PrsSession
 ---@param thread PrsThread
 ---@param comment PrsComment? the thread's comment under the cursor
----@return PrsMenuItem[]
+---@return HonchoItem[]
 local function thread_items(session, thread, comment)
 	view().capture_folds(session)
 	local collapsed = render.thread_collapsed(thread, session.expanded)
@@ -368,7 +378,7 @@ end
 
 ---@param session PrsSession
 ---@param comment PrsComment
----@return PrsMenuItem[]
+---@return HonchoItem[]
 local function comment_items(session, comment)
 	local items = {
 		{
@@ -394,7 +404,7 @@ end
 
 ---@param session PrsSession
 ---@param reviewer PrsReviewer? the reviewer under the cursor
----@return PrsMenuItem[] "Re-request review" once they've reviewed
+---@return HonchoItem[] "Re-request review" once they've reviewed
 local function reviewer_items(session, reviewer)
 	if not reviewer or reviewer.team or reviewer.state == "REQUESTED" or reviewer.state == "PENDING" then
 		return {}
@@ -414,7 +424,7 @@ end
 
 ---The PR's own actions, by id; the draft, merge and close ones only on an open PR.
 ---@param session PrsSession
----@return table<string, PrsMenuItem>
+---@return table<string, HonchoItem>
 local function pr_actions(session)
 	local pr = session.pr
 	local open = pr.state == "OPEN"
@@ -566,16 +576,10 @@ local PINNED = {
 	url = { "browser", "copy_url" },
 }
 
----@param name string
----@return PrsMenuItem
-local function separator(name)
-	return { label = "─────────── " .. name, action = false }
-end
-
 ---The actions on what's under the cursor first (a thread, a comment, a reviewer, a
 ---metadata row), then the rest of the PR's in their usual groups.
 ---@param session PrsSession
----@return PrsMenuItem[]
+---@return HonchoItem[]
 function M.items(session)
 	local section = view().section_at_cursor(session)
 	local thread = view().thread_at_cursor(session)
@@ -601,7 +605,7 @@ function M.items(session)
 		end
 		if #rest > 0 then
 			if #items > 0 then
-				table.insert(items, separator(group.name))
+				table.insert(items, honcho.separator(group.name))
 			end
 			vim.list_extend(items, rest)
 		end
@@ -611,7 +615,7 @@ end
 
 ---@param session PrsSession
 function M.open(session)
-	menu.open(string.format("#%d", session.pr.number), M.items(session), { border_color = config.options.menu.border_color })
+	honcho.menu(string.format("#%d", session.pr.number), M.items(session), { border_color = config.options.menu.border_color })
 end
 
 return M

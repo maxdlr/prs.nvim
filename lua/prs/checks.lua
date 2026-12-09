@@ -1,4 +1,4 @@
-local menu = require("prs.menu")
+local honcho = require("honcho")
 local notify = require("prs.notify")
 local repo_api = require("prs.repo")
 local style = require("prs.style")
@@ -46,22 +46,6 @@ local function load_log(session, check)
 	end)
 end
 
----@param session PrsSession
----@param check PrsCheck
-local function confirm_rerun(session, check)
-	menu.confirm("Re-run " .. check.name, {
-		string.format("Re-runs the failed jobs of the workflow run behind \"%s\" (run %s).", check.name, check.run_id),
-		"Jobs that already passed are kept: only the failed ones start again.",
-		"Those checks go back to pending and use CI minutes.",
-	}, "Yes, re-run", function()
-		repo_api.rerun_failed(
-			session.pr.repo,
-			check.run_id,
-			require("prs.view").after_write(session, "re-running " .. check.name)
-		)
-	end)
-end
-
 ---Logs and re-run exist for GitHub Actions checks only; others just open their page.
 ---@param session PrsSession
 ---@param check PrsCheck
@@ -85,8 +69,21 @@ function M.check_menu(session, check)
 		table.insert(items, {
 			label = "Re-run failed jobs…",
 			color = style.CHECKS.pending.color,
+			confirm = {
+				title = "Re-run " .. check.name,
+				lines = {
+					string.format("Re-runs the failed jobs of the workflow run behind \"%s\" (run %s).", check.name, check.run_id),
+					"Jobs that already passed are kept: only the failed ones start again.",
+					"Those checks go back to pending and use CI minutes.",
+				},
+				label = "Yes, re-run",
+			},
 			action = function()
-				confirm_rerun(session, check)
+				repo_api.rerun_failed(
+					session.pr.repo,
+					check.run_id,
+					require("prs.view").after_write(session, "re-running " .. check.name)
+				)
 			end,
 		})
 	end
@@ -97,7 +94,7 @@ function M.check_menu(session, check)
 			vim.ui.open(check.url)
 		end,
 	})
-	menu.open(check.name, items)
+	honcho.menu(check.name, items)
 end
 
 ---@param session PrsSession
@@ -127,7 +124,7 @@ function M.open(session)
 			end,
 		}
 	end, checks)
-	menu.open("Checks", items)
+	honcho.menu("Checks", items)
 end
 
 return M
