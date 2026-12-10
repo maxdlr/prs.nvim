@@ -70,7 +70,11 @@ function M.show_pr(pr, focus)
 	while layout.lines[#layout.lines] == "" do
 		table.remove(layout.lines)
 	end
-	return open_float(layout.lines, layout.extmarks, focus)
+	-- A body ending in blank lines leaves its border marks on the rows trimmed above.
+	local extmarks = vim.tbl_filter(function(m)
+		return m.line < #layout.lines
+	end, layout.extmarks)
+	return open_float(layout.lines, extmarks, focus)
 end
 
 ---@return string? repo
