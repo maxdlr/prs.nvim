@@ -1,0 +1,277 @@
+*prs.txt*  Manage GitHub pull requests from Neovim
+
+================================================================================
+CONTENTS                                                       *prs-contents*
+
+  1. Introduction ........................ |prs-introduction|
+  2. Requirements ........................ |prs-requirements|
+  3. Setup and options ................... |prs-setup|
+  4. Commands ............................ |prs-commands|
+  5. The PR buffer ....................... |prs-buffer|
+  6. Pickers and floats .................. |prs-pickers|
+  7. Keymaps ............................. |prs-keymaps|
+  8. Lua API ............................. |prs-api|
+  9. Statusline .......................... |prs-statusline|
+ 10. Highlights .......................... |prs-highlights|
+ 11. Health .............................. |prs-health|
+
+================================================================================
+1. INTRODUCTION                                              *prs-introduction*
+
+prs.nvim manages pull requests from Neovim: a launcher, an editable PR buffer
+with review threads, and a review diff picker. Everything goes through the
+GitHub CLI (`gh`), which owns authentication and hosts: the plugin has no
+token to configure.
+
+The plugin sets no global keymap.
+
+================================================================================
+2. REQUIREMENTS                                              *prs-requirements*
+
+  - Neovim >= 0.10
+  - `gh`, logged in (`gh auth login`)
+  - `git`
+  - snacks.nvim, with the picker enabled
+  - honcho.nvim, API version 1 (menus, confirmations and choices)
+
+================================================================================
+3. SETUP AND OPTIONS                                              *prs-setup*
+
+|prs.setup()| is optional. Pass only what you want to change:
+>lua
+    require("prs").setup({
+      protected_branches = { "main", "master" },
+      create = {
+        draft = true,
+        assignee = "@me",
+        template = ".github/pull_request_template.md",
+      },
+      lists = {
+        { name = "Open", state = "open" },
+        { name = "Review requested", state = "open",
+          search = "review-requested:@me" },
+        { name = "Branch", state = "all", head = "@branch" },
+      },
+      menu = {
+        border_color = "#A1C7FF",
+        actions = {
+          "create", "view", "find", "list", "list_review", "list_branch",
+          "resume", "diff", "open", "url", "repo",
+        },
+      },
+      autosave = { enabled = true, debounce_ms = 1000 },
+      style = {
+        section_border_character = "▌ ",
+        editable_border_color = "#FFA500",
+        conceal = true,
+      },
+      threads = {
+        collapse_resolved = true,
+        hunk_lines = 6,
+        background = { open = "#58A6FF", resolved = "#8B949E" },
+      },
+      limit = 100,
+    })
+<
+                                                                 *prs-config*
+protected_branches  Branches where "View" says so instead of looking for a
+                    PR. Merge and close refuse them as head.
+create.draft        Create PRs as drafts.
+create.assignee     Passed to `--assignee`. `false` or "" to skip.
+create.template     PR body template, relative to the repo root. `--fill`
+                    is used when the file is missing.
+lists               PR lists. Replaced, never merged with the defaults. The
+                    launcher's three List actions are the first three
+                    entries, in order. Each entry needs a `name`.
+                    Keys: `name`, `state` ("open", "closed", "merged" or
+                    "all"), `search` (a GitHub search query), `author`,
+                    `head` ("@branch" is the current branch), `draft`
+                    (`false` hides drafts).
+menu.border_color   Border color of the menus and of the compose float.
+menu.actions        Launcher entries, in order. Replaced, not merged. An
+                    unknown name is reported and dropped.
+autosave.enabled    `false`: save on `:w` only.
+autosave.debounce_ms  Delay after leaving insert mode before saving.
+style.section_border_character  Left border of the editable sections.
+style.editable_border_color     Color of that border.
+style.conceal       Show markdown links as their text and hide `**` and
+                    backticks.
+threads.collapse_resolved  Fold resolved review threads.
+threads.hunk_lines  Diff lines shown above each thread.
+threads.background  Faint background of thread boxes, by state: hex colors,
+                    or `false` for no tint.
+limit               Maximum PRs fetched per list.
+
+                                                              *prs.setup()*
+require("prs").setup({opts})
+    Configure the plugin. Returns the module. A missing or incompatible
+    honcho.nvim shows an error notification.
+
+================================================================================
+4. COMMANDS                                                    *prs-commands*
+
+                                                                       *:Prs*
+:Prs [action]           Without an argument: the launcher menu. With one: run
+                        that action directly. Actions: create, view, find,
+                        list, list_review, list_branch, resume, diff, open,
+                        url, repo. They complete.
+
+  create        Create a PR from the last commit (draft, see `create`).
+  view          Open the current branch's PR.
+  find          Open a PR by number.
+  list          Open the first list of `lists`.
+  list_review   Open the second list.
+  list_branch   Open the third list.
+  resume        Reopen the last viewed PR.
+  diff          Review diff picker of the current branch's PR.
+  open          Open the branch's PR in the browser.
+  url           Copy the branch's PR URL.
+  repo          Open the repository in the browser.
+
+                                                                   *:PrsView*
+:PrsView [number]       Open a PR in the PR buffer; by default the current
+                        branch's. A leading `#` is accepted.
+
+                                                                   *:PrsList*
+:PrsList [name]         Open the PR list called [name]; the first by default.
+                        The names complete.
+
+                                                                   *:PrsDiff*
+:PrsDiff                The review diff picker, for the PR of the current
+                        buffer, else of the current branch.
+
+                                                                  *prs-scheme*
+A PR buffer has the name `prs://owner/repo/N`: `:e prs://owner/repo/7` opens
+it, and a session restore reopens it.
+
+Example mappings:
+>lua
+    vim.keymap.set("n", "<leader>gp", function()
+      require("prs").menu()
+    end, { desc = "PR commands" })
+<
+================================================================================
+5. THE PR BUFFER                                                *prs-buffer*
+
+A PR opens in a buffer of filetype `prs`, highlighted with the markdown
+treesitter parser: your markdown LSPs, linters and formatters do not attach.
+Title and description are edited in place and autosaved
+(`autosave.debounce_ms` after leaving insert mode), or saved at once with
+`:w`; everything else is read-only. Review threads are shown with their diff
+hunk (`threads.hunk_lines`) and can be folded.
+
+<CR> opens a menu of actions for what is under the cursor, then for the PR:
+reply to or resolve a thread, edit or copy a comment, apply a suggestion,
+re-request a review, diff, checks, checkout, draft or ready, merge, close,
+assignees, reviewers, labels, base branch, open in the browser, copy the
+URL, refresh.
+
+Files opened from the PR buffer (`gf`, the diff picker, an applied
+suggestion) open beside it: in a window of the tab already showing a file,
+else in a split on its right.
+
+================================================================================
+6. PICKERS AND FLOATS                                          *prs-pickers*
+
+  Diff picker   <CR> opens the file at the hunk, <C-b> opens it in the
+                browser's diff, <C-y> copies the file path. Typing a query
+                that starts with `--` searches inside the hunks.
+  Multi-select  For assignees, reviewers and labels: <Tab> toggles, <CR>
+                applies.
+  Compose float A markdown float (filetype `prs_compose`) to write a comment:
+                <C-CR> sends (needs a terminal that sends it distinctly),
+                `q` closes and keeps the text as a draft.
+  Checks menu   <CR> shows a log or re-runs failed jobs. In a log split, `q`
+                closes it.
+
+================================================================================
+7. KEYMAPS                                                      *prs-keymaps*
+
+All buffer-local to the PR buffer:
+
+  <CR>      Actions for what is under the cursor, then the PR's.
+  ]t, [t    Next, previous review thread.
+  gf        On a thread: open its file at its line. Elsewhere: the usual `gf`.
+  go        Open the URL under the cursor.
+  gb        Open the linked PR in a split to the right.
+  gB        Open the linked PR in this window.
+  K         Preview the linked PR in a float. Elsewhere: the usual `K`.
+  o, O      Refused on a single-line field.
+  :w        Save now.
+
+In insert mode, <CR>, <BS> and <Del> are guarded so that a field cannot gain
+a line break or merge with the read-only text around it.
+
+================================================================================
+8. LUA API                                                          *prs-api*
+
+                                                               *prs.menu()*
+require("prs").menu({action})
+    The launcher, or the launcher action [action] (see |:Prs|).
+
+                                                               *prs.view()*
+require("prs").view({number}, {repo})
+    Open a PR. Without {number}: the current branch's. {repo} is `owner/name`
+    and defaults to the repo of the working directory.
+
+                                                          *prs.open_link()*
+require("prs").open_link({opts})
+    Open the PR linked under the cursor in a PR buffer. `opts.split = true`
+    uses a vertical split on the right. Returns `false` when the cursor is
+    not on a PR link. Safe in an `expr` mapping, so it can back a mapping in
+    any buffer.
+
+                                                               *prs.list()*
+require("prs").list({name})
+    Open a list of `lists`; the first by default.
+
+                                                               *prs.diff()*
+require("prs").diff()
+    The review diff picker.
+
+                                                             *prs.resume()*
+require("prs").resume()
+    Reopen the last viewed PR.
+
+                                                         *prs.statusline()*
+require("prs").statusline()
+    See |prs-statusline|.
+
+                                                         *prs.list_names()*
+require("prs").list_names()
+    The names of the configured lists.
+
+================================================================================
+9. STATUSLINE                                                *prs-statusline*
+
+`require("prs").statusline()` returns a summary of the current branch's PR,
+for example `PR #12 ✗2 ●1 · 3 threads`: failing and pending checks, then open
+threads. A PR that is not open shows its state instead. It never blocks and
+returns "" when there is nothing to show. Nothing runs until it is first
+called.
+
+================================================================================
+10. HIGHLIGHTS                                              *prs-highlights*
+
+Colors are turned into highlight groups on use, and recreated after
+|:colorscheme|:
+
+  PrsFg{RRGGBB}     `fg` only, for a hex text color.
+  PrsBg{RRGGBB}     Pill background, with a readable text color.
+  PrsTint{RRGGBB}   Faint background tint (thread boxes).
+
+Other colors are existing groups, such as `Normal`.
+
+================================================================================
+11. HEALTH                                                      *prs-health*
+
+                                                           *:checkhealth-prs*
+>vim
+    :checkhealth prs
+<
+Checks the Neovim version, snacks.nvim, honcho.nvim (API v1), `gh` and `git`,
+and the configuration. It never contacts GitHub: whether `gh` is logged in is
+not checked (run `gh auth status`). It only reports whether GH_TOKEN or
+GITHUB_TOKEN is set, never its value.
+
+vim:tw=78:ts=8:ft=help:norl:
