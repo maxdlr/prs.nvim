@@ -1,4 +1,6 @@
+local airtable = require("prs.airtable")
 local config = require("prs.config")
+local discussion = require("prs.discussion")
 local files = require("prs.files")
 local honcho = require("honcho")
 local hover = require("prs.hover")
@@ -6,6 +8,7 @@ local inbox = require("prs.inbox")
 local layout = require("prs.dashboard_layout")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
+local seen = require("prs.seen")
 local style = require("prs.style")
 local ui = require("prs.ui")
 
@@ -17,15 +20,23 @@ M.NAME = "prs://dashboard"
 M.ZINDEX = 20
 ---Wait before the preview follows the cursor, so scrolling through rows fetches nothing.
 M.PREVIEW_DELAY_MS = 150
+---Time between two looks at the age of the data.
+M.TICK_MS = 30000
+---Age of the data past which getting the focus back refreshes it.
+M.FOCUS_REFRESH_SECONDS = 60
+---A refresh asked again this soon, while the last one still loads, is dropped.
+M.REFRESH_DEBOUNCE_MS = 1000
 
 local NS = vim.api.nvim_create_namespace("prs_dashboard")
 local PREVIEW_NS = vim.api.nvim_create_namespace("prs_dashboard_preview")
 local GROUP = "prs_dashboard"
 
 local THREADS_WIDTH = 4
+---Cells the title keeps before the markers after it give way, the least useful first.
+local TITLE_MIN = 12
 local AGE_WIDTH = 4
 local HINT = "R refresh · ? help "
-local AGE_STEP = "older than a week"
+local AGE_STEP = "newer than a week"
 
 ---@type table<PrsInboxColumn, string>
 local COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
@@ -79,6 +90,15 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field generation integer
 ---@field previews table<string, PrsPullRequest>
 ---@field restore { url: string, section: string }? the row to go back to after a refresh
+---@field folds { sections: table<string, boolean>, repos: table<string, boolean> } what is folded: a section id, or a section id and a repo
+---@field badges table<string, integer> comments waiting on me, by PR url
+---@field discussions table<string, { updated_at: string, discussion: PrsDiscussion }> what `K` fetched, by PR, until the PR changes or `R`
+---@field pending table<string, boolean> the requests of the last refresh not answered yet
+---@field silent boolean? the last refresh keeps what is shown
+---@field seen_fresh boolean nothing was ever seen: the first complete load marks every PR seen
+---@field updated_at integer? Unix time the last refresh finished
+---@field refreshed_at integer? `vim.uv.now()` of the last refresh started
+---@field timer uv.uv_timer_t? runs while a window shows the dashboard
 
 ---Nil while there is no dashboard buffer: every entry point checks `is_open()` first.
 ---@type PrsDashboardState?
@@ -124,35 +144,170 @@ end
 ---@field text string
 ---@field spans { [1]: integer, [2]: integer, [3]: string }[] byte start, byte end, highlight
 
----`#123 title` (the repo is in the header above its PRs), then the CI state, the open
----threads and the age, which stay whole when the title is cut.
+local UNICODE_ICONS = {
+	ci = { success = style.CHECKS.success.icon, failure = style.CHECKS.failure.icon, pending = style.CHECKS.pending.icon },
+	review = { approved = "✔", changes = "✘", required = "○" },
+	new = "●",
+	badge = "↩",
+	warn = "⚠",
+	airtable = "▦",
+}
+local ASCII_ICONS = {
+	ci = { success = "+", failure = "x", pending = "~" },
+	review = { approved = "+", changes = "x", required = "?" },
+	new = "*",
+	badge = "!",
+	warn = "!",
+	airtable = "@",
+}
+local REVIEW_HL = { approved = "DiagnosticOk", changes = "DiagnosticError", required = "DiagnosticWarn" }
+
+---The icon of a row: the one of `dashboard.icons`, else the default (ASCII with `dashboard.ascii`).
+---@param group 'ci'|'review'|'new'|'badge'|'warn'|'airtable'
+---@param key string? the state, for `ci` and `review`
+---@return string
+local function icon(group, key)
+	local options = config.options.dashboard
+	local base = options.ascii and ASCII_ICONS or UNICODE_ICONS
+	local custom = options.icons[group]
+	if key then
+		local own = type(custom) == "table" and custom[key]
+		return type(own) == "string" and own or base[group][key]
+	end
+	return type(custom) == "string" and custom or base[group]
+end
+
+---@param group 'ci'|'review'
+---@return integer display cells of the widest icon of the group
+local function icon_width(group)
+	local width = 1
+	for key in pairs(UNICODE_ICONS[group]) do
+		width = math.max(width, vim.fn.strdisplaywidth(icon(group, key)))
+	end
+	return width
+end
+
+---The review decision of a PR as an icon key: the decision, else `required` when a review is awaited.
+---@param pr PrsInboxPr
+---@return 'approved'|'changes'|'required'|nil
+local function review_key(pr)
+	local decision = inbox.decision(pr)
+	if decision == "APPROVED" then
+		return "approved"
+	elseif decision == "CHANGES_REQUESTED" then
+		return "changes"
+	elseif pr.review_decision == "REVIEW_REQUIRED" then
+		return "required"
+	end
+end
+
+---@class PrsDashboardRowOptions
+---@field prefix string? the stack glyphs before the title
+---@field context boolean? a dimmed row
+---@field new boolean? the PR changed since it was last seen
+---@field author string? shown after the title
+---@field badge integer? comments waiting on me
+---@field position integer? place in the stack
+---@field total integer? size of the stack
+---@field blocked boolean? a child: its parent is still open
+---@field warn boolean? approved while its parent is not
+---@field airtable boolean? the description links an Airtable record; nil: no column (no airtable.nvim)
+
+---The title (the repo is in the header above its PRs, the number in the preview), the author of
+---a PR of someone else and its place in a stack, then the dot of a change, the CI state, the
+---review decision, the comments waiting on me, the open threads and the age, which stay whole
+---when the title is cut.
 ---@param pr PrsInboxPr
 ---@param width integer display cells
 ---@param now integer? Unix time, for tests
+---@param opts PrsDashboardRowOptions?
 ---@return PrsDashboardRow
-function M.format_row(pr, width, now)
+function M.format_row(pr, width, now, opts)
+	opts = opts or {}
+	local prefix = opts.prefix or ""
 	local ci = pr.ci and style.CHECKS[pr.ci]
 	local threads = pr.open_threads > 0 and (style.THREAD_COUNT_ICON .. pr.open_threads) or ""
-	local right_ci = ci and ci.icon or " "
-	local right_threads = pad_left(threads, THREADS_WIDTH)
-	local right_age = pad_left(inbox.age(pr.created_at, now), AGE_WIDTH)
-	local right = string.format(" %s %s %s", right_ci, right_threads, right_age)
+	local review = review_key(pr)
+	local badge_icon = icon("badge")
+	local badge = (opts.badge or 0) > 0 and (badge_icon .. opts.badge) or ""
 
-	local ref = "#" .. pr.number
+	local right_parts = {
+		{ pad_right(opts.new and icon("new") or "", vim.fn.strdisplaywidth(icon("new"))), "PrsDashboardNew" },
+		{ pad_right(ci and icon("ci", pr.ci) or "", icon_width("ci")), ci and ci.hl },
+		{ pad_right(review and icon("review", review) or "", icon_width("review")), review and REVIEW_HL[review] },
+		{ pad_left(badge, vim.fn.strdisplaywidth(badge_icon) + 2), "DiagnosticInfo" },
+		{ pad_left(threads, THREADS_WIDTH), "DiagnosticWarn" },
+		{ pad_left(inbox.age(pr.created_at, now), AGE_WIDTH), "Comment" },
+	}
+	if opts.airtable ~= nil then
+		local mark = opts.airtable and icon("airtable") or ""
+		table.insert(right_parts, 6, { pad_right(mark, vim.fn.strdisplaywidth(icon("airtable"))), "PrsDashboardAirtable" })
+	end
+	local right, right_spans = "", {}
+	for _, part in ipairs(right_parts) do
+		right = right .. " "
+		if part[2] and vim.trim(part[1]) ~= "" then
+			table.insert(right_spans, { #right, #right + #part[1], part[2] })
+		end
+		right = right .. part[1]
+	end
+
+	local suffix = {}
+	if not opts.context then
+		if opts.author then
+			table.insert(suffix, { "@" .. opts.author, "Comment", 2 })
+		end
+		if opts.total then
+			table.insert(suffix, { string.format("%d/%d", opts.position, opts.total), "Comment", 4 })
+		end
+		if opts.blocked then
+			table.insert(suffix, { "blocked by parent", "Comment", 1 })
+		end
+		if opts.warn then
+			table.insert(suffix, { icon("warn") .. " approved before its parent", "PrsDashboardWarn", 3 })
+		end
+	end
+
 	local room = math.max(1, width - vim.fn.strdisplaywidth(right) - 1)
-	local left = pad_right(fit(ref .. " " .. pr.title, room), room)
+	local suffix_text, title_room
+	while true do
+		suffix_text = table.concat(vim.tbl_map(function(part)
+			return part[1]
+		end, suffix), " ")
+		title_room = suffix_text == "" and room or (room - vim.fn.strdisplaywidth(suffix_text) - 1)
+		if title_room >= TITLE_MIN or #suffix == 0 then
+			break
+		end
+		local lowest = 1
+		for i, part in ipairs(suffix) do
+			if part[3] < suffix[lowest][3] then
+				lowest = i
+			end
+		end
+		table.remove(suffix, lowest)
+	end
+	local left = pad_right(fit(prefix .. pr.title, title_room), title_room)
+	local suffix_start = #left + 1
+	if suffix_text ~= "" then
+		left = left .. " " .. suffix_text
+	end
 	local text = left .. " " .. right
 
-	local spans = { { 0, math.min(#ref, #left), "Special" } }
-	local ci_start = #left + 2
-	if ci then
-		table.insert(spans, { ci_start, ci_start + #right_ci, ci.hl })
+	if opts.context then
+		return { text = text, spans = { { 0, #text, "Comment" } } }
 	end
-	if threads ~= "" then
-		local threads_start = ci_start + #right_ci + 1 + (#right_threads - #threads)
-		table.insert(spans, { threads_start, threads_start + #threads, "DiagnosticWarn" })
+	local spans = {}
+	if prefix ~= "" then
+		table.insert(spans, { 0, math.min(#prefix, #left), "PrsDashboardRule" })
 	end
-	table.insert(spans, { #text - #right_age, #text, "Comment" })
+	local at = suffix_start
+	for _, part in ipairs(suffix) do
+		table.insert(spans, { at, at + #part[1], part[2] })
+		at = at + #part[1] + 1
+	end
+	for _, span in ipairs(right_spans) do
+		table.insert(spans, { span[1] + #left + 1, span[2] + #left + 1, span[3] })
+	end
 	return { text = text, spans = spans }
 end
 
@@ -297,10 +452,11 @@ end
 
 ---@param view PrsDashboardView
 ---@param id string
----@return PrsInboxPr?
+---@return PrsInboxPr? nil on a context row: it is there to show a stack, not to act on
 local function pr_in_section(view, id)
 	local win = section_win(view, id)
-	return win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]] or nil
+	local pr = win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]]
+	return pr and not pr.context and pr or nil
 end
 
 ---The PR under the cursor of the current window, when it is one of the sections.
@@ -328,10 +484,13 @@ local function define_highlights()
 	faint.default = true
 	vim.api.nvim_set_hl(0, "PrsDashboardRule", faint)
 	vim.api.nvim_set_hl(0, "PrsDashboardGroup", vim.deepcopy(faint))
-	vim.api.nvim_set_hl(0, "PrsDashboardRepo", { link = "Special", default = true })
+	local title = vim.api.nvim_get_hl(0, { name = "Title", link = false })
+	vim.api.nvim_set_hl(0, "PrsDashboardRepo", { fg = title.fg, bold = true, default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardWarn", { link = "DiagnosticWarn", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardNew", { link = "DiagnosticInfo", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardAirtable", { link = "Special", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorder", { link = "Title", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorderActive", { link = "FloatBorder", default = true })
-	local title = vim.api.nvim_get_hl(0, { name = "Title", link = false })
 	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
 end
 define_highlights()
@@ -348,9 +507,14 @@ local RULE = string.rep("─", 300)
 ---@return table[] chunks of a virtual line
 local function virt_line(line, width)
 	if line.kind == "repo" then
-		return { { (line.repo:match("[^/]+$") or line.repo) .. " ", "PrsDashboardRepo" }, { RULE, "PrsDashboardRule" } }
+		local name = (line.repo:match("[^/]+$") or line.repo) .. (line.count and string.format(" (%d)", line.count) or "")
+		return { { name .. " ", "PrsDashboardRepo" }, { RULE, "PrsDashboardRule" } }
 	elseif line.kind == "age" then
 		return { { pad_left(AGE_STEP, width), "PrsDashboardGroup" } }
+	elseif line.kind == "blank" then
+		return { { "", "Normal" } }
+	elseif line.kind == "description" then
+		return { { " " .. fit(line.text, math.max(1, width - 1)), "PrsDashboardGroup" } }
 	end
 	return { { RULE, "PrsDashboardRule" } }
 end
@@ -412,17 +576,89 @@ local function section_prs(id)
 	return model.sections[id] or {}
 end
 
----The PRs of a section a repo after the other, with the virtual lines above each.
+---@param login string?
+---@return boolean
+local function is_me(login)
+	return login ~= nil and model ~= nil and login:lower() == (model.viewer or ""):lower()
+end
+
+---Every PR the dashboard holds, where the parents of a stack are looked for.
+---@return PrsInboxPr[]
+local function known_prs()
+	local all = {}
+	for _, prs in pairs(model.sections) do
+		vim.list_extend(all, prs)
+	end
+	return all
+end
+
+---@param id string
+---@param repo string
+---@return string
+local function repo_fold_key(id, repo)
+	return id .. "\0" .. repo
+end
+
+---The PRs of a section a repo after the other, stacks in tree order, with the virtual lines above each.
+---A folded repo is one placeholder entry in place of its rows.
 ---@param id string
 ---@param now integer? Unix time, for tests
----@return PrsInboxPr[] ordered
+---@return PrsInboxPr[] ordered a parent the section does not hold has `context` set, a placeholder `fold`
 ---@return PrsLineAbove[][] above
+---@return PrsStackEntry[] entries
 local function section_plan(id, now)
-	local ordered = layout.group_by_repo(section_prs(id))
-	local entries = vim.tbl_map(function(pr)
-		return { repo = pr.repo, old = inbox.is_week_old(pr.created_at, now) }
-	end, ordered)
-	return ordered, layout.plan(entries)
+	local entries = layout.stack(section_prs(id), known_prs())
+	local counts = {}
+	for _, entry in ipairs(entries) do
+		counts[entry.repo] = (counts[entry.repo] or 0) + (entry.context and 0 or 1)
+	end
+	local shown, folded = {}, {}
+	for _, entry in ipairs(entries) do
+		if model.folds.repos[repo_fold_key(id, entry.repo)] then
+			if not folded[entry.repo] then
+				folded[entry.repo] = true
+				local pr = { repo = entry.repo, number = 0, url = "", title = "", created_at = "", updated_at = "", fold = true, context = true, count = counts[entry.repo] }
+				table.insert(shown, { repo = entry.repo, pr = pr, prefix = "", depth = 0, context = true, folded = true })
+			end
+		else
+			table.insert(shown, entry)
+		end
+	end
+	entries = shown
+	local ordered = vim.tbl_map(function(entry)
+		return (entry.context and not entry.folded) and vim.tbl_extend("force", entry.pr, { context = true }) or entry.pr
+	end, entries)
+	local above = layout.plan(vim.tbl_map(function(entry)
+		return {
+			repo = entry.repo,
+			old = inbox.is_week_old(entry.pr.created_at, now),
+			depth = entry.depth,
+			context = entry.context,
+			folded = entry.folded,
+		}
+	end, entries))
+	for _, lines in ipairs(above) do
+		for _, line in ipairs(lines) do
+			line.count = line.kind == "repo" and counts[line.repo] or nil
+		end
+	end
+	local description = section_def(id).description
+	if description and #ordered > 0 then
+		table.insert(above[1], 1, { kind = "description", text = (description:gsub("%s+", " ")) })
+	end
+	return ordered, above, entries
+end
+
+---@param pr PrsInboxPr
+---@return integer comments waiting on me
+local function badge_of(pr)
+	if not pr.discussion or model.viewer == "" then
+		return 0
+	end
+	if model.badges[pr.url] == nil then
+		model.badges[pr.url] = discussion.waiting_count(pr.discussion, model.viewer)
+	end
+	return model.badges[pr.url]
 end
 
 ---@param id string
@@ -438,20 +674,36 @@ local function section_content(id, inner, height)
 		local message = ((err and err.message) or "failed"):gsub("%s+", " ")
 		return message_content(fit(message, inner), "DiagnosticError")
 	end
-	local ordered, above = section_plan(id)
+	if model.folds.sections[id] then
+		return message_content(fit(string.format("▸ %s (%d)", section_def(id).title, #section_prs(id)), inner), "Comment")
+	end
+	local ordered, above, entries = section_plan(id)
+	local track = config.options.dashboard.seen
+	local has_airtable = airtable.api() ~= nil
 	local lines, rows = {}, {}
 	for i, pr in ipairs(ordered) do
-		rows[i] = M.format_row(pr, inner)
+		local entry = entries[i]
+		if entry.folded then
+			local text = fit(string.format("▸ %s (%d)", pr.repo:match("[^/]+$") or pr.repo, pr.count), inner)
+			rows[i] = { text = text, spans = { { 0, #text, "PrsDashboardRepo" } } }
+		else
+			rows[i] = M.format_row(pr, inner, nil, {
+				prefix = entry.prefix,
+				context = entry.context,
+				new = track and not entry.context and seen.is_unseen(pr),
+				author = (not is_me(pr.author)) and pr.author or nil,
+				badge = entry.context and 0 or badge_of(pr),
+				position = entry.position,
+				total = entry.total,
+				blocked = entry.parent ~= nil,
+				warn = entry.parent ~= nil and inbox.decision(pr) == "APPROVED" and inbox.decision(entry.parent) ~= "APPROVED",
+				airtable = has_airtable and #airtable.links(pr.body) > 0 or nil,
+			})
+		end
 		lines[i] = rows[i].text
 	end
 	local hidden, fitting = layout.overflow(above, height)
 	return { lines = lines, rows = rows, shown = ordered, above = above, hidden = hidden, fitting = fitting }
-end
-
----@param id string
----@return boolean
-local function is_visible(id)
-	return section_status(id) ~= "ok" or #section_prs(id) > 0
 end
 
 ---@param id string
@@ -681,7 +933,9 @@ local function place_labels(view, labels)
 			vim.api.nvim_win_set_config(entry.win, open_config)
 		end
 		local text, hl = " " .. label.text, "PrsDashboardColumn"
-		if label.kind == "group" then
+		if label.kind == "empty" then
+			hl = "PrsDashboardGroup"
+		elseif label.kind == "group" then
 			text = text .. " " .. string.rep("─", math.max(0, label.width - vim.fn.strdisplaywidth(text) - 1))
 			hl = "PrsDashboardGroup"
 		end
@@ -705,6 +959,19 @@ local function set_preview(view, lines, extmarks)
 	require("prs.render").apply_extmarks(view.preview_buf, PREVIEW_NS, extmarks or {})
 end
 
+---Remembers that the PR was looked at, so its dot goes away.
+---@param pr PrsInboxPr
+local function mark_seen(pr)
+	if model and config.options.dashboard.seen and seen.mark(pr) then
+		model.version = model.version + 1
+		vim.schedule(function()
+			if model then
+				sync()
+			end
+		end)
+	end
+end
+
 ---Follows the PR under the cursor, of the current section or else the last one visited.
 ---@param view PrsDashboardView
 function update_preview(view)
@@ -723,6 +990,7 @@ function update_preview(view)
 	if view.preview_key == key then
 		return
 	end
+	mark_seen(pr)
 	view.preview_key = key
 	local cached = model.previews[key]
 	if cached then
@@ -750,6 +1018,17 @@ function update_preview(view)
 	end)
 end
 
+---@param seconds integer
+---@return string `just now`, `2m ago`, `3h ago`
+function M.ago_text(seconds)
+	if seconds < 60 then
+		return "just now"
+	elseif seconds < 3600 then
+		return string.format("%dm ago", math.floor(seconds / 60))
+	end
+	return string.format("%dh ago", math.floor(seconds / 3600))
+end
+
 ---The scope at the left of the one line of the buffer; the totals and the hint sit at the right of every window.
 local function render_header()
 	local scope = config.options.dashboard.scope
@@ -759,12 +1038,17 @@ local function render_header()
 	if status == "" then
 		status = is_loading() and "loading…" or "nothing waiting for you"
 	end
+	local chunks = { { status .. " · ", "Title" } }
+	if model.updated_at then
+		table.insert(chunks, { "updated " .. M.ago_text(os.time() - model.updated_at) .. " · ", "Comment" })
+	end
+	table.insert(chunks, { HINT, "Comment" })
 	set_lines(model.buf, { left })
 	vim.api.nvim_buf_clear_namespace(model.buf, NS, 0, -1)
 	vim.api.nvim_buf_set_extmark(model.buf, NS, 0, 0, {
 		end_col = #left,
 		hl_group = "Title",
-		virt_text = { { status .. " · ", "Title" }, { HINT, "Comment" } },
+		virt_text = chunks,
 		virt_text_pos = "right_align",
 	})
 end
@@ -802,17 +1086,22 @@ local function render_view(view, force)
 	local columns = { mine = {}, others = {} }
 	local last_group = {}
 	local sections = inbox.sections()
+	local counted = { mine = 0, others = 0 }
 	for _, section in ipairs(sections) do
-		if is_visible(section.id) then
+		local column = columns[section.column]
+		local status = section_status(section.id)
+		if status == "ok" and #section_prs(section.id) == 0 then
+			table.insert(column, { id = section.id, wanted = 1, empty = string.format("%s (0)", section.title) })
+		else
 			local rows = 1
-			if section_status(section.id) == "ok" then
+			if status == "ok" and not model.folds.sections[section.id] then
 				rows = layout.screen_rows(select(2, section_plan(section.id)))
 			end
-			local column = columns[section.column]
 			local slot = { id = section.id, wanted = rows + 2 }
-			slot.column_title = #column == 0 and COLUMN_TITLES[section.column] or nil
+			slot.column_title = counted[section.column] == 0 and COLUMN_TITLES[section.column] or nil
+			counted[section.column] = counted[section.column] + 1
 			if last_group[section.column] ~= section.group then
-				slot.group_title = GROUP_TITLES[section.group]
+				slot.group_title = (not section.query) and GROUP_TITLES[section.group] or nil
 				last_group[section.column] = section.group
 			end
 			table.insert(column, slot)
@@ -894,8 +1183,11 @@ local function on_request(request, generation, sources, viewer, err)
 	if not is_open() or model.generation ~= generation then
 		return
 	end
+	model.pending[request] = nil
 	if err then
-		model.sources[request] = { status = "error", err = err }
+		if not model.silent then
+			model.sources[request] = { status = "error", err = err }
+		end
 	else
 		model.sources[request] = { status = "ok" }
 		for name, prs in pairs(sources or {}) do
@@ -904,31 +1196,54 @@ local function on_request(request, generation, sources, viewer, err)
 		model.viewer = viewer or model.viewer
 	end
 	model.sections = inbox.classify(model.raw, model.viewer)
+	model.badges = {}
 	if not is_loading() and model.sources.mine.status == "ok" and model.sources.others.status == "ok" then
 		inbox.remember(model.sections)
+		if config.options.dashboard.seen then
+			seen.sync(known_prs(), model.seen_fresh)
+			model.seen_fresh = false
+		end
+	end
+	if next(model.pending) == nil then
+		model.updated_at = os.time()
 	end
 	render()
 	restore_row()
 end
 
----Starts the requests again: every section shows its loading line until its data is back.
-function M.refresh()
+---Starts the requests again: every section shows its loading line until its data is back. A
+---silent refresh keeps what is shown until the new data is in, and keeps it when a request fails.
+---@param opts { silent: boolean? }?
+function M.refresh(opts)
 	if not is_open() then
 		return
 	end
-	local pr, id = M.pr_at_cursor()
-	model.restore = pr and { url = pr.url, section = id } or model.restore
+	local silent = type(opts) == "table" and opts.silent == true
+	local now = vim.uv.now()
+	if next(model.pending) ~= nil and model.refreshed_at and now - model.refreshed_at < M.REFRESH_DEBOUNCE_MS then
+		return
+	end
+	model.refreshed_at = now
 	model.generation = model.generation + 1
 	local generation = model.generation
-	model.raw, model.previews = {}, {}
-	for _, view in pairs(model.views) do
-		view.preview_key = nil
-	end
-	model.sections = inbox.classify({}, "")
+	model.silent = silent
+	model.pending = {}
 	for _, request in ipairs(inbox.requests()) do
-		model.sources[request] = { status = "loading" }
+		model.pending[request] = true
 	end
-	render()
+	if not silent then
+		local pr, id = M.pr_at_cursor()
+		model.restore = pr and { url = pr.url, section = id } or model.restore
+		model.raw, model.previews, model.discussions = {}, {}, {}
+		for _, view in pairs(model.views) do
+			view.preview_key = nil
+		end
+		model.sections = inbox.classify({}, "")
+		for _, request in ipairs(inbox.requests()) do
+			model.sources[request] = { status = "loading" }
+		end
+		render()
+	end
 	inbox.fetch(function(request, sources, viewer, err)
 		on_request(request, generation, sources, viewer, err)
 	end)
@@ -1012,12 +1327,6 @@ local function view_window(view)
 	end
 end
 
----@param login string?
----@return boolean
-local function is_me(login)
-	return login ~= nil and model ~= nil and login:lower() == (model.viewer or ""):lower()
-end
-
 ---Reviewers who already reviewed, to ask again.
 ---@param pr PrsInboxPr
 ---@return PrsInboxReview[]
@@ -1046,13 +1355,162 @@ local function rerequest(pr, login)
 	end)
 end
 
+---@param text string
+---@param width integer display cells
+---@return string[]
+local function wrap_text(text, width)
+	local lines, line = {}, ""
+	for word in text:gmatch("%S+") do
+		if line ~= "" and vim.fn.strdisplaywidth(line .. " " .. word) > width then
+			table.insert(lines, line)
+			line = ""
+		end
+		line = line == "" and word or (line .. " " .. word)
+	end
+	table.insert(lines, line)
+	return lines
+end
+
+---A centered info float: q and <Esc> close it and give the window, the cursor and the mode back.
+---@param title string
+---@param lines HonchoFloatLine[]
+---@param width integer? text width
+---@return HonchoFloat
+local function open_float(title, lines, width)
+	return honcho.float(title, lines, { width = width, border_color = config.options.menu.border_color })
+end
+
+---The PR buffer of a PR: beside the dashboard, in the window of another PR buffer when there is one.
+---@param view PrsDashboardView
+---@param pr PrsInboxPr
+---@param extra table? more options of `view.open`
+local function open_in_view(view, pr, extra)
+	local win = view_window(view)
+	require("prs.view").open(
+		pr.repo,
+		pr.number,
+		vim.tbl_extend("force", { win = win or view.host_win, split = win == nil }, extra or {})
+	)
+end
+
+---@type { key: string, title: string }[]
+local DISCUSSION_LISTS = {
+	{ key = "others_open", title = "By others, not resolved" },
+	{ key = "threads", title = "Review threads" },
+	{ key = "comments", title = "Plain comments" },
+	{ key = "resolved", title = "Resolved threads" },
+	{ key = "replies", title = "Replies to my comments" },
+	{ key = "answered", title = "Mine, answered or resolved" },
+}
+
+---@param entry PrsDiscussionEntry
+---@param width integer
+---@return string
+local function entry_line(entry, width)
+	local first = (entry.body:match("[^\r\n]+") or ""):gsub("^%s+", "")
+	local tail = entry.note or entry.path
+	local text = string.format("  @%s  %s", entry.author, first)
+	if tail then
+		local room = math.max(0, width - vim.fn.strdisplaywidth(tail) - 3)
+		return pad_right(fit(text, room), room) .. "  " .. tail
+	end
+	return fit(text, width)
+end
+
+---@param float HonchoFloat
+---@param discussion PrsDiscussion
+---@param width integer
+---@return PrsDiscussionEntry[] entries by line, a hole for a title
+local function fill_discussion(float, discussion, width)
+	local lines, entries = {}, {}
+	for _, list in ipairs(DISCUSSION_LISTS) do
+		table.insert(lines, { { string.format("%s (%d)", list.title, #discussion[list.key]), "PrsDashboardColumn" } })
+		for _, entry in ipairs(discussion[list.key]) do
+			table.insert(lines, entry_line(entry, width))
+			entries[#lines] = entry
+		end
+	end
+	float.set_lines(lines)
+	return entries
+end
+
+---What the copy actions put in the register, one PR a line.
+---@param prs PrsInboxPr[]
+---@param format 'url'|'markdown'|'title_url'?  default: `dashboard.copy_format`
+---@return string
+function M.copy_text(prs, format)
+	format = format or config.options.dashboard.copy_format
+	local lines = vim.tbl_map(function(pr)
+		if format == "markdown" then
+			return string.format("[%s](%s)", pr.title, pr.url)
+		elseif format == "title_url" then
+			return string.format("%s -- %s", pr.title, pr.url)
+		end
+		return pr.url
+	end, prs)
+	return table.concat(lines, "\n")
+end
+
+---@param prs PrsInboxPr[]
+local function copy(prs)
+	if #prs == 0 then
+		return
+	end
+	local text = M.copy_text(prs)
+	vim.fn.setreg("+", text)
+	vim.fn.setreg('"', text)
+	notify.notify("Copied", #prs == 1 and text or string.format("%d PRs", #prs), vim.log.levels.INFO)
+end
+
+---Leaves the section as it is and draws it again from the folds.
+---@param id string
+---@param repo string? the repo to keep the cursor on
+local function redraw_fold(id, repo)
+	model.version = model.version + 1
+	render()
+	local view = current_view()
+	local win = view and section_win(view, id)
+	if not win then
+		return
+	end
+	for row, pr in ipairs(view.shown[id] or {}) do
+		if repo == nil or pr.repo == repo then
+			vim.api.nvim_win_set_cursor(win, { row, 0 })
+			break
+		end
+	end
+end
+
+---@param id string section id
+local function fold_section(id)
+	model.folds.sections[id] = not model.folds.sections[id] or nil
+	redraw_fold(id)
+end
+
+---The repo group under the cursor; on a folded section, unfolds the section.
+---@param view PrsDashboardView
+---@param id string section id
+local function fold_repo(view, id)
+	if model.folds.sections[id] then
+		return fold_section(id)
+	end
+	local win = section_win(view, id)
+	local row = win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]]
+	if row then
+		local key = repo_fold_key(id, row.repo)
+		model.folds.repos[key] = not model.folds.repos[key] or nil
+		redraw_fold(id, row.repo)
+	end
+end
+
 ---@class PrsDashboardAction
 ---@field icon string
 ---@field label string
 ---@field color string
 ---@field desc (fun(pr: PrsInboxPr): string?)|string?
 ---@field enabled (fun(pr: PrsInboxPr): boolean)?
----@field run fun(pr: PrsInboxPr, view: PrsDashboardView)
+---@field section boolean? acts on the section under the cursor, with or without a PR on the row
+---@field run fun(pr: PrsInboxPr?, view: PrsDashboardView, section: string?)
 
 ---By id: the keys of `config.DASHBOARD_ACTIONS`.
 ---@type table<string, PrsDashboardAction>
@@ -1063,8 +1521,18 @@ M.ACTIONS = {
 		color = style.MENU.navigate,
 		desc = "beside the dashboard",
 		run = function(pr, view)
-			local win = view_window(view)
-			require("prs.view").open(pr.repo, pr.number, { win = win or view.host_win, split = win == nil })
+			mark_seen(pr)
+			open_in_view(view, pr)
+		end,
+	},
+	split = {
+		icon = style.ICONS.pr,
+		label = "Open in a split to the right",
+		color = style.MENU.navigate,
+		desc = "of the dashboard",
+		run = function(pr, view)
+			mark_seen(pr)
+			require("prs.view").open(pr.repo, pr.number, { win = view.host_win, split = true })
 		end,
 	},
 	browser = {
@@ -1072,6 +1540,7 @@ M.ACTIONS = {
 		label = "Open in browser",
 		color = style.MENU.browser,
 		run = function(pr)
+			mark_seen(pr)
 			vim.ui.open(pr.url)
 		end,
 	},
@@ -1079,9 +1548,26 @@ M.ACTIONS = {
 		icon = style.ICONS.copy,
 		label = "Copy URL",
 		color = style.MENU.copy,
+		desc = function()
+			return config.options.dashboard.copy_format
+		end,
 		run = function(pr)
-			vim.fn.setreg("+", pr.url)
-			notify.notify("Copied", pr.url, vim.log.levels.INFO)
+			copy({ pr })
+		end,
+	},
+	copy_section = {
+		icon = style.ICONS.copy,
+		label = "Copy the section as a list",
+		color = style.MENU.copy,
+		section = true,
+		run = function(_, _, id)
+			local prs = {}
+			for _, entry in ipairs(layout.stack(section_prs(id), known_prs())) do
+				if not entry.context then
+					table.insert(prs, entry.pr)
+				end
+			end
+			copy(prs)
 		end,
 	},
 	checkout = {
@@ -1121,13 +1607,136 @@ M.ACTIONS = {
 			end
 		end,
 	},
+	comments = {
+		icon = style.ICONS.reply,
+		label = "Comments",
+		color = style.MENU.navigate,
+		desc = "who said what, and what is left to answer",
+		run = function(pr, view)
+			M.comments(pr, view)
+		end,
+	},
+	description = {
+		icon = style.ICONS.file,
+		label = "Section description",
+		color = style.MENU.navigate,
+		section = true,
+		enabled = function()
+			local id = select(2, view_of_win(vim.api.nvim_get_current_win()))
+			return id ~= nil and section_def(id).description ~= nil
+		end,
+		run = function(_, _, id)
+			local section = id and section_def(id)
+			if section and section.description then
+				open_float(section.title, wrap_text(section.description, 60), 60)
+			end
+		end,
+	},
 }
+
+M.ACTIONS.airtable = {
+	icon = style.ICONS.file,
+	label = "Open Airtable record",
+	color = style.MENU.navigate,
+	enabled = function(pr)
+		return #airtable.links(pr.body) > 0
+	end,
+	desc = function(pr)
+		local links = airtable.links(pr.body)
+		return #links == 1 and links[1].text or string.format("%d records", #links)
+	end,
+	run = function(pr)
+		airtable.open_links(airtable.links(pr.body))
+	end,
+}
+M.ACTIONS.airtable_copy = {
+	icon = style.ICONS.copy,
+	label = "Copy for Airtable",
+	color = style.MENU.copy,
+	desc = 'record URL in +, PR URL in "p',
+	enabled = function()
+		return airtable.api() ~= nil
+	end,
+	run = function(pr)
+		airtable.copy_for_airtable(pr.url)
+	end,
+}
+M.ACTIONS.fold_repo = {
+	icon = style.ICONS.collapse,
+	label = "Fold the repo group",
+	color = style.MENU.navigate,
+	section = true,
+	run = function(_, view, id)
+		fold_repo(view, id)
+	end,
+}
+M.ACTIONS.fold_section = {
+	icon = style.ICONS.collapse,
+	label = "Fold the section",
+	color = style.MENU.navigate,
+	section = true,
+	run = function(_, _, id)
+		fold_section(id)
+	end,
+}
+
+---The comments of a PR in a float: a loading line first, then the lists. <CR> on an entry goes to
+---that comment in the PR buffer (the PR buffer's own cursor jump), or opens its URL when the buffer
+---does not show it.
+---@param pr PrsInboxPr
+---@param view PrsDashboardView
+function M.comments(pr, view)
+	local key = pr_key(pr)
+	local width = 100
+	local entries = {}
+	local float = honcho.float("Comments · " .. key, { "Loading…" }, {
+		width = width,
+		border_color = config.options.menu.border_color,
+		keys = {
+			["<CR>"] = function(handle)
+				local entry = entries[vim.api.nvim_win_get_cursor(handle.win)[1]]
+				if entry then
+					handle.close()
+					open_in_view(view, pr, { comment = { id = entry.id, url = entry.url } })
+				end
+			end,
+		},
+	})
+	local function show(found)
+		entries = fill_discussion(float, found, math.min(width, vim.o.columns - 6))
+		for row = 1, vim.api.nvim_buf_line_count(float.buf) do
+			if entries[row] then
+				vim.api.nvim_win_set_cursor(float.win, { row, 0 })
+				break
+			end
+		end
+	end
+	local cached = model and model.discussions[key]
+	if cached and cached.updated_at == pr.updated_at then
+		return show(cached.discussion)
+	end
+	local generation = model and model.generation
+	discussion.fetch(pr.repo, pr.number, function(found, err)
+		if not err and found and model and model.generation == generation then
+			model.discussions[key] = { updated_at = pr.updated_at, discussion = found }
+		end
+		if not float.is_open() then
+			return
+		end
+		if err or not found then
+			float.set_lines({ (((err and err.message) or "failed"):gsub("%s+", " ")) })
+			return
+		end
+		show(found)
+	end)
+end
 
 ---@param pr PrsInboxPr
 ---@param view PrsDashboardView the rendering the PR is in
 ---@return HonchoItem[]
 function M.items(pr, view)
 	local items = {}
+	local section = select(2, view_of_win(vim.api.nvim_get_current_win()))
 	for _, id in ipairs(config.DASHBOARD_ACTIONS) do
 		local action = M.ACTIONS[id]
 		if not action.enabled or action.enabled(pr) then
@@ -1137,7 +1746,7 @@ function M.items(pr, view)
 				color = action.color,
 				desc = type(action.desc) == "function" and action.desc(pr) or action.desc --[[@as string?]],
 				action = function()
-					action.run(pr, view)
+					action.run(pr, view, section)
 				end,
 			})
 		end
@@ -1154,6 +1763,29 @@ function M.menu()
 	honcho.menu(pr_key(pr), M.items(pr, current_view()), { border_color = config.options.menu.border_color })
 end
 
+---Visual `y`: the PRs of the selected rows, one a line, in the register; the cursor goes to the
+---first row, as `y` does.
+function M.copy_selection()
+	local view, id = view_of_win(vim.api.nvim_get_current_win())
+	local first, last = vim.fn.line("v"), vim.fn.line(".")
+	if first > last then
+		first, last = last, first
+	end
+	vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+	if not (view and id) then
+		return
+	end
+	local prs = {}
+	for row = first, last do
+		local pr = view.shown[id] and view.shown[id][row]
+		if pr and not pr.context then
+			table.insert(prs, pr)
+		end
+	end
+	pcall(vim.api.nvim_win_set_cursor, view.wins[id], { first, 0 })
+	copy(prs)
+end
+
 ---For the `dashboard.keys` mappings and the `<Plug>(prs-dashboard-{action})` ones.
 ---@param id string one of `config.DASHBOARD_ACTIONS`
 function M.run(id)
@@ -1162,19 +1794,29 @@ function M.run(id)
 		notify.notify("Unknown Action", string.format('no dashboard action "%s"', id), vim.log.levels.ERROR)
 		return
 	end
-	local pr = M.pr_at_cursor()
-	if not pr then
+	local pr, section = M.pr_at_cursor()
+	if action.section then
+		section = select(2, view_of_win(vim.api.nvim_get_current_win()))
+		if not section then
+			notify.notify("No Section", "no dashboard section under the cursor", vim.log.levels.INFO)
+			return
+		end
+	elseif not pr then
 		notify.notify("No PR", "no PR under the cursor", vim.log.levels.INFO)
 		return
 	end
-	action.run(pr, current_view() --[[@as PrsDashboardView]])
+	action.run(pr, current_view() --[[@as PrsDashboardView]], section)
 end
 
 local HELP = {
 	" PR dashboard",
 	"",
 	" <CR>            actions menu of the PR",
-	" K               preview the PR in full",
+	" K               comments of the PR",
+	" gb              open the PR in a split to the right",
+	" yy              copy the PR (see dashboard.copy_format)",
+	" y (visual)      copy the selected PRs, one a line",
+	" za              fold the repo group, or unfold the section",
 	" go              open the PR in the browser",
 	" <C-h/j/k/l>     move between sections",
 	" R               refresh",
@@ -1187,33 +1829,7 @@ local HELP = {
 
 ---A centered float over the dashboard; closing it gives the window and the cursor back.
 function M.help()
-	local origin = vim.api.nvim_get_current_win()
-	local width = 0
-	for _, line in ipairs(HELP) do
-		width = math.max(width, vim.fn.strdisplaywidth(line))
-	end
-	local buf = scratch(true)
-	set_lines(buf, HELP)
-	local win = vim.api.nvim_open_win(buf, true, {
-		relative = "editor",
-		row = math.max(0, math.floor((vim.o.lines - #HELP - 2) / 2)),
-		col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-		width = width + 1,
-		height = #HELP,
-		style = "minimal",
-		border = "rounded",
-		title = " Help ",
-		zindex = 60,
-	})
-	local function close()
-		pcall(vim.api.nvim_win_close, win, true)
-		if vim.api.nvim_win_is_valid(origin) then
-			vim.api.nvim_set_current_win(origin)
-		end
-	end
-	for _, lhs in ipairs({ "q", "<Esc>" }) do
-		vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true, desc = "Close the help" })
-	end
+	open_float("Help", HELP)
 end
 
 ---@param count integer
@@ -1229,14 +1845,21 @@ function set_section_keymaps(buf)
 	end
 	map("<CR>", M.menu, "PR actions")
 	map("K", function()
-		local pr = M.pr_at_cursor()
-		if pr then
-			hover.show(pr.repo, pr.number)
-		end
-	end, "Show the PR in full")
+		M.run("comments")
+	end, "Comments of the PR")
+	map("gb", function()
+		M.run("split")
+	end, "Open the PR in a split to the right")
 	map("go", function()
 		M.run("browser")
 	end, "Open the PR in the browser")
+	map("yy", function()
+		M.run("url")
+	end, "Copy the PR URL")
+	map("za", function()
+		M.run("fold_repo")
+	end, "Fold the repo group")
+	vim.keymap.set("x", "y", M.copy_selection, { buffer = buf, nowait = true, desc = "Copy the selected PRs" })
 	map("R", M.refresh, "Refresh the dashboard")
 	map("q", M.close, "Close the dashboard")
 	map("?", M.help, "Dashboard help")
@@ -1336,6 +1959,40 @@ local function create_view(win)
 	return view
 end
 
+local function stop_timer()
+	if model and model.timer then
+		model.timer:stop()
+		model.timer:close()
+		model.timer = nil
+	end
+end
+
+---Keeps the header's age fresh and refreshes when the data is older than `dashboard.refresh` minutes.
+function M._tick()
+	if not model or next(model.views) == nil then
+		return stop_timer()
+	end
+	render_header()
+	local minutes = config.options.dashboard.refresh
+	if minutes > 0 and next(model.pending) == nil and os.time() - (model.updated_at or 0) >= minutes * 60 then
+		M.refresh({ silent = true })
+	end
+end
+
+---Runs while a window shows the dashboard, never while it is hidden.
+local function sync_timer()
+	if not model then
+		return
+	end
+	if next(model.views) == nil then
+		return stop_timer()
+	end
+	if not model.timer then
+		model.timer = assert(vim.uv.new_timer())
+		model.timer:start(M.TICK_MS, M.TICK_MS, vim.schedule_wrap(M._tick))
+	end
+end
+
 ---A float that came to show another buffer (`:e`, a picker, a plugin) gets its section back, and the
 ---host window shows what was opened.
 ---@param view PrsDashboardView
@@ -1404,6 +2061,7 @@ function sync()
 			render_view(view)
 		end
 	end
+	sync_timer()
 end
 
 local sync_waits = false
@@ -1428,6 +2086,7 @@ local function destroy_model(delete)
 	for _, host in ipairs(vim.tbl_keys(dying.views)) do
 		destroy_view(dying.views[host])
 	end
+	stop_timer()
 	pcall(vim.api.nvim_del_augroup_by_name, GROUP)
 	---@diagnostic disable-next-line: cast-local-type
 	model = nil
@@ -1596,6 +2255,15 @@ local function set_autocmds()
 		end,
 	})
 	vim.api.nvim_create_autocmd("WinEnter", { group = group, callback = on_win_enter })
+	vim.api.nvim_create_autocmd("FocusGained", {
+		group = group,
+		callback = function()
+			local fresh = model and model.updated_at and os.time() - model.updated_at < M.FOCUS_REFRESH_SECONDS
+			if model and next(model.views) and not fresh and next(model.pending) == nil and config.options.dashboard.refresh > 0 then
+				M.refresh({ silent = true })
+			end
+		end,
+	})
 	vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
 		group = group,
 		buffer = model.buf,
@@ -1623,6 +2291,11 @@ local function create_model()
 		sections = inbox.classify({}, ""),
 		generation = 0,
 		previews = {},
+		folds = { sections = {}, repos = {} },
+		seen_fresh = seen.is_fresh(),
+		badges = {},
+		discussions = {},
+		pending = {},
 	}
 	for _, request in ipairs(inbox.requests()) do
 		model.sources[request] = { status = "loading" }
@@ -1663,6 +2336,11 @@ function M.open()
 		focus_section(view)
 	end
 	M.refresh()
+end
+
+---@return uv.uv_timer_t?
+function M._timer()
+	return model and model.timer or nil
 end
 
 ---@return PrsDashboardState?

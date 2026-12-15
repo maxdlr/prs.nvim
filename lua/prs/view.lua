@@ -363,6 +363,26 @@ function M.section_at_cursor(session)
 	return found
 end
 
+---Puts the cursor of the current window on a comment of the conversation, or on the thread that
+---holds it.
+---@param session PrsSession
+---@param id string GraphQL node id of the comment
+---@return boolean found
+function M.goto_comment(session, id)
+	for _, section in ipairs(session.sections or {}) do
+		local hit = section.comment and section.comment.id == id
+		for _, comment in ipairs(section.thread and section.thread.comments or {}) do
+			hit = hit or comment.id == id
+		end
+		local row = hit and section_row(session, section)
+		if row and vim.api.nvim_get_current_buf() == session.buf then
+			vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+			return true
+		end
+	end
+	return false
+end
+
 ---@param session PrsSession
 ---@return PrsThread? the thread under the cursor, on its header or in one of its comments
 function M.thread_at_cursor(session)
@@ -719,10 +739,11 @@ end
 
 ---@param repo string owner/name
 ---@param number integer
----@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean?, win: integer?, split: boolean? }?
+---@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean?, win: integer?, split: boolean?, comment: { id: string, url: string? }? }?
 ---  win: where to show it, defaults to the current window as of this call (the fetch
 ---    is async: the cursor may have moved by the time it's back).
 ---  split: in a new vertical split, right of `win`.
+---  comment: put the cursor on that comment; when the buffer does not show it, open its url.
 function M.open(repo, number, opts)
 	opts = opts or {}
 	number = tonumber(number) --[[@as integer]]
@@ -754,6 +775,9 @@ function M.open(repo, number, opts)
 		guard.update(session)
 		if opts.focus_field then
 			M.focus_field(session, opts.focus_field)
+		end
+		if opts.comment and not M.goto_comment(session, opts.comment.id) and opts.comment.url then
+			vim.ui.open(opts.comment.url)
 		end
 	end)
 end

@@ -1,3 +1,4 @@
+local discussion = require("prs.discussion")
 local gh = require("prs.gh")
 local ui = require("prs.ui")
 
@@ -16,10 +17,12 @@ local M = {}
 ---@field repo string owner/name
 ---@field number integer
 ---@field title string
+---@field body string the description, where the Airtable links are read
 ---@field url string
 ---@field author string
 ---@field is_draft boolean
 ---@field head string branch
+---@field base string branch the PR is based on: the `head` of another PR when the two are stacked
 ---@field head_oid string
 ---@field created_at string
 ---@field updated_at string
@@ -30,6 +33,7 @@ local M = {}
 ---@field reviews PrsInboxReview[] latest opinionated review of each reviewer
 ---@field reviewers PrsInboxReview[] latest review of each reviewer, comments included
 ---@field requested string[] logins whose review is requested
+---@field discussion table? the comments of the search node, for `discussion.waiting_count`
 
 ---@class PrsInboxSection
 ---@field id string
@@ -38,6 +42,7 @@ local M = {}
 ---@field group PrsInboxGroup
 ---@field deps string[] the requests the section depends on
 ---@field query string? a custom section: the raw GitHub search, sent as it is
+---@field description string? a custom section: what it is for, under its title
 
 ---@alias PrsInboxSources table<'mine'|'requested'|'reviewed'|'mentions', PrsInboxPr[]?>
 
@@ -51,6 +56,13 @@ M.SECTIONS = {
 	{ id = "drafts", title = "Drafts", column = "mine", group = "rest", deps = { "mine" } },
 	{ id = "to_review", title = "To review", column = "others", group = "act", deps = { "others" } },
 	{ id = "back_to_me", title = "Back to me", column = "others", group = "act", deps = { "others" } },
+	{
+		id = "waiting_reply",
+		title = "Waiting on my reply",
+		column = "others",
+		group = "act",
+		deps = { "others", "mentions" },
+	},
 	{ id = "waiting_author", title = "Waiting author", column = "others", group = "wait", deps = { "others" } },
 	{
 		id = "mentioned",
@@ -65,7 +77,10 @@ M.SECTIONS = {
 ---Their id (`custom_1`, ...) is also the name of their request.
 ---@return PrsInboxSection[]
 function M.sections()
-	local sections = vim.list_slice(M.SECTIONS)
+	local disabled = require("prs.config").options.dashboard.disable
+	local sections = vim.tbl_filter(function(section)
+		return not vim.tbl_contains(disabled, section.id)
+	end, M.SECTIONS)
 	for i, custom in ipairs(require("prs.config").options.dashboard.sections) do
 		local at = #sections
 		while at > 0 and not (sections[at].column == custom.column and sections[at].group == custom.group) do
@@ -73,7 +88,8 @@ function M.sections()
 		end
 		table.insert(sections, at + 1, {
 			id = "custom_" .. i,
-			title = custom.title,
+			title = custom.name,
+			description = custom.description,
 			column = custom.column,
 			group = custom.group,
 			deps = { "custom_" .. i },
@@ -99,11 +115,14 @@ M.LIMIT = 50
 
 local FRAGMENT = [[
 fragment PrFields on PullRequest {
-  number title url isDraft createdAt updatedAt reviewDecision mergeable
-  headRefName headRefOid
+  number title body url isDraft createdAt updatedAt reviewDecision mergeable
+  headRefName baseRefName headRefOid
   author { login }
   repository { nameWithOwner }
-  reviewThreads(first: 100) { nodes { isResolved } }
+  reviewThreads(first: 100) {
+    nodes { isResolved comments(first: 10) { nodes { id author { login } replyTo { id } } } }
+  }
+  comments(last: 20) { nodes { id author { login } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   latestOpinionatedReviews(first: 20) { nodes { author { login } state commit { oid } } }
   latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
@@ -218,10 +237,12 @@ function M.normalize(raw)
 		repo = raw.repository.nameWithOwner,
 		number = raw.number,
 		title = raw.title or "",
+		body = raw.body or "",
 		url = raw.url,
 		author = raw.author and raw.author.login or "ghost",
 		is_draft = raw.isDraft == true,
 		head = raw.headRefName or "",
+		base = raw.baseRefName or "",
 		head_oid = raw.headRefOid or "",
 		created_at = raw.createdAt or "",
 		updated_at = raw.updatedAt or "",
@@ -232,6 +253,7 @@ function M.normalize(raw)
 		reviews = reviews_of(raw.latestOpinionatedReviews and raw.latestOpinionatedReviews.nodes),
 		reviewers = reviews_of(raw.latestReviews and raw.latestReviews.nodes),
 		requested = requested,
+		discussion = { comments = raw.comments, reviewThreads = raw.reviewThreads },
 	}
 end
 
@@ -326,20 +348,20 @@ local function oldest_first(a, b)
 end
 
 ---Every section of `M.sections()` is there, empty or not. A source that did not load
----(nil) leaves its sections empty. A custom section keeps the order of its search.
+---(nil) leaves its sections empty. Every section is oldest first.
 ---@param sources PrsInboxSources
 ---@param viewer string login
 ---@return table<string, PrsInboxPr[]>
 function M.classify(sources, viewer)
 	local sections = {}
-	local custom = {}
 	for _, section in ipairs(M.sections()) do
 		sections[section.id] = section.query and vim.list_slice(sources[section.id] or {}) or {}
-		custom[section.id] = section.query ~= nil
 	end
 	local seen = {}
 	local function put(id, pr)
-		table.insert(sections[id], pr)
+		if sections[id] then
+			table.insert(sections[id], pr)
+		end
 		seen[pr.url] = true
 	end
 
@@ -366,16 +388,33 @@ function M.classify(sources, viewer)
 		end
 	end
 
+	local mentioned = {}
+	for _, pr in ipairs(sources.mentions or {}) do
+		mentioned[pr.url] = true
+	end
+	local replied = {}
+	for _, list in ipairs({ sources.requested or {}, sources.reviewed or {}, sources.mentions or {} }) do
+		for _, pr in ipairs(list) do
+			if
+				not same_login(pr.author, viewer)
+				and not replied[pr.url]
+				and pr.discussion
+				and discussion.needs_reply(pr.discussion, viewer, mentioned[pr.url] == true)
+			then
+				replied[pr.url] = true
+				put("waiting_reply", pr)
+			end
+		end
+	end
+
 	for _, pr in ipairs(sources.mentions or {}) do
 		if not same_login(pr.author, viewer) and not seen[pr.url] then
 			put("mentioned", pr)
 		end
 	end
 
-	for id, list in pairs(sections) do
-		if not custom[id] then
-			table.sort(list, oldest_first)
-		end
+	for _, list in pairs(sections) do
+		table.sort(list, oldest_first)
 	end
 	return sections
 end

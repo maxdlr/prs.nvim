@@ -42,6 +42,31 @@ end
 vim.o.packpath = ""
 vim.opt.rtp = rtp
 
+---Tests never touch the system clipboard: `+` and `*` live in this table, which
+---`prs_test_clipboard.reset()` empties.
+local clipboard = { store = {} }
+function clipboard.reset()
+	clipboard.store = { ["+"] = { { "" }, "v" }, ["*"] = { { "" }, "v" } }
+end
+clipboard.reset()
+_G.prs_test_clipboard = clipboard
+local function copy(register)
+	return function(lines, regtype)
+		clipboard.store[register] = { vim.deepcopy(lines), regtype }
+	end
+end
+local function paste(register)
+	return function()
+		return clipboard.store[register]
+	end
+end
+vim.g.clipboard = {
+	name = "prs-test",
+	copy = { ["+"] = copy("+"), ["*"] = copy("*") },
+	paste = { ["+"] = paste("+"), ["*"] = paste("*") },
+	cache_enabled = 0,
+}
+
 vim.cmd("runtime plugin/plenary.vim")
 vim.o.swapfile = false
 vim.o.shadafile = "NONE"

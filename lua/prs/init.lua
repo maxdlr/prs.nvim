@@ -8,10 +8,12 @@ local HONCHO_API = 1
 ---@return table
 function M.setup(opts)
 	local ok, honcho = pcall(require, "honcho")
-	if not ok or honcho.api_version ~= HONCHO_API then
+	if not ok or honcho.api_version ~= HONCHO_API or not (honcho.has and honcho.has("float") and honcho.has("focus")) then
 		require("prs.notify").notify(
 			"Missing Dependency",
-			("honcho.nvim (API v%d) is required for menus: install maxdlr/honcho.nvim"):format(HONCHO_API),
+			("honcho.nvim (API v%d with focus and float) is required for menus: update maxdlr/honcho.nvim"):format(
+				HONCHO_API
+			),
 			vim.log.levels.ERROR
 		)
 	end

@@ -239,6 +239,18 @@ describe("dashboard_layout stacking", function()
 		end
 	end)
 
+	it("puts an empty section on one line after the floats of its column, with no float", function()
+		local mine = { { id = "a", wanted = 5, column_title = "My PRs" }, { id = "b", wanted = 1, empty = "B (0)" } }
+		local geometry = layout.compute(140, 40, { mine = mine, others = {} })
+		assert.same({ "a" }, vim.tbl_map(function(rect)
+			return rect.id
+		end, geometry.sections))
+		local label = vim.iter(geometry.labels):find(function(l)
+			return l.kind == "empty"
+		end)
+		assert.same({ "empty:b", "B (0)", 1 + 1 + 5 }, { label.id, label.text, label.row })
+	end)
+
 	it("puts the column title of Others' PRs above its first section in the one column", function()
 		local mine = { { id = "a", wanted = 5, column_title = "My PRs" } }
 		local others = { { id = "c", wanted = 5, column_title = "Others' PRs" } }
@@ -266,32 +278,39 @@ describe("dashboard_layout rows", function()
 		assert.same({ 1, 3, 2, 4 }, order)
 	end)
 
-	it("puts a header before each repo and a rule between two PRs of one repo", function()
-		local above = layout.plan({ entry("a"), entry("a"), entry("b"), entry("b") })
-		local kinds = vim.tbl_map(function(lines)
+	local function kinds(entries)
+		return vim.tbl_map(function(lines)
 			return vim.tbl_map(function(line)
 				return line.kind
 			end, lines)
-		end, above)
-		assert.same({ { "repo" }, { "rule" }, { "repo" }, { "rule" } }, kinds)
-		assert.equals("b", above[3][1].repo)
+		end, layout.plan(entries))
+	end
+
+	it("puts a header before each repo, an empty line before all but the first, a rule between two PRs", function()
+		local above = layout.plan({ entry("a"), entry("a"), entry("b"), entry("b") })
+		assert.same(
+			{ { "repo" }, { "rule" }, { "blank", "repo" }, { "rule" } },
+			kinds({ entry("a"), entry("a"), entry("b"), entry("b") })
+		)
+		assert.equals("b", above[3][2].repo)
 	end)
 
-	it("puts the age step before the first old row, only when rows come before it", function()
-		local kinds = function(entries)
-			return vim.tbl_map(function(lines)
-				return vim.tbl_map(function(line)
-					return line.kind
-				end, lines)
-			end, layout.plan(entries))
-		end
-		assert.same({ { "repo" }, { "age" }, { "rule" } }, kinds({ entry("a"), entry("a", true), entry("a", true) }))
+	it("puts the age step before the first row under a week old, only when old rows of its repo come before", function()
+		assert.same({ { "repo" }, { "age" }, { "rule" } }, kinds({ entry("a", true), entry("a"), entry("a") }))
+		assert.same({ { "repo" }, { "rule" } }, kinds({ entry("a"), entry("a") }))
 		assert.same({ { "repo" }, { "rule" } }, kinds({ entry("a", true), entry("a", true) }))
-		assert.same({ { "repo" }, { "repo", "age" } }, kinds({ entry("a"), entry("b", true) }))
+		assert.same({ { "repo" }, { "blank", "repo" } }, kinds({ entry("a", true), entry("b") }))
+	end)
+
+	it("puts no rule before the child of a stack, and skips a context row for the age step", function()
+		local child = { repo = "a", old = false, depth = 1 }
+		assert.same({ { "repo" }, {}, { "rule" } }, kinds({ entry("a"), child, entry("a") }))
+		local context = { repo = "a", old = false, context = true }
+		assert.same({ { "repo" }, { "rule" }, { "age" } }, kinds({ entry("a", true), context, entry("a") }))
 	end)
 
 	it("counts the screen rows, virtual lines included", function()
-		assert.equals(6, layout.screen_rows(layout.plan({ entry("a"), entry("a"), entry("b") })))
+		assert.equals(7, layout.screen_rows(layout.plan({ entry("a"), entry("a"), entry("b") })))
 		assert.equals(0, layout.screen_rows({}))
 	end)
 
@@ -301,5 +320,64 @@ describe("dashboard_layout rows", function()
 		assert.same({ 0, 4 }, { layout.overflow(above, 8) })
 		assert.same({ 2, 2 }, { layout.overflow(above, 5) })
 		assert.same({ 3, 1 }, { layout.overflow(above, 1) })
+	end)
+
+	describe("stack", function()
+		local function pr(number, head, base, repo)
+			return { repo = repo or "o/a", number = number, head = head, base = base }
+		end
+
+		local function shape(entries)
+			return vim.tbl_map(function(e)
+				return string.format("%s%d%s", e.prefix, e.pr.number, e.context and "*" or "")
+			end, entries)
+		end
+
+		it("puts a child right after its parent, indented with tree glyphs, nested levels included", function()
+			local a, b, c, d = pr(1, "a", "main"), pr(2, "b", "a"), pr(3, "c", "b"), pr(4, "d", "a")
+			local entries = layout.stack({ a, b, c, d }, { a, b, c, d })
+			assert.same({ "1", "├─ 2", "│  └─ 3", "└─ 4" }, shape(entries))
+			assert.same(
+				{ 0, 1, 2, 1 },
+				vim.tbl_map(function(e)
+					return e.depth
+				end, entries)
+			)
+		end)
+
+		it("keeps the order of the others, and puts a stack where its first PR was", function()
+			local a, x, b = pr(1, "a", "main"), pr(2, "x", "main"), pr(3, "b", "a")
+			assert.same({ "1", "└─ 3", "2" }, shape(layout.stack({ a, x, b }, { a, x, b })))
+		end)
+
+		it("shows a parent the section does not hold once, as a context row above its children", function()
+			local parent, one, two = pr(1, "p", "main"), pr(2, "one", "p"), pr(3, "two", "p")
+			local entries = layout.stack({ one, two }, { parent, one, two })
+			assert.same({ "1*", "├─ 2", "└─ 3" }, shape(entries))
+			assert.is_true(entries[1].context)
+			assert.is_false(entries[2].context)
+		end)
+
+		it("only stacks PRs of the same repo, and survives a loop", function()
+			local a, b = pr(1, "a", "main", "o/a"), pr(2, "b", "a", "o/b")
+			assert.same({ "1", "2" }, shape(layout.stack({ a, b }, { a, b })))
+			local x, y = pr(3, "x", "y"), pr(4, "y", "x")
+			assert.equals(2, #layout.stack({ x, y }, { x, y }))
+		end)
+
+		it("numbers the PRs of a stack and links each child to its parent", function()
+			local a, b, c, x = pr(1, "a", "main"), pr(2, "b", "a"), pr(3, "c", "b"), pr(4, "x", "main")
+			local entries = layout.stack({ a, b, c, x }, { a, b, c, x })
+			assert.same({ 1, 2, 3 }, { entries[1].position, entries[2].position, entries[3].position })
+			assert.equals(3, entries[1].total)
+			assert.is_nil(entries[4].position)
+			assert.is_nil(entries[1].parent)
+			assert.equals(2, entries[3].parent.number)
+		end)
+
+		it("groups the stacks by repo", function()
+			local a, b, c = pr(1, "a", "main", "o/a"), pr(2, "b", "main", "o/b"), pr(3, "c", "a", "o/a")
+			assert.same({ "1", "└─ 3", "2" }, shape(layout.stack({ a, b, c }, { a, b, c })))
+		end)
 	end)
 end)

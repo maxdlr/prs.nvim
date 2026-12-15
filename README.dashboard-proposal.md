@@ -14,15 +14,31 @@ under the cursor.
 
 | Key                       | Action                                     |
 | ------------------------- | ------------------------------------------ |
-| `<CR>`                    | Menu: open in a PR buffer, browser, copy URL, checkout, re-request review |
-| `K`                       | The PR in full                             |
+| `<CR>`                    | Menu: open in a PR buffer or a split, browser, copy URL, checkout, re-request review, comments, section description |
+| `K`                       | Comments of the PR (float, `<CR>` jumps to a comment) |
+| `gb`                      | Open the PR buffer in a split to the right |
+| `yy`                      | Copy the PR (`dashboard.copy_format`)      |
+| `y` (visual)              | Copy the selected PRs, one a line          |
+| `za`                      | Fold the repo group / unfold the section   |
 | `go`                      | Open in the browser                        |
 | `<C-h>` `<C-j>` `<C-k>` `<C-l>` | Move between sections                |
 | `R`                       | Refresh                                    |
 | `?`                       | Help                                       |
 | `q`                       | Close, back where you were                 |
 
-The menu's actions have no key by default. Bind them in the setup:
+Rows show the title only (repo in the header, number in the preview), oldest
+first, with a `newer than a week` step. A PR based on another open PR's branch
+is drawn under it as a stack (`├─ └─`). Custom sections
+(`dashboard.sections`, any number) take a `name` and a `description`.
+
+Rows also show a dot when the PR changed since you last saw it, CI and
+review icons (configurable, ASCII fallback), the comments waiting on you, the
+author of others' PRs, and `2/3` / `blocked by parent` in stacks. A built-in
+"Waiting on my reply" section lists the threads where someone else has the
+last word. The data refreshes every `dashboard.refresh` minutes (default 5)
+while the dashboard shows.
+
+Only `yy`, `gb`, `K` and `za` are default keys. Bind the other actions in the setup:
 
 ```lua
 require("prs").setup({
@@ -30,7 +46,15 @@ require("prs").setup({
 })
 ```
 
-Or map `<Plug>(prs-dashboard-{view,browser,url,checkout,rerequest})`.
+Or map `<Plug>(prs-dashboard-{view,split,browser,url,copy_section,checkout,rerequest,comments,description,fold_repo,fold_section,airtable,airtable_copy})`.
+
+### Airtable (optional)
+
+With airtable.nvim installed, the `<CR>` menu of the PR buffer and of the
+dashboard gets "Open Airtable record" (the records linked in the PR
+description, in a split) and "Copy for Airtable" (pick a record: its URL in
+`+`, the PR URL in `"p`). Dashboard rows with a record link show `▦`.
+Bind them with `<Plug>(prs-airtable-open)` and `<Plug>(prs-airtable-copy)`.
 
 For a statusline: `require("prs").dashboard_status()` returns
 `2 to act · 4 to review` from the last load (it never fetches).
@@ -47,7 +71,9 @@ For a statusline: `require("prs").dashboard_status()` returns
 | Feature                                   | Where                     | Default key |
 | ----------------------------------------- | ------------------------- | ----------- |
 | Actions menu of the PR                    | Dashboard                 | `<CR>`      |
-| Preview the PR in full                    | Dashboard                 | `K`         |
+| Comments of the PR                        | Dashboard                 | `K`         |
+| Open the PR in a split to the right       | Dashboard                 | `gb`        |
+| Copy the PR URL                           | Dashboard                 | `yy`        |
 | Open the PR in the browser                | Dashboard                 | `go`        |
 | Move between sections                     | Dashboard                 | `<C-h/j/k/l>` |
 | Refresh / help / close                    | Dashboard                 | `R` / `?` / `q` |

@@ -18,7 +18,7 @@ threads, and a review diff picker. Everything goes through the
 - Neovim ≥ 0.10
 - [`gh`](https://cli.github.com), logged in (`gh auth login`)
 - [snacks.nvim](https://github.com/folke/snacks.nvim) with the picker enabled
-- [honcho.nvim](https://github.com/maxdlr/honcho.nvim) for menus, confirmations and choices (configure their look through `require('honcho').setup()`)
+- [honcho.nvim](https://github.com/maxdlr/honcho.nvim) with its `focus` and `float` parts, for menus, confirmations and choices (configure their look through `require('honcho').setup()`)
 
 ## Installation
 

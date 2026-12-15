@@ -316,6 +316,33 @@ describe("PR buffer", function()
 		assert.equals(4, vim.api.nvim_win_get_cursor(0)[2])
 	end)
 
+	it("puts the cursor on a comment, or on its thread, when opened with one", function()
+		view.open("owner/repo", 7, {
+			quiet = true,
+			comment = { id = "PRRC_1", url = "https://x/PRRC_1" },
+		})
+		helpers.wait_for(function()
+			return view.session() ~= nil and view.thread_at_cursor(view.session()) ~= nil
+		end)
+		assert.equals("T1", view.thread_at_cursor(view.session()).id)
+		assert.is_false(view.goto_comment(view.session(), "nope"))
+	end)
+
+	it("opens the URL of a comment the buffer does not show", function()
+		local opened
+		local restore = helpers.stub(vim.ui, {
+			open = function(url)
+				opened = url
+			end,
+		})
+		view.open("owner/repo", 7, { quiet = true, comment = { id = "nope", url = "https://x/nope" } })
+		helpers.wait_for(function()
+			return opened ~= nil
+		end)
+		restore()
+		assert.equals("https://x/nope", opened)
+	end)
+
 	it("parses its buffer names", function()
 		assert.same({ "owner/repo", 12 }, { view.parse_name("prs://owner/repo/12") })
 		assert.is_nil(view.parse_name("prs://owner/repo/blob/abc/file.lua"))

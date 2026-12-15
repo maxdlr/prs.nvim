@@ -15,11 +15,12 @@ local M = {}
 ---@field wanted integer outer height that shows every row, virtual lines included
 ---@field column_title string? the title of the column, drawn on the row above the slot
 ---@field group_title string? the title of the group the slot starts, on the row above it
+---@field empty string? a section with nothing in it: a one-row line with this text, after the others of its column, no float
 
 ---A one-row title between the floats.
 ---@class PrsLabel
 ---@field id string
----@field kind 'column'|'group'
+---@field kind 'column'|'group'|'empty'
 ---@field text string
 ---@field row integer
 ---@field col integer
@@ -91,7 +92,12 @@ end
 ---@param width integer
 ---@param top integer
 ---@param room integer
-local function stack(rects, labels, column, col, width, top, room)
+local function stack(rects, labels, slots, col, width, top, room)
+	local column, empties = {}, {}
+	for _, slot in ipairs(slots) do
+		table.insert(slot.empty and empties or column, slot)
+	end
+	room = math.max(0, room - #empties)
 	local wanted, extra = {}, {}
 	for i, slot in ipairs(column) do
 		extra[i] = (slot.column_title and 1 or 0) + (slot.group_title and 1 or 0)
@@ -113,6 +119,11 @@ local function stack(rects, labels, column, col, width, top, room)
 			table.insert(rects, { id = slot.id, row = row, col = col, width = width, height = height })
 			row = row + height
 		end
+	end
+	for _, slot in ipairs(empties) do
+		local id = "empty:" .. slot.id
+		table.insert(labels, { id = id, kind = "empty", text = slot.empty, row = row, col = col, width = width })
+		row = row + 1
 	end
 end
 
@@ -187,32 +198,131 @@ function M.group_by_repo(prs)
 	return grouped
 end
 
----@alias PrsLineAbove { kind: 'repo'|'rule'|'age', repo: string? }
+---@class PrsStackEntry
+---@field repo string
+---@field pr PrsInboxPr
+---@field prefix string the glyphs of the stack before the title, "" for a root
+---@field depth integer
+---@field context boolean a parent the section does not hold, shown only for its children
+---@field parent PrsInboxPr? the PR it is based on, when that one is open too
+---@field position integer? place in its stack, from 1 (none for a PR alone)
+---@field total integer? size of its stack
 
----The virtual lines above each row of a section: the repo header before the first PR of a
----repo, the rule between two PRs of one repo, and the age step before the first row a week
----old when rows come before it (on a row that would get a rule, the step takes its place).
----@param entries { repo: string, old: boolean }[] the rows, grouped by repo
----@return PrsLineAbove[][] above by row
-function M.plan(entries)
-	local first_old
-	for i, entry in ipairs(entries) do
-		if entry.old then
-			first_old = i
-			break
+---@param pr PrsInboxPr
+---@return string
+local function pr_key(pr)
+	return pr.repo .. "#" .. pr.number
+end
+
+---@class PrsStackNode
+---@field pr PrsInboxPr
+---@field context boolean
+---@field parent PrsInboxPr?
+---@field children PrsStackNode[]
+
+---@param node PrsStackNode
+---@param trail string
+---@param is_last boolean
+---@param depth integer
+---@param out PrsStackEntry[]
+local function walk(node, trail, is_last, depth, out)
+	local prefix = depth > 0 and (trail .. (is_last and "└─ " or "├─ ")) or ""
+	table.insert(out, {
+		repo = node.pr.repo,
+		pr = node.pr,
+		prefix = prefix,
+		depth = depth,
+		context = node.context,
+		parent = node.parent,
+	})
+	local below = depth > 0 and (trail .. (is_last and "   " or "│  ")) or ""
+	for i, child in ipairs(node.children) do
+		walk(child, below, i == #node.children, depth + 1, out)
+	end
+end
+
+---Puts each PR under the one whose branch it is based on (`base` is the `head` of another open PR
+---of the repo): the parent first, its children right after, one level more indented each time.
+---A parent the section does not hold comes first as a context row, once, above its children. The
+---rest keeps its order, a repo after the other (repos in order of first appearance).
+---@param prs PrsInboxPr[] the section, in order
+---@param known PrsInboxPr[] every PR the dashboard holds: where the parents are looked for
+---@return PrsStackEntry[]
+function M.stack(prs, known)
+	local by_head, held = {}, {}
+	for _, pr in ipairs(known) do
+		local head = pr.repo .. "\0" .. (pr.head or "")
+		if (pr.head or "") ~= "" and not by_head[head] then
+			by_head[head] = pr
 		end
 	end
-	local above = {}
+	for _, pr in ipairs(prs) do
+		held[pr_key(pr)] = pr
+	end
+	local nodes, roots = {}, {}
+	local function add(pr, parent)
+		local key = pr_key(pr)
+		if nodes[key] then
+			return
+		end
+		local node = { pr = held[key] or pr, context = held[key] == nil, parent = parent, children = {} }
+		nodes[key] = node
+		table.insert(parent and nodes[pr_key(parent)].children or roots, node)
+	end
+	for _, pr in ipairs(prs) do
+		local chain, seen, current = {}, {}, pr
+		while current and not seen[pr_key(current)] do
+			seen[pr_key(current)] = true
+			table.insert(chain, 1, current)
+			current = by_head[current.repo .. "\0" .. (current.base or "")]
+		end
+		for i, ancestor in ipairs(chain) do
+			add(ancestor, chain[i - 1])
+		end
+	end
+	local out = {}
+	for _, root in ipairs(roots) do
+		local first = #out + 1
+		walk(root, "", true, 0, out)
+		if #out > first then
+			for i = first, #out do
+				out[i].position, out[i].total = i - first + 1, #out - first + 1
+			end
+		end
+	end
+	return M.group_by_repo(out) --[[@as PrsStackEntry[] ]]
+end
+
+---@alias PrsLineAbove { kind: 'repo'|'rule'|'age'|'blank'|'description', repo: string?, text: string?, count: integer? }
+
+---The virtual lines above each row of a section: an empty line and then the repo header before the
+---first PR of a repo (no empty line at the top of the section), the rule between two PRs of one
+---repo (none before the child of a stack), and the age step before the first row under a week
+---old when rows a week old or more come before it in its repo (on a row that would get a rule, the
+---step takes its place). A context row is skipped by the age step.
+---@param entries { repo: string, old: boolean, depth: integer?, context: boolean?, folded: boolean? }[] the rows, grouped by repo; a folded one stands for a whole repo and has no header
+---@return PrsLineAbove[][] above by row
+function M.plan(entries)
+	local above, old_before = {}, {}
 	for i, entry in ipairs(entries) do
 		above[i] = {}
 		local new_repo = i == 1 or entries[i - 1].repo ~= entry.repo
 		if new_repo then
-			table.insert(above[i], { kind = "repo", repo = entry.repo })
+			if i > 1 then
+				table.insert(above[i], { kind = "blank" })
+			end
+			if not entry.folded then
+				table.insert(above[i], { kind = "repo", repo = entry.repo })
+			end
 		end
-		if i == first_old and i > 1 then
+		local crossing = not entry.context and old_before[entry.repo] == true and not entry.old
+		if crossing then
 			table.insert(above[i], { kind = "age" })
-		elseif not new_repo then
+		elseif not new_repo and (entry.depth or 0) == 0 then
 			table.insert(above[i], { kind = "rule" })
+		end
+		if not entry.context then
+			old_before[entry.repo] = entry.old
 		end
 	end
 	return above

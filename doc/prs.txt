@@ -15,6 +15,7 @@ CONTENTS                                                       *prs-contents*
  10. Highlights .......................... |prs-highlights|
  11. Health .............................. |prs-health|
  12. The dashboard ....................... |prs-dashboard|
+ 13. Airtable ............................ |prs-airtable|
 
 ================================================================================
 1. INTRODUCTION                                              *prs-introduction*
@@ -33,7 +34,9 @@ The plugin sets no global keymap.
   - `gh`, logged in (`gh auth login`)
   - `git`
   - snacks.nvim, with the picker enabled
-  - honcho.nvim, API version 1 (menus, confirmations and choices)
+  - honcho.nvim, API version 1 with its focus and float parts (menus,
+    confirmations and choices)
+  - airtable.nvim, optional: the Airtable actions (|prs-airtable|)
 
 ================================================================================
 3. SETUP AND OPTIONS                                              *prs-setup*
@@ -76,6 +79,12 @@ The plugin sets no global keymap.
         scope = { orgs = {}, repos = {} },
         sections = {},
         stack_below = 120,
+        seen = true,
+        copy_format = "url",
+        refresh = 5,
+        icons = {},
+        ascii = false,
+        disable = {},
       },
       limit = 100,
     })
@@ -115,21 +124,49 @@ dashboard.scope     Where the dashboard looks: `orgs` (owners, orgs or
                     Both empty (default): all of GitHub. Example:
                     `{ orgs = { "my-org" } }`.
 dashboard.sections  Sections of your own, each one GitHub search. Replaced,
-                    never merged. Entry: `{ title, query, column, group }`.
-                    `query` is sent as it is: `is:pr` and the scope are
-                    NOT added, so write the whole search. `column` is
-                    "mine" or "others" (default "others"), `group` is
-                    "act", "wait" or "rest" (default "rest"). An invalid
-                    entry is reported and dropped. See |prs-dashboard|.
-                    Example:
+                    never merged. Entry: `{ name, description, query, column,
+                    group }`. `name` is the short title in the border of
+                    the section (`title` is read when there is no `name`,
+                    for older configs). `description` (optional) is
+                    drawn under the title, cut to the width. `query` is
+                    sent as it is: `is:pr` and the scope are NOT added,
+                    so write the whole search. `column` is "mine" or
+                    "others" (default "others"), `group` is "act", "wait"
+                    or "rest" (default "rest"). An invalid entry is
+                    reported and dropped. Any number of entries.
+                    See |prs-dashboard|. Example:
 >lua
-                    { title = "Team", group = "wait", query =
-                      "is:pr is:open repo:o/r -assignee:@me" }
+                    { name = "Team", group = "wait",
+                      description = "PRs of the team, not assigned to me",
+                      query = "is:pr is:open repo:o/r -assignee:@me" }
 <
 dashboard.stack_below  Width of the dashboard window under which the two
                     columns become one (My PRs, then Others' PRs).
                     Default 120. It stays one column up to two more
                     columns, so the layout does not flicker.
+dashboard.seen      `false`: no dot on the PRs that changed since you last
+                    previewed or opened them, and no file written. The
+                    file is `stdpath("state")/prs/dashboard_seen.json`.
+dashboard.copy_format  What `yy`, visual `y` and "Copy the section as a
+                    list" copy, one PR a line: "url" (default),
+                    "markdown" (`[title](url)`) or "title_url"
+                    (`title -- url`). Another value is reported and "url"
+                    is used.
+dashboard.refresh   Minutes between two refreshes while a window shows the
+                    dashboard (default 5). `0`: never by itself, nor on
+                    FocusGained.
+dashboard.icons     Icons of the rows, over the defaults: `ci` (`success`,
+                    `failure`, `pending`), `review` (`approved`,
+                    `changes`, `required`), `new` (the dot), `badge` (the
+                    comments waiting on you), `warn` and `airtable` (a
+                    description with an Airtable record link). Example:
+                    `{ ci = { failure = "F" }, badge = "💬" }`.
+dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
+                    `!`, `@`) for fonts without the Unicode ones.
+dashboard.disable   Built-in sections to leave out, by id: to_act,
+                    waiting_review, ready, ci_failing, drafts, to_review,
+                    back_to_me, waiting_reply, waiting_author, mentioned.
+                    An unknown id is reported and dropped.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -195,7 +232,7 @@ hunk (`threads.hunk_lines`) and can be folded.
 reply to or resolve a thread, edit or copy a comment, apply a suggestion,
 re-request a review, diff, checks, checkout, draft or ready, merge, close,
 assignees, reviewers, labels, base branch, open in the browser, copy the
-URL, refresh.
+URL, the Airtable actions (|prs-airtable|), refresh.
 
 Files opened from the PR buffer (`gf`, the diff picker, an applied
 suggestion) open beside it: in a window of the tab already showing a file,
@@ -306,12 +343,20 @@ Colors are turned into highlight groups on use, and recreated after
                     change it.
   PrsDashboardColumn  The titles "My PRs" and "Others' PRs": the color
                     of `Title`, in bold.
-  PrsDashboardGroup  The group titles, the age step and the `+N more`
+  PrsDashboardGroup  The group titles, the `newer than a week` step, the
+                    description of a custom section and the `+N more`
                     footer: faint, like the rule.
-  PrsDashboardRepo  The repo name above its PRs: links to `Special`.
+  PrsDashboardRepo  The repo name above its PRs: the color of `Title`, in
+                    bold.
   PrsDashboardBorder  Border and title of the sections: links to `Title`.
   PrsDashboardBorderActive  The same for the focused section: links to
                     `FloatBorder`.
+  PrsDashboardNew   The dot of a PR that changed since you last saw it:
+                    links to `DiagnosticInfo`.
+  PrsDashboardWarn  A child PR approved while its parent is not: links to
+                    `DiagnosticWarn`.
+  PrsDashboardAirtable  The mark of a PR whose description links an
+                    Airtable record (`▦`): links to `Special`.
 
 Other colors are existing groups, such as `Normal`.
 
@@ -348,27 +393,69 @@ Right column, the others':
   Waiting author   You requested changes and nothing was pushed since.
   Back to me       You requested changes and the author pushed, or asked
                    you again.
+  Waiting on my reply  Someone else has the last word in a thread you
+                   wrote in, or in a thread of a PR that mentions you,
+                   and nobody resolved it; or in the conversation, after
+                   you. Your own PRs are left out (To act has them).
   Mentioned        You are mentioned and no other section holds the PR.
 
 The sections of each column come in three groups, titled "To do", "Waiting"
 and "The rest" (a group without a visible section has no title):
   My PRs      To do: To act. Waiting: Waiting review. The rest: Ready to
               merge, CI failing, Drafts.
-  Others' PRs To do: To review, Back to me. Waiting: Waiting author.
+  Others' PRs To do: To review, Back to me, Waiting on my reply.
+              Waiting: Waiting author.
               The rest: Mentioned.
 A section of `dashboard.sections` joins its group, after the built-in
-sections. It has its own request and its own loading and error state, shows
-the PRs in the order of its search (the scope does not apply), and may hold
-PRs another section holds too. At most 50 PRs per search are read.
+sections; any number of them work. It has its own request and its own loading
+and error state (the scope does not apply), and may hold PRs another section
+holds too. At most 50 PRs per search are read. It shows its `name` in the
+border, no group title above it, and its `description` as a faint line under
+the title, cut with an ellipsis to the width. The cursor cannot enter that
+line nor the border, so `K` does not apply there: the whole description is
+the "Section description" action of the <CR> menu (a float, q or <Esc>
+close it), only on a section that has one.
 
-A row is `#number title`, the CI state, the open threads (💬) and the age.
-The PRs of a section come a repo after the other (repos in order of first
-appearance, oldest first), under a `repo ────` line. A faint rule separates
-two PRs of one repo. In a section whose PRs are not oldest first (a custom
-one), `older than a week` appears, at the right, before the first PR that
-old. When a section is too short for its rows, `+N more` closes it. Titles,
-repo names, rules and these lines are virtual lines: the cursor only moves
-from PR to PR. A float at the bottom previews the PR under the cursor.
+A row is the title of the PR, its author (PRs of others only), its place in
+a stack (`2/3`) and its markers, then at the right: a dot when it changed
+since you last previewed or opened it (none on the very first load), the CI
+state, the review decision, the comments waiting on you (`↩2`: by others and
+not resolved, plus answers to yours, like lists 1 and 5 of `K`; only the
+first 10 comments of each thread and the last 20 of the conversation are
+read), the open threads (💬) and the age. The number is in the preview, the
+repo in the header above. When the title would get under 12 cells, the
+markers give way, least useful first. Every
+section is oldest first. The PRs of a section come a repo after the other
+(repos in order of first appearance), under a `repo (count)` header in bold
+and its rule, with an empty line above each header but the first. A faint rule
+separates two PRs of one repo. Inside a repo, `newer than a week` appears,
+at the right, where the PRs go from a week old or more to less than that.
+When a section is too short for its rows, `+N more` closes it. Titles, repo
+names, rules and these lines are virtual lines: the cursor only moves from
+PR to PR. A float at the bottom previews the PR under the cursor.
+
+Stacks: a PR whose base branch is the head branch of another open PR of its
+repo is a child of it. The parent comes first, its children right after,
+indented with tree glyphs (`├─ └─ │`, as many levels as needed) and with no
+rule between them. A parent that is not in the section is shown once above
+its children as a context row: dimmed (`Comment`) and not actionable, with
+no preview, no menu and no key acting on it. Parents are looked for among
+every PR the dashboard loaded. A child shows `blocked by parent` (its parent
+is open, so not merged), and a warning when it is approved while its parent
+is not.
+
+A section with no PR is one faint line, `Title (0)`, at the bottom of its
+column; the section titles show their count. `za` folds the repo group under
+the cursor into one line, `▸ repo (count)`, and `za` again unfolds it.
+"Fold the section" folds the whole section into `▸ Title (count)`; `za` on
+it unfolds it. Folds last as long as the dashboard buffer.
+
+While a window shows the dashboard, the data is refreshed every
+`dashboard.refresh` minutes, and on FocusGained when it is more than a minute
+old, without the loading lines (a failed request keeps what was shown). The
+header says `updated 2m ago`. The timer stops as soon as no window shows the
+buffer, and goes with it. A refresh asked again within a second, while the
+last one still loads, is dropped.
 
 The header shows the scope at the left (the orgs and repos of
 `dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
@@ -380,9 +467,18 @@ the last ones are left out until there is room: make the window taller.
 Keys, local to the dashboard:
 
   <CR>          Menu of the PR: open in a PR buffer (beside the dashboard),
-                open in the browser, copy the URL, check the branch out,
-                re-request a review (your PRs, from who already reviewed).
-  K             The PR in full, in the usual hover float.
+                open in a split, open in the browser, copy the URL, check
+                the branch out, re-request a review (your PRs, from who
+                already reviewed), comments, the description of a custom
+                section.
+  K             Comments of the PR, in a float (see below).
+  gb            Open the PR buffer in a split to the right of the
+                dashboard window, like `gb` in a PR buffer.
+  yy            Copy the PR to the + and unnamed registers, as
+                `dashboard.copy_format` says.
+  y             In Visual mode: the PRs of the selected rows, one a line.
+  za            Fold or unfold the repo group under the cursor; on a
+                folded section, unfold it.
   go            Open the PR in the browser.
   <C-h> <C-j> <C-k> <C-l>   Move between sections.
   R             Refresh.
@@ -415,13 +511,54 @@ buffer:
   - `:bdelete` deletes the dashboard and everything it holds. Closing it
     with q does too, unless another window still shows it.
 
-The menu's actions have no key by default. Bind them with `dashboard.keys`
-(actions: view, browser, url, checkout, rerequest) or map the
-`<Plug>(prs-dashboard-{action})` mappings, which act on the PR under the
-cursor of a dashboard section:
+The comments float (`K`) opens at once with a loading line and fills in when
+GitHub answers (review threads and conversation comments). Lists, with their
+counts: by others and not resolved; review threads; plain comments;
+resolved threads; replies to my comments (`me` is the viewer); mine, answered
+or resolved by others. They are fetched once per PR and dashboard, again
+when the PR changed or after `R`. <CR> on an entry closes the float and puts
+the cursor on that comment (or its thread) in the PR buffer; when the buffer
+does not show it, the URL of the comment opens. q and <Esc> close the
+float. Every float of the dashboard (help, description, comments, the menu)
+gives back the window, the cursor and the mode it took over.
+
+Only `yy`, `gb`, `K` and `za` are default keys. The other actions of the
+menu have none: bind them with `dashboard.keys` (actions: view, split,
+browser, url, copy_section, checkout, rerequest, comments, description,
+fold_repo, fold_section, airtable, airtable_copy; `yy`, `gb`, `K` and `za`
+run url, split, comments and fold_repo) or map the
+`<Plug>(prs-dashboard-{action})` mappings, which act on the PR (or the
+section) under the cursor of a dashboard section:
 >lua
     require("prs").setup({ dashboard = { keys = { url = "gy" } } })
 <
 For a statusline, |prs.dashboard_status()|.
+
+================================================================================
+13. AIRTABLE                                                  *prs-airtable*
+
+With airtable.nvim installed, two actions join the <CR> menu of the PR
+buffer and of the dashboard. Without it, none of this shows.
+
+  Open Airtable record   Only when the PR description links an Airtable
+                record (airtable.nvim says what a record URL is). One link
+                opens that record in a split to the right; several are
+                listed in a menu (the text of a markdown link, else the
+                record id), and the chosen one opens in a split.
+  Copy for Airtable      Opens the record picker of airtable.nvim. On pick,
+                the record URL goes to the + register, the PR URL to
+                register `p`, and the record opens in a split. Nothing is
+                written to Airtable or to GitHub.
+
+The dashboard marks the rows whose description links a record with `▦`
+(`dashboard.icons.airtable`, `PrsDashboardAirtable`). It reads the
+description from the search it already makes, and each description once per
+session. Bind the actions with `dashboard.keys` (`airtable`,
+`airtable_copy`) or the mappings, which act on the dashboard row or the PR
+buffer under the cursor:
+>lua
+    vim.keymap.set("n", "<leader>pa", "<Plug>(prs-airtable-open)")
+    vim.keymap.set("n", "<leader>pA", "<Plug>(prs-airtable-copy)")
+<
 
 vim:tw=78:ts=8:ft=help:norl:

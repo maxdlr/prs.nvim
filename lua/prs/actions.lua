@@ -553,6 +553,47 @@ local function pr_actions(session)
 				view().refresh(session)
 			end,
 		},
+		airtable = M.airtable_open_item(pr.body),
+		airtable_copy = M.airtable_copy_item(pr.url),
+	}
+end
+
+---"Open Airtable record", when the description links one and airtable.nvim is there.
+---@param body string?
+---@return HonchoItem?
+function M.airtable_open_item(body)
+	local airtable = require("prs.airtable")
+	local links = airtable.links(body)
+	if #links == 0 then
+		return nil
+	end
+	return {
+		icon = style.ICONS.file,
+		label = "Open Airtable record",
+		color = style.MENU.navigate,
+		desc = #links == 1 and links[1].text or string.format("%d records", #links),
+		action = function()
+			airtable.open_links(links)
+		end,
+	}
+end
+
+---"Copy for Airtable", when airtable.nvim is there.
+---@param pr_url string
+---@return HonchoItem?
+function M.airtable_copy_item(pr_url)
+	local airtable = require("prs.airtable")
+	if not airtable.api() then
+		return nil
+	end
+	return {
+		icon = style.ICONS.copy,
+		label = "Copy for Airtable",
+		color = style.MENU.copy,
+		desc = 'record URL in +, PR URL in "p',
+		action = function()
+			airtable.copy_for_airtable(pr_url)
+		end,
 	}
 end
 
@@ -560,14 +601,14 @@ end
 local GROUPS = {
 	{ name = "pr", ids = { "diff", "checks", "checkout" } },
 	{ name = "edit", ids = { "draft", "merge", "close", "assignees", "reviewers", "labels", "base", "title", "description" } },
-	{ name = "more", ids = { "browser", "copy_url", "refresh" } },
+	{ name = "more", ids = { "browser", "copy_url", "airtable", "airtable_copy", "refresh" } },
 }
 
 ---The PR actions about the part of the buffer under the cursor, by section kind or
 ---metadata row: they move to the top.
 local PINNED = {
 	title = { "title" },
-	body = { "description" },
+	body = { "description", "airtable" },
 	state = { "base", "checkout", "diff" },
 	assignees = { "assignees" },
 	reviewers = { "reviewers" },

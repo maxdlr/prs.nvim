@@ -32,12 +32,28 @@ local notify = require("prs.notify").notify
 ---@field repos string[] `owner/name` repositories, added to the orgs
 
 ---@class PrsDashboardSectionConfig
----@field title string
+---@field name string? Short title, in the border of the section
+---@field title string? Same as `name`, kept for older configs: used when there is no `name`
+---@field description string? What the section is for: a line under its title, cut to the width; the whole text is in the PR menu
 ---@field query string A raw GitHub search, used as it is: neither `is:pr` nor the scope is added
 ---@field column 'mine'|'others'? default `others`
 ---@field group 'act'|'wait'|'rest'? default `rest`
 
+---@class PrsDashboardIcons
+---@field ci table<'success'|'failure'|'pending', string>? CI state of a row
+---@field review table<'approved'|'changes'|'required', string>? review decision of a row
+---@field new string? the dot of a PR that changed since it was last seen
+---@field badge string? the count of comments waiting on me
+---@field warn string? a child PR approved before its parent
+---@field airtable string? a PR whose description links an Airtable record
+
 ---@class PrsDashboardConfig
+---@field seen boolean Mark the PRs that changed since they were last previewed or opened
+---@field copy_format 'url'|'markdown'|'title_url' What yy, visual y and the section copy put in the register
+---@field refresh integer Minutes between two automatic refreshes while the dashboard shows; 0 = never
+---@field icons PrsDashboardIcons Icons of the rows, over the defaults
+---@field ascii boolean ASCII default icons instead of the Unicode ones
+---@field disable string[] Ids of built-in sections to leave out (`config.DASHBOARD_BUILTINS`)
 ---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
 ---@field scope PrsDashboardScope Where the dashboard looks
 ---@field sections PrsDashboardSectionConfig[] Sections of your own, after the built-in ones of their group
@@ -73,8 +89,35 @@ M.ACTIONS = {
 
 ---The actions of the dashboard's <CR> menu, which `dashboard.keys` and the
 ---`<Plug>(prs-dashboard-{action})` mappings can run.
-M.DASHBOARD_ACTIONS = { "view", "browser", "url", "checkout", "rerequest" }
+M.DASHBOARD_ACTIONS = {
+	"view",
+	"split",
+	"browser",
+	"url",
+	"copy_section",
+	"checkout",
+	"rerequest",
+	"comments",
+	"description",
+	"fold_repo",
+	"fold_section",
+	"airtable",
+	"airtable_copy",
+}
 
+M.DASHBOARD_COPY_FORMATS = { "url", "markdown", "title_url" }
+M.DASHBOARD_BUILTINS = {
+	"to_act",
+	"waiting_review",
+	"ready",
+	"ci_failing",
+	"drafts",
+	"to_review",
+	"back_to_me",
+	"waiting_reply",
+	"waiting_author",
+	"mentioned",
+}
 M.DASHBOARD_COLUMNS = { "mine", "others" }
 M.DASHBOARD_GROUPS = { "act", "wait", "rest" }
 
@@ -106,7 +149,18 @@ local defaults = {
 		hunk_lines = 6,
 		background = { open = "#58A6FF", resolved = "#8B949E" },
 	},
-	dashboard = { keys = {}, scope = { orgs = {}, repos = {} }, sections = {}, stack_below = 120 },
+	dashboard = {
+		keys = {},
+		scope = { orgs = {}, repos = {} },
+		sections = {},
+		stack_below = 120,
+		seen = true,
+		copy_format = "url",
+		refresh = 5,
+		icons = {},
+		ascii = false,
+		disable = {},
+	},
 	limit = 100,
 }
 
@@ -181,8 +235,10 @@ local function validate(options)
 		local problem
 		if type(section) ~= "table" then
 			problem = "is not a table"
-		elseif not filled(section.title) then
-			problem = "needs a `title`"
+		elseif not filled(section.name) and not filled(section.title) then
+			problem = "needs a `name`"
+		elseif section.description ~= nil and type(section.description) ~= "string" then
+			problem = "`description` must be a string"
 		elseif not filled(section.query) then
 			problem = "needs a `query`"
 		elseif column ~= nil and not vim.tbl_contains(M.DASHBOARD_COLUMNS, column) then
@@ -194,7 +250,8 @@ local function validate(options)
 			notify("Config Error", string.format("dashboard.sections[%d] %s", i, problem), vim.log.levels.WARN)
 		else
 			table.insert(sections, {
-				title = section.title,
+				name = filled(section.name) and section.name or section.title,
+				description = filled(section.description) and section.description or nil,
 				query = section.query,
 				column = column or "others",
 				group = group or "rest",
@@ -202,6 +259,34 @@ local function validate(options)
 		end
 	end
 	options.dashboard.sections = sections
+
+	local dashboard = options.dashboard
+	if not vim.tbl_contains(M.DASHBOARD_COPY_FORMATS, dashboard.copy_format) then
+		notify(
+			"Config Error",
+			string.format("dashboard.copy_format: %s is not one of %s, using url", tostring(dashboard.copy_format), table.concat(M.DASHBOARD_COPY_FORMATS, ", ")),
+			vim.log.levels.WARN
+		)
+		dashboard.copy_format = "url"
+	end
+	if type(dashboard.refresh) ~= "number" or dashboard.refresh < 0 then
+		notify("Config Error", string.format("dashboard.refresh: %s is not a number of minutes, using 5", tostring(dashboard.refresh)), vim.log.levels.WARN)
+		dashboard.refresh = 5
+	end
+	if type(dashboard.icons) ~= "table" then
+		dashboard.icons = {}
+	end
+	local disabled = {}
+	for _, id in ipairs(type(dashboard.disable) == "table" and dashboard.disable or {}) do
+		if vim.tbl_contains(M.DASHBOARD_BUILTINS, id) then
+			table.insert(disabled, id)
+		else
+			notify("Config Error", string.format('dashboard.disable: unknown section "%s"', tostring(id)), vim.log.levels.WARN)
+		end
+	end
+	dashboard.disable = disabled
+	dashboard.seen = dashboard.seen ~= false
+	dashboard.ascii = dashboard.ascii == true
 
 	local stack_below = options.dashboard.stack_below
 	if type(stack_below) ~= "number" or stack_below < 1 or stack_below ~= math.floor(stack_below) then

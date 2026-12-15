@@ -74,6 +74,21 @@ local function others_section(raw, source)
 end
 
 describe("inbox.normalize", function()
+	it("reads the description, for its Airtable links", function()
+		assert.equals("See x", pr(node({ body = "See x" })).body)
+		assert.equals("", pr(node()).body)
+		assert.is_truthy(inbox.queries({}).mine:find("number title body url", 1, true))
+	end)
+
+	it("reads the base branch, which the queries ask for", function()
+		assert.equals("main", pr(node({ baseRefName = "main" })).base)
+		assert.equals("", pr(node()).base)
+		for _, query in pairs(inbox.queries({})) do
+			assert.is_truthy(query:find("baseRefName", 1, true))
+		end
+		assert.is_truthy(inbox.custom_query("custom_1"):find("baseRefName", 1, true))
+	end)
+
 	it("reads the fields of a search node", function()
 		local normalized = pr(node({
 			number = 12,
@@ -501,6 +516,7 @@ describe("custom sections", function()
 			"drafts",
 			"to_review",
 			"back_to_me",
+			"waiting_reply",
 			"waiting_author",
 			"custom_1",
 			"custom_3",
@@ -563,12 +579,12 @@ describe("custom sections", function()
 		assert.is_true(got.mine)
 	end)
 
-	it("keeps the order of the search and does not remove what a built-in section holds", function()
+	it("sorts oldest first and does not remove what a built-in section holds", function()
 		local first = pr(node({ number = 1, createdAt = "2026-12-05T00:00:00Z", author = { login = "bob" } }))
 		local second = pr(node({ number = 2, createdAt = "2026-12-01T00:00:00Z", author = { login = "bob" } }))
 		local sections = inbox.classify({ custom_1 = { first, second }, mentions = { second } }, ME)
 		assert.same(
-			{ 1, 2 },
+			{ 2, 1 },
 			vim.tbl_map(function(item)
 				return item.number
 			end, sections.custom_1)
@@ -601,9 +617,32 @@ describe("config dashboard.sections", function()
 	it("fills in the column and the group", function()
 		config.setup({ dashboard = { sections = { { title = "T", query = "is:pr" } } } })
 		assert.same(
-			{ { title = "T", query = "is:pr", column = "others", group = "rest" } },
+			{ { name = "T", query = "is:pr", column = "others", group = "rest" } },
 			config.options.dashboard.sections
 		)
+	end)
+
+	it("takes the name, or the title of older configs, and keeps the description", function()
+		config.setup({
+			dashboard = {
+				sections = {
+					{ name = "N", title = "T", description = "What for", query = "is:pr" },
+					{ title = "Old", query = "is:pr" },
+					{ name = "Two", description = 3, query = "is:pr" },
+				},
+			},
+		})
+		local sections = config.options.dashboard.sections
+		assert.equals("N", sections[1].name)
+		assert.equals("What for", sections[1].description)
+		assert.equals("Old", sections[2].name)
+		assert.is_nil(sections[2].description)
+		assert.equals(2, #sections)
+		local built = vim.tbl_filter(function(section)
+			return section.query
+		end, inbox.sections())
+		assert.same({ "N", "Old" }, { built[1].title, built[2].title })
+		assert.equals("What for", built[1].description)
 	end)
 
 	it("warns about and drops an invalid entry, keeps the valid ones", function()
@@ -625,7 +664,7 @@ describe("config dashboard.sections", function()
 		assert.same(
 			{ "Good" },
 			vim.tbl_map(function(section)
-				return section.title
+				return section.name
 			end, config.options.dashboard.sections)
 		)
 	end)
@@ -640,3 +679,82 @@ describe("config dashboard.sections", function()
 		assert.equals(90, config.options.dashboard.stack_below)
 	end)
 end)
+
+describe("Waiting on my reply", function()
+	local function talk(comments, resolved)
+		return {
+			reviewThreads = {
+				nodes = {
+					{
+						isResolved = resolved == true,
+						comments = {
+							nodes = vim.tbl_map(function(login)
+								return { id = login, author = { login = login } }
+							end, comments),
+						},
+					},
+				},
+			},
+			comments = { nodes = {} },
+		}
+	end
+
+	local function with(discussion, overrides)
+		return pr(node(vim.tbl_extend("force", {
+			number = 5,
+			author = { login = "alice" },
+			reviewThreads = discussion.reviewThreads,
+			comments = discussion.comments,
+		}, overrides or {})))
+	end
+
+	it("holds a PR of others where someone answered me last, in a thread not resolved", function()
+		local sections = inbox.classify({ reviewed = { with(talk({ ME, "alice" })) }, requested = {} }, ME)
+		assert.equals(1, #sections.waiting_reply)
+	end)
+
+	it("leaves out a thread I answered last, a resolved one, and one I never wrote in", function()
+		for _, discussion in ipairs({ talk({ "alice", ME }), talk({ ME, "alice" }, true), talk({ "alice", "bob" }) }) do
+			local sections = inbox.classify({ reviewed = { with(discussion) }, requested = {} }, ME)
+			assert.equals(0, #sections.waiting_reply)
+		end
+	end)
+
+	it("holds a PR that mentions me where the last word of a thread is someone else's", function()
+		local sections = inbox.classify({ mentions = { with(talk({ "alice", "bob" })) } }, ME)
+		assert.equals(1, #sections.waiting_reply)
+	end)
+
+	it("counts a plain comment answered after mine", function()
+		local discussion = {
+			reviewThreads = { nodes = {} },
+			comments = { nodes = { { id = "a", author = { login = ME } }, { id = "b", author = { login = "bob" } } } },
+		}
+		local sections = inbox.classify({ reviewed = { with(discussion) }, requested = {} }, ME)
+		assert.equals(1, #sections.waiting_reply)
+	end)
+
+	it("can be disabled like every built-in section, and an unknown id is reported", function()
+		local config = require("prs.config")
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { disable = { "waiting_reply", "nope" } } })
+		restore()
+		assert.same({ "waiting_reply" }, config.options.dashboard.disable)
+		assert.is_truthy(notified[1].message:find("nope", 1, true))
+		assert.is_nil(vim.iter(inbox.sections()):find(function(section)
+			return section.id == "waiting_reply"
+		end))
+		local sections = inbox.classify({ reviewed = { with(talk({ ME, "alice" })) }, requested = {} }, ME)
+		assert.is_nil(sections.waiting_reply)
+		config.setup({})
+	end)
+
+	it("asks for few comment authors only, to keep the search cheap", function()
+		local query = inbox.queries({}).mine
+		assert.is_truthy(query:find("comments(first: 10) { nodes { id author { login } replyTo { id } } }", 1, true))
+		assert.is_truthy(query:find("comments(last: 20) { nodes { id author { login } } }", 1, true))
+		local _, bodies = query:gsub("body", "")
+		assert.equals(1, bodies)
+	end)
+end)
+
