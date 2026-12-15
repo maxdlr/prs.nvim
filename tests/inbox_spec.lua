@@ -451,3 +451,192 @@ describe("inbox.fetch", function()
 		end)
 	end)
 end)
+
+describe("custom sections", function()
+	local config = require("prs.config")
+	local query = 'is:pr (repo:a/b OR repo:c/d) "quoted" -assignee:@me'
+	local team = { title = "Team PRs", query = query, column = "others", group = "wait" }
+
+	before_each(function()
+		config.setup({ dashboard = { sections = { team } } })
+	end)
+
+	after_each(function()
+		config.setup({})
+	end)
+
+	it("groups every built-in section, the others' To do ones side by side", function()
+		local groups = {}
+		for _, section in ipairs(inbox.SECTIONS) do
+			groups[section.id] = section.column .. "/" .. section.group
+		end
+		assert.equals("mine/act", groups.to_act)
+		assert.equals("mine/wait", groups.waiting_review)
+		assert.equals("mine/rest", groups.drafts)
+		assert.equals("others/act", groups.to_review)
+		assert.equals("others/act", groups.back_to_me)
+		assert.equals("others/wait", groups.waiting_author)
+		assert.equals("others/rest", groups.mentioned)
+	end)
+
+	it("puts them after the built-in sections of their column and group, in config order", function()
+		config.setup({
+			dashboard = {
+				sections = {
+					team,
+					{ title = "Mine again", query = "is:pr", column = "mine", group = "act" },
+					{ title = "Second", query = "is:pr x", column = "others", group = "wait" },
+				},
+			},
+		})
+		local ids = vim.tbl_map(function(section)
+			return section.id
+		end, inbox.sections())
+		assert.same({
+			"to_act",
+			"custom_2",
+			"waiting_review",
+			"ready",
+			"ci_failing",
+			"drafts",
+			"to_review",
+			"back_to_me",
+			"waiting_author",
+			"custom_1",
+			"custom_3",
+			"mentioned",
+		}, ids)
+		local requests = inbox.requests()
+		table.sort(requests)
+		assert.same({ "custom_1", "custom_2", "custom_3", "mentions", "mine", "others" }, requests)
+	end)
+
+	it("sends the search as a variable, never inside the query text", function()
+		local text = inbox.custom_query("custom_1")
+		assert.is_truthy(text:find("$q: String!", 1, true))
+		assert.is_truthy(text:find("search(query: $q", 1, true))
+		assert.is_nil(text:find("quoted", 1, true))
+		assert.is_nil(text:find("repo:", 1, true))
+	end)
+
+	it("sends one extra request per custom section, with the query as it is", function()
+		local calls, restore = helpers.stub_system(function()
+			return { stdout = vim.json.encode({ data = { viewer = { login = ME }, custom_1 = { nodes = {} } } }) }
+		end)
+		local requests = {}
+		inbox.fetch(function(request, sources, _, err)
+			requests[request] = { sources = sources, err = err }
+		end)
+		helpers.wait_for(function()
+			return requests.custom_1 ~= nil and requests.mine and requests.others and requests.mentions
+		end)
+		restore()
+		assert.equals(4, #calls)
+		local found = false
+		for _, command in ipairs(helpers.commands(calls)) do
+			if command:find("custom_1: search", 1, true) then
+				found = true
+				assert.is_truthy(command:find("-f q=" .. query, 1, true))
+				assert.is_nil(command:find("is:pr is:open archived:false", 1, true))
+			end
+		end
+		assert.is_true(found)
+		assert.same({}, requests.custom_1.sources.custom_1)
+	end)
+
+	it("fails alone: a bad filter leaves the other requests as they are", function()
+		local _, restore = helpers.stub_system(function(cmd)
+			if table.concat(cmd, " "):find("custom_1: search", 1, true) then
+				return { code = 1, stderr = "bad filter" }
+			end
+			return { stdout = vim.json.encode({ data = { viewer = { login = ME } } }) }
+		end)
+		local got = {}
+		inbox.fetch(function(request, _, _, err)
+			got[request] = err or true
+		end)
+		helpers.wait_for(function()
+			return got.custom_1 and got.mine and got.others and got.mentions
+		end)
+		restore()
+		assert.equals("bad filter", got.custom_1.message)
+		assert.is_true(got.mine)
+	end)
+
+	it("keeps the order of the search and does not remove what a built-in section holds", function()
+		local first = pr(node({ number = 1, createdAt = "2026-12-05T00:00:00Z", author = { login = "bob" } }))
+		local second = pr(node({ number = 2, createdAt = "2026-12-01T00:00:00Z", author = { login = "bob" } }))
+		local sections = inbox.classify({ custom_1 = { first, second }, mentions = { second } }, ME)
+		assert.same(
+			{ 1, 2 },
+			vim.tbl_map(function(item)
+				return item.number
+			end, sections.custom_1)
+		)
+		assert.equals(1, #sections.mentioned)
+	end)
+
+	it("leaves the section empty when its source did not load", function()
+		assert.same({}, inbox.classify({}, ME).custom_1)
+	end)
+end)
+
+describe("inbox.is_week_old", function()
+	local now = os.time({ year = 2026, month = 12, day = 15, hour = 12 })
+
+	it("is true from seven days", function()
+		assert.is_false(inbox.is_week_old("2026-12-09T00:00:00Z", now))
+		assert.is_true(inbox.is_week_old("2026-12-08T00:00:00Z", now))
+		assert.is_true(inbox.is_week_old("2026-01-08T00:00:00Z", now))
+	end)
+end)
+
+describe("config dashboard.sections", function()
+	local config = require("prs.config")
+
+	after_each(function()
+		config.setup({})
+	end)
+
+	it("fills in the column and the group", function()
+		config.setup({ dashboard = { sections = { { title = "T", query = "is:pr" } } } })
+		assert.same(
+			{ { title = "T", query = "is:pr", column = "others", group = "rest" } },
+			config.options.dashboard.sections
+		)
+	end)
+
+	it("warns about and drops an invalid entry, keeps the valid ones", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				sections = {
+					{ title = "", query = "is:pr" },
+					{ title = "T", query = "  " },
+					{ title = "T", query = "is:pr", column = "middle" },
+					{ title = "T", query = "is:pr", group = "later" },
+					"nope",
+					{ title = "Good", query = "is:pr", column = "mine", group = "act" },
+				},
+			},
+		})
+		restore()
+		assert.equals(5, #notified)
+		assert.same(
+			{ "Good" },
+			vim.tbl_map(function(section)
+				return section.title
+			end, config.options.dashboard.sections)
+		)
+	end)
+
+	it("has a stack_below of 120, and falls back to it when it is not a width", function()
+		assert.equals(120, config.options.dashboard.stack_below)
+		local _, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { stack_below = "wide" } })
+		restore()
+		assert.equals(120, config.options.dashboard.stack_below)
+		config.setup({ dashboard = { stack_below = 90 } })
+		assert.equals(90, config.options.dashboard.stack_below)
+	end)
+end)

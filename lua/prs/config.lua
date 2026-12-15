@@ -31,9 +31,17 @@ local notify = require("prs.notify").notify
 ---@field orgs string[] Owners (orgs or users) whose PRs the dashboard shows; with `repos` empty too, all of GitHub
 ---@field repos string[] `owner/name` repositories, added to the orgs
 
+---@class PrsDashboardSectionConfig
+---@field title string
+---@field query string A raw GitHub search, used as it is: neither `is:pr` nor the scope is added
+---@field column 'mine'|'others'? default `others`
+---@field group 'act'|'wait'|'rest'? default `rest`
+
 ---@class PrsDashboardConfig
 ---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
 ---@field scope PrsDashboardScope Where the dashboard looks
+---@field sections PrsDashboardSectionConfig[] Sections of your own, after the built-in ones of their group
+---@field stack_below integer Host width under which the two columns become one, My PRs first
 
 ---@class PrsConfig
 ---@field protected_branches string[] Branches where "View" won't look for a PR
@@ -67,6 +75,9 @@ M.ACTIONS = {
 ---`<Plug>(prs-dashboard-{action})` mappings can run.
 M.DASHBOARD_ACTIONS = { "view", "browser", "url", "checkout", "rerequest" }
 
+M.DASHBOARD_COLUMNS = { "mine", "others" }
+M.DASHBOARD_GROUPS = { "act", "wait", "rest" }
+
 ---@type PrsConfig
 local defaults = {
 	protected_branches = { "main", "master" },
@@ -95,7 +106,7 @@ local defaults = {
 		hunk_lines = 6,
 		background = { open = "#58A6FF", resolved = "#8B949E" },
 	},
-	dashboard = { keys = {}, scope = { orgs = {}, repos = {} } },
+	dashboard = { keys = {}, scope = { orgs = {}, repos = {} }, sections = {}, stack_below = 120 },
 	limit = 100,
 }
 
@@ -160,6 +171,47 @@ local function validate(options)
 		orgs = names("orgs", "^[%w][%w%-]*$"),
 		repos = names("repos", "^[%w][%w%-]*/[%w%-%._]+$"),
 	}
+
+	local function filled(value)
+		return type(value) == "string" and vim.trim(value) ~= ""
+	end
+	local sections = {}
+	for i, section in ipairs(type(options.dashboard.sections) == "table" and options.dashboard.sections or {}) do
+		local column, group = type(section) == "table" and section.column, type(section) == "table" and section.group
+		local problem
+		if type(section) ~= "table" then
+			problem = "is not a table"
+		elseif not filled(section.title) then
+			problem = "needs a `title`"
+		elseif not filled(section.query) then
+			problem = "needs a `query`"
+		elseif column ~= nil and not vim.tbl_contains(M.DASHBOARD_COLUMNS, column) then
+			problem = string.format("column must be one of %s", table.concat(M.DASHBOARD_COLUMNS, ", "))
+		elseif group ~= nil and not vim.tbl_contains(M.DASHBOARD_GROUPS, group) then
+			problem = string.format("group must be one of %s", table.concat(M.DASHBOARD_GROUPS, ", "))
+		end
+		if problem then
+			notify("Config Error", string.format("dashboard.sections[%d] %s", i, problem), vim.log.levels.WARN)
+		else
+			table.insert(sections, {
+				title = section.title,
+				query = section.query,
+				column = column or "others",
+				group = group or "rest",
+			})
+		end
+	end
+	options.dashboard.sections = sections
+
+	local stack_below = options.dashboard.stack_below
+	if type(stack_below) ~= "number" or stack_below < 1 or stack_below ~= math.floor(stack_below) then
+		notify(
+			"Config Error",
+			string.format("dashboard.stack_below: %s is not a width, using 120", tostring(stack_below)),
+			vim.log.levels.WARN
+		)
+		options.dashboard.stack_below = 120
+	end
 end
 
 ---@param opts PrsConfig?
@@ -168,6 +220,9 @@ function M.setup(opts)
 	-- Lists are replaced, never merged index by index with the defaults.
 	if opts and opts.lists then
 		options.lists = vim.deepcopy(opts.lists)
+	end
+	if opts and opts.dashboard and opts.dashboard.sections then
+		options.dashboard.sections = vim.deepcopy(opts.dashboard.sections)
 	end
 	if opts and opts.menu and opts.menu.actions then
 		options.menu.actions = vim.deepcopy(opts.menu.actions)

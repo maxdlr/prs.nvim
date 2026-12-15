@@ -71,7 +71,12 @@ The plugin sets no global keymap.
         hunk_lines = 6,
         background = { open = "#58A6FF", resolved = "#8B949E" },
       },
-      dashboard = { keys = {}, scope = { orgs = {}, repos = {} } },
+      dashboard = {
+        keys = {},
+        scope = { orgs = {}, repos = {} },
+        sections = {},
+        stack_below = 120,
+      },
       limit = 100,
     })
 <
@@ -109,6 +114,22 @@ dashboard.scope     Where the dashboard looks: `orgs` (owners, orgs or
                     users) and `repos` (`owner/name`), any of them matching.
                     Both empty (default): all of GitHub. Example:
                     `{ orgs = { "my-org" } }`.
+dashboard.sections  Sections of your own, each one GitHub search. Replaced,
+                    never merged. Entry: `{ title, query, column, group }`.
+                    `query` is sent as it is: `is:pr` and the scope are
+                    NOT added, so write the whole search. `column` is
+                    "mine" or "others" (default "others"), `group` is
+                    "act", "wait" or "rest" (default "rest"). An invalid
+                    entry is reported and dropped. See |prs-dashboard|.
+                    Example:
+>lua
+                    { title = "Team", group = "wait", query =
+                      "is:pr is:open repo:o/r -assignee:@me" }
+<
+dashboard.stack_below  Width of the dashboard window under which the two
+                    columns become one (My PRs, then Others' PRs).
+                    Default 120. It stays one column up to two more
+                    columns, so the layout does not flicker.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -280,6 +301,14 @@ Colors are turned into highlight groups on use, and recreated after
   PrsFg{RRGGBB}     `fg` only, for a hex text color.
   PrsBg{RRGGBB}     Pill background, with a readable text color.
   PrsTint{RRGGBB}   Faint background tint (thread boxes).
+  PrsDashboardRule  The faint line between the rows of a dashboard section:
+                    the color of `Comment` without its italic. Set it to
+                    change it.
+  PrsDashboardColumn  The titles "My PRs" and "Others' PRs": the color
+                    of `Title`, in bold.
+  PrsDashboardGroup  The group titles, the age step and the `+N more`
+                    footer: faint, like the rule.
+  PrsDashboardRepo  The repo name above its PRs: links to `Special`.
 
 Other colors are existing groups, such as `Normal`.
 
@@ -318,9 +347,32 @@ Right column, the others':
                    you again.
   Mentioned        You are mentioned and no other section holds the PR.
 
-A row is `repo#number title`, the CI state, the open threads (💬) and the
-age. The oldest PR comes first. A float at the bottom previews the PR under
-the cursor. At most 50 PRs per search are read.
+The sections of each column come in three groups, titled "To do", "Waiting"
+and "The rest" (a group without a visible section has no title):
+  My PRs      To do: To act. Waiting: Waiting review. The rest: Ready to
+              merge, CI failing, Drafts.
+  Others' PRs To do: To review, Back to me. Waiting: Waiting author.
+              The rest: Mentioned.
+A section of `dashboard.sections` joins its group, after the built-in
+sections. It has its own request and its own loading and error state, shows
+the PRs in the order of its search (the scope does not apply), and may hold
+PRs another section holds too. At most 50 PRs per search are read.
+
+A row is `#number title`, the CI state, the open threads (💬) and the age.
+The PRs of a section come a repo after the other (repos in order of first
+appearance, oldest first), under a `repo ────` line. A faint rule separates
+two PRs of one repo. In a section whose PRs are not oldest first (a custom
+one), `older than a week` appears, at the right, before the first PR that
+old. When a section is too short for its rows, `+N more` closes it. Titles,
+repo names, rules and these lines are virtual lines: the cursor only moves
+from PR to PR. A float at the bottom previews the PR under the cursor.
+
+The header shows the scope at the left (the orgs and repos of
+`dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
+Under `dashboard.stack_below` columns, the two columns become one: My PRs
+first, then Others' PRs, each section as wide as the window. <C-j> and <C-k>
+follow the order on screen. When the sections do not all fit in the height,
+the last ones are left out until there is room: make the window taller.
 
 Keys, local to the dashboard:
 

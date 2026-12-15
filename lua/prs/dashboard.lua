@@ -25,6 +25,12 @@ local GROUP = "prs_dashboard"
 local THREADS_WIDTH = 4
 local AGE_WIDTH = 4
 local HINT = "R refresh · ? help "
+local AGE_STEP = "older than a week"
+
+---@type table<PrsInboxColumn, string>
+local COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
+---@type table<PrsInboxGroup, string>
+local GROUP_TITLES = { act = "To do", wait = "Waiting", rest = "The rest" }
 
 ---`<C-w>` keys a section float hands to its host window.
 local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
@@ -46,7 +52,9 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field bufs table<string, integer>
 ---@field shown table<string, PrsInboxPr[]> what the lines of each section stand for
 ---@field placed table<string, string> last geometry and title of each float, to skip no-op moves
+---@field labels table<string, { win: integer, buf: integer }> the titles of columns and groups: one-row floats nobody can enter
 ---@field rects PrsRect[]
+---@field stacked boolean? the last layout was one column
 ---@field cursors table<string, integer[]> last cursor of each section
 ---@field stamp string? host size and data version of the last render
 ---@field preview_win integer?
@@ -116,8 +124,8 @@ end
 ---@field text string
 ---@field spans { [1]: integer, [2]: integer, [3]: string }[] byte start, byte end, highlight
 
----`api#123 title`, then the CI state, the open threads and the age, which stay whole
----when the title is cut.
+---`#123 title` (the repo is in the header above its PRs), then the CI state, the open
+---threads and the age, which stay whole when the title is cut.
 ---@param pr PrsInboxPr
 ---@param width integer display cells
 ---@param now integer? Unix time, for tests
@@ -130,7 +138,7 @@ function M.format_row(pr, width, now)
 	local right_age = pad_left(inbox.age(pr.created_at, now), AGE_WIDTH)
 	local right = string.format(" %s %s %s", right_ci, right_threads, right_age)
 
-	local ref = string.format("%s#%d", pr.repo:match("[^/]+$") or pr.repo, pr.number)
+	local ref = "#" .. pr.number
 	local room = math.max(1, width - vim.fn.strdisplaywidth(right) - 1)
 	local left = pad_right(fit(ref .. " " .. pr.title, room), room)
 	local text = left .. " " .. right
@@ -151,7 +159,7 @@ end
 ---@param id string
 ---@return PrsInboxSection
 local function section_def(id)
-	for _, section in ipairs(inbox.SECTIONS) do
+	for _, section in ipairs(inbox.sections()) do
 		if section.id == id then
 			return section
 		end
@@ -165,7 +173,7 @@ end
 local function section_status(id)
 	local failure
 	for _, request in ipairs(section_def(id).deps) do
-		local source = model.sources[request]
+		local source = model.sources[request] or { status = "loading" }
 		if source.status == "loading" then
 			return "loading", nil
 		end
@@ -312,54 +320,136 @@ local function pr_key(pr)
 	return string.format("%s#%d", pr.repo, pr.number)
 end
 
+---The color of comments without their italic: an italic rule reads as slashes. The column
+---titles are `Title` in bold.
+local function define_highlights()
+	local comment = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
+	local faint = comment.fg and { fg = comment.fg } or { link = "NonText" }
+	faint.default = true
+	vim.api.nvim_set_hl(0, "PrsDashboardRule", faint)
+	vim.api.nvim_set_hl(0, "PrsDashboardGroup", vim.deepcopy(faint))
+	vim.api.nvim_set_hl(0, "PrsDashboardRepo", { link = "Special", default = true })
+	local title = vim.api.nvim_get_hl(0, { name = "Title", link = false })
+	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
+end
+define_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", {
+	group = vim.api.nvim_create_augroup("prs_dashboard_rule", { clear = true }),
+	callback = define_highlights,
+})
+
+---Wider than any section: a virtual line is cut at the edge of its window.
+local RULE = string.rep("─", 300)
+
+---@param line PrsLineAbove
+---@param width integer
+---@return table[] chunks of a virtual line
+local function virt_line(line, width)
+	if line.kind == "repo" then
+		return { { (line.repo:match("[^/]+$") or line.repo) .. " ", "PrsDashboardRepo" }, { RULE, "PrsDashboardRule" } }
+	elseif line.kind == "age" then
+		return { { pad_left(AGE_STEP, width), "PrsDashboardGroup" } }
+	end
+	return { { RULE, "PrsDashboardRule" } }
+end
+
+---@class PrsDashboardContent
+---@field lines string[]
+---@field rows PrsDashboardRow[]
+---@field shown PrsInboxPr[] the PR of each line, none for a message
+---@field above PrsLineAbove[][] the virtual lines above each row
+---@field hidden integer rows the float is too short to show
+---@field fitting integer rows above the `+N more` footer
+
 ---@param buf integer
----@param rows PrsDashboardRow[]
-local function paint(buf, rows)
+---@param content PrsDashboardContent
+---@param width integer
+local function paint(buf, content, width)
 	vim.api.nvim_buf_clear_namespace(buf, NS, 0, -1)
-	for i, row in ipairs(rows) do
+	for i, row in ipairs(content.rows) do
 		for _, span in ipairs(row.spans) do
 			pcall(vim.api.nvim_buf_set_extmark, buf, NS, i - 1, span[1], { end_col = span[2], hl_group = span[3] })
 		end
+		local lines = vim.tbl_map(function(line)
+			return virt_line(line, width)
+		end, content.above[i] or {})
+		if #lines > 0 then
+			pcall(vim.api.nvim_buf_set_extmark, buf, NS, i - 1, 0, { virt_lines = lines, virt_lines_above = true })
+		end
+	end
+	if content.hidden > 0 then
+		local text = string.format(" +%d more", content.hidden)
+		pcall(
+			vim.api.nvim_buf_set_extmark,
+			buf,
+			NS,
+			content.fitting - 1,
+			0,
+			{ virt_lines = { { { text, "PrsDashboardGroup" } } } }
+		)
 	end
 end
 
 ---@param message string
 ---@param hl string
----@return string[] lines
----@return PrsDashboardRow[] rows
+---@return PrsDashboardContent
 local function message_content(message, hl)
-	return { message }, { { text = message, spans = { { 0, #message, hl } } } }
+	return {
+		lines = { message },
+		rows = { { text = message, spans = { { 0, #message, hl } } } },
+		shown = {},
+		above = {},
+		hidden = 0,
+		fitting = 1,
+	}
+end
+
+---@param id string
+---@return PrsInboxPr[]
+local function section_prs(id)
+	return model.sections[id] or {}
+end
+
+---The PRs of a section a repo after the other, with the virtual lines above each.
+---@param id string
+---@param now integer? Unix time, for tests
+---@return PrsInboxPr[] ordered
+---@return PrsLineAbove[][] above
+local function section_plan(id, now)
+	local ordered = layout.group_by_repo(section_prs(id))
+	local entries = vim.tbl_map(function(pr)
+		return { repo = pr.repo, old = inbox.is_week_old(pr.created_at, now) }
+	end, ordered)
+	return ordered, layout.plan(entries)
 end
 
 ---@param id string
 ---@param inner integer width of the window
----@return string[] lines
----@return PrsDashboardRow[] rows
----@return PrsInboxPr[] shown the PR of each line, none for a message
-local function section_content(id, inner)
+---@param height integer height of the window
+---@return PrsDashboardContent
+local function section_content(id, inner, height)
 	local status, err = section_status(id)
 	if status == "loading" then
-		local lines, rows = message_content("Loading…", "Comment")
-		return lines, rows, {}
+		return message_content("Loading…", "Comment")
 	end
 	if status == "error" then
 		local message = ((err and err.message) or "failed"):gsub("%s+", " ")
-		local text = fit(message, inner)
-		local lines, rows = message_content(text, "DiagnosticError")
-		return lines, rows, {}
+		return message_content(fit(message, inner), "DiagnosticError")
 	end
+	local ordered, above = section_plan(id)
 	local lines, rows = {}, {}
-	for i, pr in ipairs(model.sections[id]) do
+	for i, pr in ipairs(ordered) do
 		rows[i] = M.format_row(pr, inner)
 		lines[i] = rows[i].text
 	end
-	return lines, rows, model.sections[id]
+	local hidden, fitting = layout.overflow(above, height)
+	return { lines = lines, rows = rows, shown = ordered, above = above, hidden = hidden, fitting = fitting }
 end
 
 ---@param id string
 ---@return boolean
 local function is_visible(id)
-	return section_status(id) ~= "ok" or #model.sections[id] > 0
+	return section_status(id) ~= "ok" or #section_prs(id) > 0
 end
 
 ---@param id string
@@ -373,7 +463,7 @@ local function section_title(id)
 	if status == "error" then
 		return string.format(" %s · error ", title)
 	end
-	return string.format(" %s (%d) ", title, #model.sections[id])
+	return string.format(" %s (%d) ", title, #section_prs(id))
 end
 
 ---The focused section stands out.
@@ -425,7 +515,8 @@ end
 ---@param rect PrsRect
 local function place_section(view, id, rect)
 	local open_config = float_config(view, rect)
-	local lines, rows, shown = section_content(id, open_config.width)
+	local content = section_content(id, open_config.width, open_config.height)
+	local lines = content.lines
 	local title = section_title(id)
 	local win = section_win(view, id)
 	if not win then
@@ -470,8 +561,8 @@ local function place_section(view, id, rect)
 	end
 	view.placed[id] = vim.inspect(open_config) .. title
 	set_lines(view.bufs[id], lines)
-	paint(view.bufs[id], rows)
-	view.shown[id] = shown
+	paint(view.bufs[id], content, open_config.width)
+	view.shown[id] = content.shown
 end
 
 ---@param view PrsDashboardView
@@ -518,6 +609,67 @@ local function remove_preview(view)
 		pcall(vim.api.nvim_win_close, view.preview_win, true)
 	end
 	view.preview_win = nil
+end
+
+---@param view PrsDashboardView
+---@param id string
+local function remove_label(view, id)
+	local label = view.labels[id]
+	view.labels[id] = nil
+	if label and vim.api.nvim_win_is_valid(label.win) then
+		pcall(vim.api.nvim_win_close, label.win, true)
+	end
+	if label and vim.api.nvim_buf_is_valid(label.buf) then
+		pcall(vim.api.nvim_buf_delete, label.buf, { force = true })
+	end
+end
+
+---The titles of columns and groups: one-row floats that no key or click enters, so the
+---cursor only ever walks the PRs. Nothing here takes the focus.
+---@param view PrsDashboardView
+---@param labels PrsLabel[]
+local function place_labels(view, labels)
+	local keep = {}
+	for _, label in ipairs(labels) do
+		keep[label.id] = true
+		local open_config = {
+			relative = "win",
+			win = view.host_win,
+			row = label.row,
+			col = label.col,
+			width = math.max(1, label.width),
+			height = 1,
+			zindex = M.ZINDEX,
+		}
+		local entry = view.labels[label.id]
+		if not (entry and vim.api.nvim_win_is_valid(entry.win)) then
+			remove_label(view, label.id)
+			local buf = scratch()
+			local win = vim.api.nvim_open_win(
+				buf,
+				false,
+				vim.tbl_extend("force", open_config, { style = "minimal", focusable = false })
+			)
+			window_options(win, { winhighlight = "NormalFloat:Normal" })
+			entry = { win = win, buf = buf }
+			view.labels[label.id] = entry
+		else
+			vim.api.nvim_win_set_config(entry.win, open_config)
+		end
+		local text, hl = " " .. label.text, "PrsDashboardColumn"
+		if label.kind == "group" then
+			text = text .. " " .. string.rep("─", math.max(0, label.width - vim.fn.strdisplaywidth(text) - 1))
+			hl = "PrsDashboardGroup"
+		end
+		set_lines(entry.buf, { text })
+		vim.api.nvim_buf_clear_namespace(entry.buf, NS, 0, -1)
+		vim.api.nvim_buf_set_extmark(entry.buf, NS, 0, 0, { end_col = #text, hl_group = hl })
+	end
+	for _, id in ipairs(vim.tbl_keys(view.labels)) do
+		if not keep[id] then
+			remove_label(view, id)
+		end
+	end
 end
 
 ---@param view PrsDashboardView
@@ -574,23 +726,21 @@ function update_preview(view)
 	end)
 end
 
----The totals, in the one line of the buffer; the hint sits at the right of every window.
+---The scope at the left of the one line of the buffer; the totals and the hint sit at the right of every window.
 local function render_header()
-	local left = " PRs"
-	local summary = inbox.summary(model.sections)
-	if summary ~= "" then
-		left = left .. " · " .. summary
-	elseif is_loading() then
-		left = left .. " · loading…"
-	else
-		left = left .. " · nothing waiting for you"
+	local scope = config.options.dashboard.scope
+	local names = vim.list_extend(vim.list_slice(scope.orgs), scope.repos)
+	local left = " " .. (#names > 0 and table.concat(names, ", ") or "all of GitHub")
+	local status = inbox.summary(model.sections)
+	if status == "" then
+		status = is_loading() and "loading…" or "nothing waiting for you"
 	end
 	set_lines(model.buf, { left })
 	vim.api.nvim_buf_clear_namespace(model.buf, NS, 0, -1)
 	vim.api.nvim_buf_set_extmark(model.buf, NS, 0, 0, {
 		end_col = #left,
 		hl_group = "Title",
-		virt_text = { { HINT, "Comment" } },
+		virt_text = { { status .. " · ", "Title" }, { HINT, "Comment" } },
 		virt_text_pos = "right_align",
 	})
 end
@@ -626,19 +776,37 @@ local function render_view(view, force)
 	view.stamp = stamp
 	local current = vim.api.nvim_get_current_win()
 	local columns = { mine = {}, others = {} }
-	for _, section in ipairs(inbox.SECTIONS) do
+	local last_group = {}
+	local sections = inbox.sections()
+	for _, section in ipairs(sections) do
 		if is_visible(section.id) then
-			local rows = section_status(section.id) == "ok" and #model.sections[section.id] or 1
-			table.insert(columns[section.column], { id = section.id, wanted = rows + 2 })
+			local rows = 1
+			if section_status(section.id) == "ok" then
+				rows = layout.screen_rows(select(2, section_plan(section.id)))
+			end
+			local column = columns[section.column]
+			local slot = { id = section.id, wanted = rows + 2 }
+			slot.column_title = #column == 0 and COLUMN_TITLES[section.column] or nil
+			if last_group[section.column] ~= section.group then
+				slot.group_title = GROUP_TITLES[section.group]
+				last_group[section.column] = section.group
+			end
+			table.insert(column, slot)
 		end
 	end
-	local geometry = layout.compute(width, height, columns)
+	local geometry = layout.compute(
+		width,
+		height,
+		columns,
+		{ stack_below = config.options.dashboard.stack_below, stacked = view.stacked }
+	)
+	view.stacked = geometry.stacked
 
 	local placed, focus_lost = {}, false
 	for _, rect in ipairs(geometry.sections) do
 		placed[rect.id] = true
 	end
-	for _, section in ipairs(inbox.SECTIONS) do
+	for _, section in ipairs(sections) do
 		if not placed[section.id] and view.wins[section.id] then
 			focus_lost = focus_lost or view.wins[section.id] == current
 			remove_section(view, section.id)
@@ -648,6 +816,7 @@ local function render_view(view, force)
 		place_section(view, rect.id, rect)
 	end
 	view.rects = geometry.sections
+	place_labels(view, geometry.labels)
 	if geometry.preview then
 		place_preview(view, geometry.preview)
 	else
@@ -732,7 +901,7 @@ function M.refresh()
 		view.preview_key = nil
 	end
 	model.sections = inbox.classify({}, "")
-	for _, request in ipairs({ "mine", "others", "mentions" }) do
+	for _, request in ipairs(inbox.requests()) do
 		model.sources[request] = { status = "loading" }
 	end
 	render()
@@ -1096,6 +1265,9 @@ local function destroy_view(view)
 	for _, id in ipairs(vim.tbl_keys(view.wins)) do
 		remove_section(view, id)
 	end
+	for _, id in ipairs(vim.tbl_keys(view.labels)) do
+		remove_label(view, id)
+	end
 	remove_preview(view)
 	if vim.api.nvim_buf_is_valid(view.preview_buf) then
 		pcall(vim.api.nvim_buf_delete, view.preview_buf, { force = true })
@@ -1114,6 +1286,7 @@ local function create_view(win)
 		bufs = {},
 		shown = {},
 		placed = {},
+		labels = {},
 		rects = {},
 		cursors = vim.deepcopy(model.memory.cursors),
 		last_section = model.memory.last_section,
@@ -1427,7 +1600,7 @@ local function create_model()
 		generation = 0,
 		previews = {},
 	}
-	for _, request in ipairs({ "mine", "others", "mentions" }) do
+	for _, request in ipairs(inbox.requests()) do
 		model.sources[request] = { status = "loading" }
 	end
 	vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close the dashboard" })

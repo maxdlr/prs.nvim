@@ -4,6 +4,7 @@ local ui = require("prs.ui")
 local M = {}
 
 ---@alias PrsInboxColumn 'mine'|'others'
+---@alias PrsInboxGroup 'act'|'wait'|'rest'
 ---@alias PrsInboxCi 'success'|'failure'|'pending'
 
 ---@class PrsInboxReview
@@ -34,23 +35,64 @@ local M = {}
 ---@field id string
 ---@field title string
 ---@field column PrsInboxColumn
+---@field group PrsInboxGroup
 ---@field deps string[] the requests the section depends on
+---@field query string? a custom section: the raw GitHub search, sent as it is
 
 ---@alias PrsInboxSources table<'mine'|'requested'|'reviewed'|'mentions', PrsInboxPr[]?>
 
----In display order, per column.
+---In display order, per column and group.
 ---@type PrsInboxSection[]
 M.SECTIONS = {
-	{ id = "to_act", title = "To act", column = "mine", deps = { "mine" } },
-	{ id = "waiting_review", title = "Waiting review", column = "mine", deps = { "mine" } },
-	{ id = "ready", title = "Ready to merge", column = "mine", deps = { "mine" } },
-	{ id = "ci_failing", title = "CI failing", column = "mine", deps = { "mine" } },
-	{ id = "drafts", title = "Drafts", column = "mine", deps = { "mine" } },
-	{ id = "to_review", title = "To review", column = "others", deps = { "others" } },
-	{ id = "waiting_author", title = "Waiting author", column = "others", deps = { "others" } },
-	{ id = "back_to_me", title = "Back to me", column = "others", deps = { "others" } },
-	{ id = "mentioned", title = "Mentioned", column = "others", deps = { "mine", "others", "mentions" } },
+	{ id = "to_act", title = "To act", column = "mine", group = "act", deps = { "mine" } },
+	{ id = "waiting_review", title = "Waiting review", column = "mine", group = "wait", deps = { "mine" } },
+	{ id = "ready", title = "Ready to merge", column = "mine", group = "rest", deps = { "mine" } },
+	{ id = "ci_failing", title = "CI failing", column = "mine", group = "rest", deps = { "mine" } },
+	{ id = "drafts", title = "Drafts", column = "mine", group = "rest", deps = { "mine" } },
+	{ id = "to_review", title = "To review", column = "others", group = "act", deps = { "others" } },
+	{ id = "back_to_me", title = "Back to me", column = "others", group = "act", deps = { "others" } },
+	{ id = "waiting_author", title = "Waiting author", column = "others", group = "wait", deps = { "others" } },
+	{
+		id = "mentioned",
+		title = "Mentioned",
+		column = "others",
+		group = "rest",
+		deps = { "mine", "others", "mentions" },
+	},
 }
+
+---The `dashboard.sections` of the config, after the built-in ones of their group, in config order.
+---Their id (`custom_1`, ...) is also the name of their request.
+---@return PrsInboxSection[]
+function M.sections()
+	local sections = vim.list_slice(M.SECTIONS)
+	for i, custom in ipairs(require("prs.config").options.dashboard.sections) do
+		local at = #sections
+		while at > 0 and not (sections[at].column == custom.column and sections[at].group == custom.group) do
+			at = at - 1
+		end
+		table.insert(sections, at + 1, {
+			id = "custom_" .. i,
+			title = custom.title,
+			column = custom.column,
+			group = custom.group,
+			deps = { "custom_" .. i },
+			query = custom.query,
+		})
+	end
+	return sections
+end
+
+---@return string[] every request of a load: the three built-in ones, then one per custom section
+function M.requests()
+	local requests = { "mine", "others", "mentions" }
+	for _, section in ipairs(M.sections()) do
+		if section.query then
+			table.insert(requests, section.id)
+		end
+	end
+	return requests
+end
 
 ---Pages are not followed: past this, the oldest are missing.
 M.LIMIT = 50
@@ -115,6 +157,18 @@ function M.queries(scope)
 			FRAGMENT
 		),
 	}
+end
+
+---The search is a variable, never part of the text: quotes and parentheses cannot break the request.
+---@param id string alias of the search, and name of its request
+---@return string
+function M.custom_query(id)
+	return string.format(
+		"query($q: String!) { viewer { login } %s: search(query: $q, type: ISSUE, first: %d) { nodes { ...PrFields } } }\n%s",
+		id,
+		M.LIMIT,
+		FRAGMENT
+	)
 end
 
 ---@type table<string, PrsInboxCi>
@@ -271,15 +325,17 @@ local function oldest_first(a, b)
 	return a.url < b.url
 end
 
----Every section of `M.SECTIONS` is there, empty or not. A source that did not load
----(nil) leaves its sections empty.
+---Every section of `M.sections()` is there, empty or not. A source that did not load
+---(nil) leaves its sections empty. A custom section keeps the order of its search.
 ---@param sources PrsInboxSources
 ---@param viewer string login
 ---@return table<string, PrsInboxPr[]>
 function M.classify(sources, viewer)
 	local sections = {}
-	for _, section in ipairs(M.SECTIONS) do
-		sections[section.id] = {}
+	local custom = {}
+	for _, section in ipairs(M.sections()) do
+		sections[section.id] = section.query and vim.list_slice(sources[section.id] or {}) or {}
+		custom[section.id] = section.query ~= nil
 	end
 	local seen = {}
 	local function put(id, pr)
@@ -316,8 +372,10 @@ function M.classify(sources, viewer)
 		end
 	end
 
-	for _, list in pairs(sections) do
-		table.sort(list, oldest_first)
+	for id, list in pairs(sections) do
+		if not custom[id] then
+			table.sort(list, oldest_first)
+		end
 	end
 	return sections
 end
@@ -385,7 +443,7 @@ end
 ---@type table<string, string[]>
 local ALIASES = { mine = { "mine" }, others = { "requested", "reviewed" }, mentions = { "mentions" } }
 
----Starts the three requests, each calling back once, in any order.
+---Starts the requests (three, and one per custom section), each calling back once, in any order.
 ---@param on_request fun(request: string, sources: PrsInboxSources?, viewer: string?, err: PrsError?)
 function M.fetch(on_request)
 	for request, query in pairs(M.queries(require("prs.config").options.dashboard.scope)) do
@@ -397,6 +455,27 @@ function M.fetch(on_request)
 			on_request(request, sources_of(data or {}, ALIASES[request]), viewer_of(data), nil)
 		end)
 	end
+	for _, section in ipairs(M.sections()) do
+		if section.query then
+			local id = section.id
+			gh.graphql(M.custom_query(id), { q = section.query }, function(data, err)
+				if err then
+					on_request(id, nil, nil, err)
+					return
+				end
+				on_request(id, sources_of(data or {}, { id }), viewer_of(data), nil)
+			end)
+		end
+	end
+end
+
+---A PR opened a week ago or more, by the age the rows show.
+---@param iso string
+---@param now integer? Unix time, for tests
+---@return boolean
+function M.is_week_old(iso, now)
+	local count, unit = ui.ago(iso, now):match("^(%d+)(%a+) ago$")
+	return unit == "mo" or unit == "y" or (unit == "d" and tonumber(count) >= 7)
 end
 
 ---`2d` for a PR opened two days ago.

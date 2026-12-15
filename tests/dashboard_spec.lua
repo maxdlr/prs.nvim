@@ -1,6 +1,7 @@
 local dashboard = require("prs.dashboard")
 local helpers = require("tests.helpers")
 local inbox = require("prs.inbox")
+local layout = require("prs.dashboard_layout")
 local pr_api = require("prs.pr")
 
 local ME = "maxdlr"
@@ -70,6 +71,30 @@ end
 ---@return string
 local function section_title(id)
 	return vim.api.nvim_win_get_config(state().wins[id]).title[1][1]
+end
+
+---The virtual lines drawn above the rows of a section, by row.
+---@param id string
+---@return table<integer, table[]> chunks of the first line above each row
+local function virt_lines_above(id)
+	local above = {}
+	for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state().bufs[id], -1, 0, -1, { details = true })) do
+		if mark[4].virt_lines and mark[4].virt_lines_above then
+			above[mark[2] + 1] = mark[4].virt_lines[1]
+		end
+	end
+	return above
+end
+
+---@return string left the scope, at the left of the header
+---@return string right the totals and the hint, as virtual text
+local function header()
+	local buf = state().host_buf
+	local mark = vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })[1]
+	local chunks = vim.tbl_map(function(chunk)
+		return chunk[1]
+	end, mark[4].virt_text)
+	return vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1], table.concat(chunks)
 end
 
 ---@return string[]
@@ -157,7 +182,7 @@ describe("dashboard", function()
 				assert.same({ "Loading…" }, section_lines(section.id))
 				assert.is_truthy(section_title(section.id):find(section.title, 1, true))
 			end
-			assert.is_truthy(vim.api.nvim_buf_get_lines(state().host_buf, 0, 1, false)[1]:find("loading", 1, true))
+			assert.is_truthy(select(2, header()):find("loading", 1, true))
 		end)
 
 		it("focuses the first section", function()
@@ -228,19 +253,150 @@ describe("dashboard", function()
 			dashboard.open()
 			answer_all()
 			local line = section_lines("to_act")[1]
-			assert.is_truthy(line:find("api#10 PR 10", 1, true))
+			assert.is_truthy(line:find("#10 PR 10", 1, true))
 			assert.is_truthy(line:find("✗", 1, true))
 			assert.is_truthy(line:find(require("prs.style").THREAD_COUNT_ICON .. "2", 1, true))
-			assert.is_truthy(section_lines("to_review")[1]:find("web#20", 1, true))
+			assert.is_truthy(section_lines("to_review")[1]:find("#20", 1, true))
+		end)
+
+		it("draws a faint line between the rows of a section, not after the last, and makes room for it", function()
+			dashboard.open()
+			answer("mine", {
+				mine = {
+					numbered(10, { review_decision = "REVIEW_REQUIRED" }),
+					numbered(11, { review_decision = "REVIEW_REQUIRED" }),
+					numbered(12, { review_decision = "REVIEW_REQUIRED" }),
+				},
+			})
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			local above = virt_lines_above("waiting_review")
+			assert.equals(3, vim.tbl_count(above))
+			assert.equals("PrsDashboardRule", above[1][2][2])
+			assert.equals("PrsDashboardRule", above[2][1][2])
+			assert.equals("PrsDashboardRule", above[3][1][2])
+			assert.equals(6, vim.api.nvim_win_get_height(state().wins.waiting_review))
+			assert.is_false(vim.api.nvim_get_hl(0, { name = "PrsDashboardRule", link = false }).italic == true)
+		end)
+
+		it("puts a repo header above the first PR of each repo and groups the rows by repo", function()
+			dashboard.open()
+			answer("mine", {
+				mine = {
+					numbered(11, { review_decision = "REVIEW_REQUIRED", created_at = "2026-12-01T00:00:00Z" }),
+					numbered(12, {
+						review_decision = "REVIEW_REQUIRED",
+						repo = "acme/web",
+						created_at = "2026-12-02T00:00:00Z",
+					}),
+					numbered(13, { review_decision = "REVIEW_REQUIRED", created_at = "2026-12-03T00:00:00Z" }),
+				},
+			})
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			local above = virt_lines_above("waiting_review")
+			assert.equals("api ", above[1][1][1])
+			assert.equals("PrsDashboardRepo", above[1][1][2])
+			assert.equals("PrsDashboardRule", above[2][1][2])
+			assert.equals("web ", above[3][1][1])
+			assert.is_nil(above[4])
+			assert.same(
+				{ 11, 13, 12 },
+				vim.tbl_map(function(pr)
+					return pr.number
+				end, state().shown.waiting_review)
+			)
+			assert.is_truthy(section_lines("waiting_review")[3]:find("#12 PR 12", 1, true))
+			assert.is_nil(section_lines("waiting_review")[3]:find("web", 1, true))
+		end)
+
+		it("keeps pr_at_cursor on the PR of the row after the regrouping", function()
+			dashboard.open()
+			answer("mine", {
+				mine = {
+					numbered(11, { review_decision = "REVIEW_REQUIRED", created_at = "2026-12-01T00:00:00Z" }),
+					numbered(12, {
+						review_decision = "REVIEW_REQUIRED",
+						repo = "acme/web",
+						created_at = "2026-12-02T00:00:00Z",
+					}),
+					numbered(13, { review_decision = "REVIEW_REQUIRED", created_at = "2026-12-03T00:00:00Z" }),
+				},
+			})
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			press("jj")
+			assert.equals(3, vim.api.nvim_win_get_cursor(0)[1])
+			assert.equals(12, dashboard.pr_at_cursor().number)
+			press("k")
+			assert.equals(13, dashboard.pr_at_cursor().number)
+		end)
+
+		it("counts every virtual line in the wanted height of a section", function()
+			dashboard.open()
+			answer("mine", { mine = {} })
+			answer("others", {
+				requested = {
+					numbered(20, { author = "alice" }),
+					numbered(21, { author = "alice", repo = "acme/web" }),
+				},
+				reviewed = {},
+			})
+			answer("mentions", { mentions = {} })
+			assert.equals(2 + 2 + 2, vim.api.nvim_win_get_height(state().wins.to_review) + 2)
+		end)
+
+		it("shows how many rows a short section cuts off, under the last row that fits", function()
+			vim.o.lines = 16
+			dashboard.open()
+			local requested = {}
+			for i = 1, 20 do
+				table.insert(requested, numbered(100 + i, { author = "alice" }))
+			end
+			answer("mine", { mine = {} })
+			answer("others", { requested = requested, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			local height = vim.api.nvim_win_get_height(state().wins.to_review)
+			local hidden, shown = layout.overflow(
+				layout.plan(vim.tbl_map(function(pr)
+					return { repo = pr.repo, old = false }
+				end, state().shown.to_review)),
+				height
+			)
+			assert.is_true(hidden > 0)
+			local footer
+			for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state().bufs.to_review, -1, 0, -1, { details = true })) do
+				local lines = mark[4].virt_lines
+				if lines and not mark[4].virt_lines_above then
+					footer = { row = mark[2], text = lines[1][1][1] }
+				end
+			end
+			assert.same({ row = shown - 1, text = string.format(" +%d more", hidden) }, footer)
+		end)
+
+		it("shows no footer when every row fits", function()
+			dashboard.open()
+			answer_all()
+			for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state().bufs.to_act, -1, 0, -1, { details = true })) do
+				assert.is_nil(mark[4].virt_lines and not mark[4].virt_lines_above and true or nil)
+			end
 		end)
 
 		it("carries the totals in the header", function()
 			dashboard.open()
 			answer_all()
-			local header = vim.api.nvim_buf_get_lines(state().host_buf, 0, 1, false)[1]
-			assert.is_truthy(header:find("1 to act · 1 to review", 1, true))
-			local marks = vim.api.nvim_buf_get_extmarks(state().host_buf, -1, 0, -1, { details = true })
-			assert.is_truthy(marks[1][4].virt_text[1][1]:find("R refresh", 1, true))
+			local _, right = header()
+			assert.is_truthy(right:find("1 to act · 1 to review", 1, true))
+			assert.is_truthy(right:find("R refresh", 1, true))
+		end)
+
+		it("shows the scope at the left of the header", function()
+			dashboard.open()
+			assert.equals(" all of GitHub", (header()))
+			require("prs.config").setup({ dashboard = { scope = { orgs = { "betakorn" }, repos = { "a/b" } } } })
+			dashboard.refresh()
+			assert.equals(" betakorn, a/b", (header()))
 		end)
 
 		it("says so when nothing waits for you", function()
@@ -248,15 +404,14 @@ describe("dashboard", function()
 			answer("mine", { mine = {} })
 			answer("others", { requested = {}, reviewed = {} })
 			answer("mentions", { mentions = {} })
-			local header = vim.api.nvim_buf_get_lines(state().host_buf, 0, 1, false)[1]
-			assert.is_truthy(header:find("nothing waiting", 1, true))
+			assert.is_truthy(select(2, header()):find("nothing waiting", 1, true))
 			assert.is_nil(state().wins.to_act)
 		end)
 
 		it("shows the sections of a request while another still loads", function()
 			dashboard.open()
 			answer("mine", { mine = { numbered(10, { review_decision = "CHANGES_REQUESTED" }) } })
-			assert.is_truthy(section_lines("to_act")[1]:find("api#10", 1, true))
+			assert.is_truthy(section_lines("to_act")[1]:find("#10", 1, true))
 			assert.same({ "Loading…" }, section_lines("to_review"))
 			assert.same({ "Loading…" }, section_lines("mentioned"))
 		end)
@@ -269,7 +424,7 @@ describe("dashboard", function()
 			assert.same({ "HTTP 502: bad gateway" }, section_lines("to_act"))
 			assert.same({ "HTTP 502: bad gateway" }, section_lines("drafts"))
 			assert.is_truthy(section_title("to_act"):find("error", 1, true))
-			assert.is_truthy(section_lines("to_review")[1]:find("api#20", 1, true))
+			assert.is_truthy(section_lines("to_review")[1]:find("#20", 1, true))
 			assert.same({ "HTTP 502: bad gateway" }, section_lines("mentioned"))
 		end)
 
@@ -280,6 +435,253 @@ describe("dashboard", function()
 			answer("others", { requested = { numbered(20, { author = "alice" }) }, reviewed = {} })
 			answer("mentions", { mentions = {} })
 			assert.equals("1 to act · 1 to review", require("prs").dashboard_status())
+		end)
+	end)
+
+	describe("custom sections", function()
+		local team =
+			{ title = "Team PRs", query = 'is:pr (repo:a/b OR repo:c/d) "x"', column = "others", group = "wait" }
+
+		before_each(function()
+			require("prs.config").setup({ dashboard = { sections = { team } } })
+		end)
+
+		it("shows a loading line, then the PRs of its own request, with the same rows", function()
+			dashboard.open()
+			assert.same({ "Loading…" }, section_lines("custom_1"))
+			assert.is_truthy(section_title("custom_1"):find("Team PRs", 1, true))
+			answer("custom_1", { custom_1 = { numbered(30, { author = "bob" }) } })
+			assert.is_truthy(section_lines("custom_1")[1]:find("#30 PR 30", 1, true))
+			assert.equals(" Team PRs (1) ", section_title("custom_1"))
+		end)
+
+		it("comes after the built-in sections of its column and group, and before the next group", function()
+			dashboard.open()
+			answer_all()
+			answer("others", {
+				requested = {},
+				reviewed = {
+					numbered(21, {
+						author = "alice",
+						reviews = { { login = ME, state = "CHANGES_REQUESTED", oid = "head2" } },
+						head_oid = "head2",
+					}),
+				},
+			})
+			answer("mentions", { mentions = { numbered(22, { author = "alice" }) } })
+			answer("custom_1", { custom_1 = { numbered(30, { author = "bob" }) } })
+			local order = vim.tbl_map(function(rect)
+				return rect.id
+			end, state().rects)
+			local function at(id)
+				return vim.tbl_contains(order, id) and vim.fn.index(order, id) or nil
+			end
+			assert.is_true(at("waiting_author") < at("custom_1"))
+			assert.is_true(at("custom_1") < at("mentioned"))
+		end)
+
+		it("keeps the PRs of a built-in section too", function()
+			dashboard.open()
+			answer_all()
+			local duplicate =
+				numbered(20, { author = "alice", repo = "acme/web", url = "https://github.com/acme/web/pull/20" })
+			answer("custom_1", { custom_1 = { duplicate } })
+			assert.is_truthy(section_lines("to_review")[1]:find("#20", 1, true))
+			assert.is_truthy(section_lines("custom_1")[1]:find("#20", 1, true))
+		end)
+
+		it("breaks only its own section when its request fails", function()
+			dashboard.open()
+			answer_all()
+			answer("custom_1", nil, { category = "GraphQL Error", message = "Could not parse the search" })
+			assert.same({ "Could not parse the search" }, section_lines("custom_1"))
+			assert.is_truthy(section_title("custom_1"):find("error", 1, true))
+			assert.is_truthy(section_lines("to_act")[1]:find("#10", 1, true))
+		end)
+
+		it("is hidden when it is empty", function()
+			dashboard.open()
+			answer_all()
+			answer("custom_1", { custom_1 = {} })
+			assert.is_nil(state().wins.custom_1)
+		end)
+
+		it("keeps the order of its search and puts the age step before the first old PR", function()
+			dashboard.open()
+			local fresh = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - 86400)
+			local old = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - 20 * 86400)
+			answer_all()
+			answer("custom_1", {
+				custom_1 = {
+					numbered(31, { author = "bob", created_at = fresh }),
+					numbered(32, { author = "bob", created_at = old }),
+					numbered(33, { author = "bob", created_at = old }),
+				},
+			})
+			assert.same(
+				{ 31, 32, 33 },
+				vim.tbl_map(function(pr)
+					return pr.number
+				end, state().shown.custom_1)
+			)
+			local above = virt_lines_above("custom_1")
+			assert.equals("older than a week", vim.trim(above[2][1][1]))
+			assert.equals(1, #above[2])
+			assert.equals("PrsDashboardRule", above[3][1][2])
+			assert.equals(vim.api.nvim_win_get_width(state().wins.custom_1), vim.fn.strdisplaywidth(above[2][1][1]))
+		end)
+
+		it("asks for one more request per custom section on refresh", function()
+			dashboard.open()
+			assert.same({ "mine", "others", "mentions", "custom_1" }, inbox.requests())
+			assert.equals("loading", state().sources.custom_1.status)
+		end)
+	end)
+
+	describe("titles", function()
+		---@param id string
+		---@return string
+		local function label(id)
+			local entry = assert(state().labels[id], "no label " .. id)
+			return vim.api.nvim_buf_get_lines(entry.buf, 0, -1, false)[1]
+		end
+
+		it("draws the column titles and the group titles of the visible sections", function()
+			dashboard.open()
+			answer_all()
+			assert.equals(" My PRs", label("column:to_act"))
+			assert.equals(" Others' PRs", label("column:to_review"))
+			assert.is_truthy(label("group:to_act"):find("^ To do ─"))
+			assert.is_truthy(label("group:waiting_review"):find("^ Waiting ─"))
+			assert.is_truthy(label("group:drafts"):find("^ The rest ─"))
+			assert.is_truthy(label("group:to_review"):find("^ To do ─"))
+		end)
+
+		it("shows no title for an empty group", function()
+			dashboard.open()
+			answer_all()
+			assert.is_nil(state().labels["group:waiting_author"])
+			assert.is_nil(state().labels["group:mentioned"])
+			assert.is_nil(state().labels["column:ready"])
+		end)
+
+		it("is made of floats nothing can enter, and leaves the focus where it was", function()
+			dashboard.open()
+			local before = vim.api.nvim_get_current_win()
+			answer_all()
+			assert.equals(before, vim.api.nvim_get_current_win())
+			for _, entry in pairs(state().labels) do
+				assert.is_false(vim.api.nvim_win_get_config(entry.win).focusable)
+			end
+		end)
+
+		it("sits on the row above its section, in the section's column", function()
+			dashboard.open()
+			answer_all()
+			local rect = vim.iter(state().rects):find(function(r)
+				return r.id == "to_act"
+			end)
+			local config = vim.api.nvim_win_get_config(state().labels["group:to_act"].win)
+			assert.same({ rect.row - 1, rect.col }, { config.row, config.col })
+			local column = vim.api.nvim_win_get_config(state().labels["column:to_act"].win)
+			assert.equals(rect.row - 2, column.row)
+		end)
+
+		it("goes away with the dashboard", function()
+			dashboard.open()
+			answer_all()
+			local wins = vim.tbl_map(function(entry)
+				return entry.win
+			end, vim.tbl_values(state().labels))
+			dashboard.close()
+			for _, win in ipairs(wins) do
+				assert.is_false(vim.api.nvim_win_is_valid(win))
+			end
+		end)
+
+		it("keeps the cursor on the PRs only: j goes from PR to PR", function()
+			dashboard.open()
+			answer("mine", {
+				mine = {
+					numbered(11, { review_decision = "REVIEW_REQUIRED" }),
+					numbered(12, { review_decision = "REVIEW_REQUIRED", repo = "acme/web" }),
+				},
+			})
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			assert.equals(2, vim.api.nvim_buf_line_count(state().bufs.waiting_review))
+			press("j")
+			assert.equals(2, vim.api.nvim_win_get_cursor(0)[1])
+			assert.equals(12, dashboard.pr_at_cursor().number)
+		end)
+	end)
+
+	describe("one column", function()
+		before_each(function()
+			vim.o.columns = 100
+		end)
+
+		it("stacks the columns under dashboard.stack_below, My PRs first, full width", function()
+			dashboard.open()
+			answer_all()
+			local rects = {}
+			for _, rect in ipairs(state().rects) do
+				rects[rect.id] = rect
+			end
+			assert.is_true(state().stacked)
+			assert.equals(0, rects.to_act.col)
+			assert.equals(0, rects.to_review.col)
+			assert.equals(rects.to_act.width, rects.to_review.width)
+			assert.is_true(rects.to_review.row > rects.drafts.row)
+			assert.is_truthy(
+				vim.api.nvim_buf_get_lines(state().labels["column:to_review"].buf, 0, -1, false)[1]:find("Others")
+			)
+		end)
+
+		it("moves with <C-j> and <C-k> through the visual order", function()
+			dashboard.open()
+			answer_all()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			local visited = { state().last_section }
+			for _ = 1, 4 do
+				dashboard.move("j")
+				table.insert(visited, select(2, dashboard.pr_at_cursor()))
+			end
+			assert.same({ "to_act", "waiting_review", "drafts", "to_review", "to_review" }, {
+				visited[1] or "to_act",
+				visited[2],
+				visited[3],
+				visited[4],
+				visited[5],
+			})
+			dashboard.move("k")
+			assert.equals(state().wins.drafts, vim.api.nvim_get_current_win())
+		end)
+
+		it("draws two columns again on a wide window, and stays stacked 2 columns past the breakpoint", function()
+			require("prs.config").setup({ dashboard = { stack_below = 100 } })
+			dashboard.open()
+			answer_all()
+			assert.is_false(state().stacked)
+			vim.o.columns = 99
+			dashboard._sync()
+			assert.is_true(state().stacked)
+			vim.o.columns = 101
+			dashboard._sync()
+			assert.is_true(state().stacked)
+			vim.o.columns = 102
+			dashboard._sync()
+			assert.is_false(state().stacked)
+		end)
+
+		it("keeps the focus on the same section when the layout changes", function()
+			dashboard.open()
+			answer_all()
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			vim.o.columns = 140
+			dashboard._sync()
+			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
 		end)
 	end)
 
@@ -313,7 +715,7 @@ describe("dashboard", function()
 			answer("mentions", { mentions = {} })
 			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
 			assert.equals(2, vim.api.nvim_win_get_cursor(0)[1])
-			assert.is_truthy(section_lines("waiting_review")[2]:find("api#12", 1, true))
+			assert.is_truthy(section_lines("waiting_review")[2]:find("#12", 1, true))
 		end)
 
 		it("moves focus to a section that remains when the focused one empties", function()
@@ -847,6 +1249,7 @@ describe("dashboard", function()
 
 	describe("layout", function()
 		it("narrows the floats when a PR buffer opens beside the dashboard", function()
+			require("prs.config").setup({ dashboard = { stack_below = 40 } })
 			dashboard.open()
 			answer_all()
 			local before = vim.api.nvim_win_get_width(state().wins.to_act)
@@ -1280,7 +1683,7 @@ describe("dashboard", function()
 				assert.equals("n", vim.api.nvim_get_mode().mode)
 				assert.is_false(vim.bo[state().bufs.waiting_review].modifiable)
 				press("ccx<Esc>")
-				assert.same({ "api#11 PR 11" }, { section_lines("waiting_review")[1]:match("api#11 PR 11") })
+				assert.same({ "#11 PR 11" }, { section_lines("waiting_review")[1]:match("#11 PR 11") })
 			end)
 
 			it("closes with q like a buffer view: same window, cursor and mode", function()
@@ -1347,7 +1750,7 @@ describe("dashboard", function()
 		it("fills the width exactly, with the right part last", function()
 			local row = dashboard.format_row(inbox_pr({ ci = "success", open_threads = 3 }), 60, now)
 			assert.equals(60, vim.fn.strdisplaywidth(row.text))
-			assert.is_truthy(row.text:find("api#1 Fix login", 1, true))
+			assert.is_truthy(row.text:find("#1 Fix login", 1, true))
 			assert.is_truthy(row.text:find("✓%s+" .. style.THREAD_COUNT_ICON .. "3%s+2d$"))
 		end)
 
