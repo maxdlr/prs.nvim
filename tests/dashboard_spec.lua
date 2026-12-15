@@ -267,7 +267,7 @@ describe("dashboard", function()
 			assert.equals(" To act (1) ", section_title("to_act"))
 			assert.equals(" Waiting review (1) ", section_title("waiting_review"))
 			assert.equals(" Drafts (1) ", section_title("drafts"))
-			assert.equals(" To review (1) ", section_title("to_review"))
+			assert.equals(" Review requested (1) ", section_title("to_review"))
 		end)
 
 		it("writes the repo, number, title, CI, threads and age of each row", function()
@@ -1023,18 +1023,81 @@ describe("dashboard", function()
 			answer_all()
 			press("<CR>")
 			assert.equals("acme/api#10", menus[1].title)
+			local separator = require("honcho").separator
 			assert.same({
+				separator("Open").label,
 				"Open in PR buffer",
 				"Open in a split to the right",
 				"Open in browser",
+				separator("Copy").label,
 				"Copy URL",
 				"Copy the section as a list",
-				"Checkout branch",
+				separator("Review").label,
 				"Comments",
+				"Checkout branch",
+				separator("View").label,
 				"Fold the repo group",
 				"Fold the section",
+				"Toggle the preview",
 			}, labels(menus[1].items))
-			assert.equals("fix-login", menus[1].items[6].desc)
+			local checkout = vim.iter(menus[1].items):find(function(item)
+				return item.label == "Checkout branch"
+			end)
+			assert.equals("fix-login", checkout.desc)
+		end)
+
+		it("is made of business sections, an empty one left out, each row with an icon and a palette color", function()
+			dashboard.open()
+			answer_all()
+			press("<CR>")
+			local palette = { accent = true, info = true, success = true, warning = true, danger = true, muted = true }
+			local sections, current = {}, nil
+			for _, item in ipairs(menus[1].items) do
+				if item.action == false then
+					current = item.label
+					sections[current] = {}
+				else
+					assert.is_true(palette[item.color], item.label .. " has no palette color")
+					assert.is_truthy(item.icon:find("^[\239\243]"), item.label .. " has no Nerd Font icon")
+					table.insert(sections[current], item.label)
+				end
+			end
+			for _, group in ipairs(dashboard.MENU) do
+				local name = require("honcho").separator(group.name).label
+				if group.name == "Airtable" then
+					assert.is_nil(sections[name])
+				else
+					assert.is_true(#sections[name] > 0)
+				end
+			end
+		end)
+
+		it("remembers the item used last, whichever the PR", function()
+			dashboard.open()
+			answer("mine", { mine = { numbered(11), numbered(12) } })
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			press("<CR>")
+			assert.is_truthy(menus[1].opts.remember)
+			assert.equals("string", type(menus[1].opts.remember))
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			press("<CR>")
+			assert.equals(menus[1].opts.remember, menus[2].opts.remember)
+		end)
+
+		it("puts every action of the config in one section, once", function()
+			local seen_ids = {}
+			for _, group in ipairs(dashboard.MENU) do
+				for _, id in ipairs(group.ids) do
+					assert.is_nil(seen_ids[id])
+					seen_ids[id] = true
+				end
+			end
+			local ids = vim.tbl_keys(seen_ids)
+			table.sort(ids)
+			local accepted = vim.deepcopy(require("prs.config").DASHBOARD_ACTIONS)
+			table.sort(accepted)
+			assert.same(accepted, ids)
 		end)
 
 		it("leaves the window, cursor and mode where they were", function()
@@ -2540,6 +2603,21 @@ describe("dashboard", function()
 			assert.same({ { target = URL, opts = { split = true } } }, fake.opened)
 		end)
 
+		it("has an Airtable section in the menu only for a PR that links a record", function()
+			load_mine({ waiting(11, { body = URL }), waiting(12) })
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			local header = require("honcho").separator("Airtable").label
+			local function labels_here()
+				local items = dashboard.items(assert(dashboard.pr_at_cursor()), assert(dashboard._view()))
+				return vim.tbl_map(function(item)
+					return item.label
+				end, items)
+			end
+			assert.is_true(vim.tbl_contains(labels_here(), header))
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			assert.is_false(vim.tbl_contains(labels_here(), header))
+		end)
+
 		it("offers no Open Airtable record on a PR without a link", function()
 			load_mine({ waiting(11) })
 			vim.api.nvim_set_current_win(state().wins.waiting_review)
@@ -2561,6 +2639,319 @@ describe("dashboard", function()
 			assert.equals("https://github.com/acme/api/pull/11", vim.fn.getreg("p"))
 			assert.equals(2, #fake.opened)
 			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+		end)
+	end)
+
+	describe("accordion", function()
+		---@param first integer
+		---@param count integer
+		---@param overrides table?
+		---@return PrsInboxPr[]
+		local function many(first, count, overrides)
+			local list = {}
+			for i = 0, count - 1 do
+				table.insert(list, numbered(first + i, overrides))
+			end
+			return list
+		end
+
+		local function load_crowded()
+			dashboard.open()
+			local mine = many(100, 4, { review_decision = "CHANGES_REQUESTED" })
+			vim.list_extend(mine, many(200, 4))
+			vim.list_extend(mine, many(300, 4, { is_draft = true }))
+			answer("mine", { mine = mine })
+			answer("others", { requested = many(400, 4, { author = "alice" }), reviewed = {} })
+			answer("mentions", { mentions = {} })
+		end
+
+		---@param id string
+		---@return string
+		local function collapsed_text(id)
+			local label = assert(state().labels["collapsed:" .. id], "no collapsed line for " .. id)
+			return vim.api.nvim_buf_get_lines(label.buf, 0, 1, false)[1]
+		end
+
+		---@return string[] ids of the sections that have a line and no float
+		local function collapsed_ids()
+			local ids = {}
+			for key in pairs(state().labels) do
+				local id = key:match("^collapsed:(.+)$")
+				if id then
+					table.insert(ids, id)
+				end
+			end
+			table.sort(ids)
+			return ids
+		end
+
+		before_each(function()
+			vim.o.lines = 26
+		end)
+
+		it("folds nothing when every section fits", function()
+			vim.o.lines = 60
+			load_crowded()
+			assert.same({}, collapsed_ids())
+			assert.is_false(state().accordion or false)
+		end)
+
+		it("folds the sections not focused into one line, and opens the focused one", function()
+			load_crowded()
+			assert.is_true(state().accordion)
+			assert.is_not_nil(state().wins.to_act)
+			assert.equals(state().wins.to_act, vim.api.nvim_get_current_win())
+			assert.is_nil(state().wins.waiting_review)
+			assert.is_truthy(collapsed_text("waiting_review"):find("▸ Waiting review (4)", 1, true))
+			assert.is_truthy(vim.tbl_contains(collapsed_ids(), "drafts"))
+			for _, win in pairs(state().wins) do
+				local config = vim.api.nvim_win_get_config(win)
+				assert.is_true(config.height + 2 >= layout.MIN_HEIGHT)
+			end
+		end)
+
+		it("never scrolls an open section whose rows fit", function()
+			load_crowded()
+			for id, win in pairs(state().wins) do
+				local height = vim.api.nvim_win_get_height(win)
+				local text = vim.api.nvim_win_text_height(win, {}).all
+				assert.is_true(text <= height, id .. " would scroll")
+			end
+		end)
+
+		it("opens a folded section at once with <C-j>, and folds the one left", function()
+			load_crowded()
+			vim.api.nvim_win_set_cursor(0, { 3, 0 })
+			press("<C-j>")
+			assert.equals("n", vim.api.nvim_get_mode().mode)
+			assert.is_not_nil(state().wins.waiting_review)
+			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+			assert.is_nil(state().wins.to_act)
+			assert.is_truthy(collapsed_text("to_act"):find("▸ To act (4)", 1, true))
+			assert.is_nil(state().labels["collapsed:waiting_review"])
+			press("<C-k>")
+			assert.equals(state().wins.to_act, vim.api.nvim_get_current_win())
+			assert.same({ 3, 0 }, vim.api.nvim_win_get_cursor(0))
+		end)
+
+		it("walks every section with <C-j>, folded or not, down to the last of the column", function()
+			load_crowded()
+			for _, id in ipairs({ "waiting_review", "drafts" }) do
+				press("<C-j>")
+				assert.equals(state().wins[id], vim.api.nvim_get_current_win())
+			end
+			press("<C-j>")
+			assert.equals(state().wins.drafts, vim.api.nvim_get_current_win())
+		end)
+
+		it("reaches the other column with <C-l>, folded or not", function()
+			load_crowded()
+			press("<C-l>")
+			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+			press("<C-h>")
+			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, vim.b[0].prs_dashboard_section))
+		end)
+
+		it("keeps the last section of the other column open while the focus is in this one", function()
+			load_crowded()
+			press("<C-l>")
+			press("<C-h>")
+			assert.is_not_nil(state().wins.to_review)
+		end)
+
+		it("works in one column too, mine first", function()
+			helpers.setup({ dashboard = { stack_below = 200 } })
+			load_crowded()
+			assert.is_true(state().stacked)
+			assert.is_true(state().accordion)
+			press("<C-j>")
+			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+			for _ = 1, 6 do
+				press("<C-j>")
+			end
+			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+			assert.is_nil(state().wins.drafts)
+			assert.is_truthy(collapsed_text("drafts"):find("▸ Drafts (4)", 1, true))
+		end)
+
+		it("shows the dot of what changed in a folded section", function()
+			local restore = helpers.stub(require("prs.seen"), {
+				is_unseen = function()
+					return true
+				end,
+			})
+			load_crowded()
+			restore()
+			assert.is_truthy(collapsed_text("waiting_review"):find("●4", 1, true))
+			assert.is_truthy(collapsed_text("drafts"):find("●4", 1, true))
+		end)
+
+		it("shows no dot in a folded section when nothing changed", function()
+			local restore = helpers.stub(require("prs.seen"), {
+				is_unseen = function()
+					return false
+				end,
+			})
+			load_crowded()
+			restore()
+			assert.is_nil(collapsed_text("waiting_review"):find("●", 1, true))
+		end)
+
+		it("gives the focus back exactly after the menu, a fold and a fold in the accordion", function()
+			load_crowded()
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			local win = vim.api.nvim_get_current_win()
+			local restore = helpers.stub(require("honcho"), { menu = function() end })
+			press("<CR>")
+			restore()
+			assert.same({ win, { 2, 0 }, "n" }, { vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0), vim.api.nvim_get_mode().mode })
+		end)
+
+		it("keeps the size and the data of a section when the window size makes the accordion go away", function()
+			load_crowded()
+			vim.o.lines = 70
+			vim.api.nvim_exec_autocmds("VimResized", {})
+			helpers.wait_for(function()
+				return #collapsed_ids() == 0
+			end)
+			assert.same({}, collapsed_ids())
+			assert.is_not_nil(state().wins.waiting_review)
+		end)
+	end)
+
+	describe("preview", function()
+		local function visible()
+			local win = state().preview_win
+			return win ~= nil and vim.api.nvim_win_is_valid(win)
+		end
+
+		it("is toggled by P, kept for the dashboard, and gives the focus back exactly", function()
+			dashboard.open()
+			answer_all()
+			vim.api.nvim_win_set_cursor(0, { 1, 0 })
+			local win = vim.api.nvim_get_current_win()
+			assert.is_true(visible())
+			press("P")
+			assert.is_false(visible())
+			assert.same({ win, { 1, 0 }, "n" }, { vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0), vim.api.nvim_get_mode().mode })
+			press("P")
+			assert.is_true(visible())
+			assert.same({ win, { 1, 0 }, "n" }, { vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0), vim.api.nvim_get_mode().mode })
+		end)
+
+		it("stays hidden through a refresh and a resize, until P", function()
+			dashboard.open()
+			answer_all()
+			press("P")
+			dashboard.refresh({ silent = true })
+			answer_all()
+			vim.o.lines = 40
+			vim.api.nvim_exec_autocmds("VimResized", {})
+			vim.wait(50, function()
+				return false
+			end)
+			assert.is_false(visible())
+		end)
+
+		it("is an action of the menu, bindable and with a <Plug> mapping", function()
+			helpers.setup({ dashboard = { keys = { preview = "gp" } } })
+			dashboard.open()
+			answer_all()
+			press("gp")
+			assert.is_false(visible())
+			dashboard.run("preview")
+			assert.is_true(visible())
+			vim.cmd("runtime plugin/prs.lua")
+			assert.is_truthy(vim.fn.maparg("<Plug>(prs-dashboard-preview)", "n") ~= "")
+		end)
+
+		it("is in the View section of the menu", function()
+			local menus = {}
+			local restore = helpers.stub(require("honcho"), {
+				menu = function(title, items)
+					table.insert(menus, items)
+				end,
+			})
+			dashboard.open()
+			answer_all()
+			press("<CR>")
+			restore()
+			local labels = vim.tbl_map(function(item)
+				return item.label
+			end, menus[1])
+			assert.is_true(vim.tbl_contains(labels, "Toggle the preview"))
+			local view_at = vim.fn.index(labels, require("honcho").separator("View").label)
+			assert.is_true(vim.fn.index(labels, "Toggle the preview") > view_at)
+		end)
+
+		it("keeps its minimum height while the sections fold", function()
+			vim.o.lines = 26
+			dashboard.open()
+			answer("mine", { mine = { numbered(1), numbered(2), numbered(3), numbered(4), numbered(5), numbered(6) } })
+			answer("others", { requested = { numbered(9, { author = "alice" }) }, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			assert.is_true(visible())
+			assert.is_true(vim.api.nvim_win_get_height(state().preview_win) >= 6)
+		end)
+
+		it("goes with hide_when_small when the sections do not fit, and P brings it back", function()
+			helpers.setup({ dashboard = { preview = { hide_when_small = true } } })
+			vim.o.lines = 26
+			dashboard.open()
+			local mine = {}
+			for i = 1, 12 do
+				table.insert(mine, numbered(i))
+			end
+			answer("mine", { mine = mine })
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			assert.is_false(visible())
+			press("P")
+			assert.is_true(visible())
+			press("P")
+			assert.is_false(visible())
+		end)
+
+		it("is validated: a min_height under 4 or not a number, and a non boolean hide_when_small", function()
+			local config = require("prs.config")
+			local notes, restore = helpers.capture_notifications()
+			config.setup({ dashboard = { preview = { min_height = 2, hide_when_small = "yes" } } })
+			assert.same({ min_height = 8, hide_when_small = false }, config.options.dashboard.preview)
+			assert.equals(2, #notes)
+			config.setup({ dashboard = { preview = { min_height = "tall" } } })
+			assert.equals(8, config.options.dashboard.preview.min_height)
+			config.setup({ dashboard = { preview = { min_height = 10, hide_when_small = true } } })
+			restore()
+			assert.same({ min_height = 10, hide_when_small = true }, config.options.dashboard.preview)
+			config.setup({})
+			assert.same({ min_height = 8, hide_when_small = false }, config.options.dashboard.preview)
+		end)
+	end)
+
+	describe("emoji", function()
+		it("shows :sparkles: as the emoji in the rows, whole at the width of the section", function()
+			dashboard.open()
+			answer("mine", { mine = { numbered(11, { title = ":sparkles: shiny new thing" }) } })
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			local line = section_lines("waiting_review")[1]
+			assert.is_truthy(line:find("✨ shiny new thing", 1, true))
+			assert.equals(
+				vim.api.nvim_win_get_width(state().wins.waiting_review),
+				vim.fn.strdisplaywidth(line)
+			)
+		end)
+	end)
+
+	describe("disabled Ready to merge", function()
+		it("leaves the PRs in Waiting review", function()
+			helpers.setup({ dashboard = { disable = { "ready" } } })
+			dashboard.open()
+			answer("mine", { mine = { numbered(11, { review_decision = "APPROVED" }) } })
+			answer("others", { requested = {}, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			assert.is_nil(state().wins.ready)
+			assert.is_truthy(section_lines("waiting_review")[1]:find("PR 11", 1, true))
 		end)
 	end)
 

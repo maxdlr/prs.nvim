@@ -47,6 +47,10 @@ local notify = require("prs.notify").notify
 ---@field warn string? a child PR approved before its parent
 ---@field airtable string? a PR whose description links an Airtable record
 
+---@class PrsDashboardPreview
+---@field min_height integer Rows the preview shrinks to, before a section is folded into one line
+---@field hide_when_small boolean The preview goes when the sections still do not fit with it at `min_height`
+
 ---@class PrsDashboardConfig
 ---@field seen boolean Mark the PRs that changed since they were last previewed or opened
 ---@field copy_format 'url'|'markdown'|'title_url' What yy, visual y and the section copy put in the register
@@ -58,6 +62,7 @@ local notify = require("prs.notify").notify
 ---@field scope PrsDashboardScope Where the dashboard looks
 ---@field sections PrsDashboardSectionConfig[] Sections of your own, after the built-in ones of their group
 ---@field stack_below integer Host width under which the two columns become one, My PRs first
+---@field preview PrsDashboardPreview The preview under the sections
 
 ---@class PrsConfig
 ---@field protected_branches string[] Branches where "View" won't look for a PR
@@ -101,10 +106,13 @@ M.DASHBOARD_ACTIONS = {
 	"description",
 	"fold_repo",
 	"fold_section",
+	"preview",
 	"airtable",
 	"airtable_copy",
 }
 
+---Fewest rows `dashboard.preview.min_height` can be.
+M.DASHBOARD_PREVIEW_MIN = 4
 M.DASHBOARD_COPY_FORMATS = { "url", "markdown", "title_url" }
 M.DASHBOARD_BUILTINS = {
 	"to_act",
@@ -160,6 +168,7 @@ local defaults = {
 		icons = {},
 		ascii = false,
 		disable = {},
+		preview = { min_height = 8, hide_when_small = false },
 	},
 	limit = 100,
 }
@@ -287,6 +296,35 @@ local function validate(options)
 	dashboard.disable = disabled
 	dashboard.seen = dashboard.seen ~= false
 	dashboard.ascii = dashboard.ascii == true
+
+	local preview = type(dashboard.preview) == "table" and dashboard.preview or {}
+	if type(dashboard.preview) ~= "table" then
+		notify("Config Error", "dashboard.preview: not a table, using the defaults", vim.log.levels.WARN)
+	end
+	local min_height = preview.min_height
+	if min_height == nil then
+		min_height = defaults.dashboard.preview.min_height
+	elseif type(min_height) ~= "number" or min_height < M.DASHBOARD_PREVIEW_MIN or min_height ~= math.floor(min_height) then
+		notify(
+			"Config Error",
+			string.format(
+				"dashboard.preview.min_height: %s is not a number of rows from %d, using 8",
+				tostring(min_height),
+				M.DASHBOARD_PREVIEW_MIN
+			),
+			vim.log.levels.WARN
+		)
+		min_height = defaults.dashboard.preview.min_height
+	end
+	local hide = preview.hide_when_small
+	if hide ~= nil and type(hide) ~= "boolean" then
+		notify(
+			"Config Error",
+			string.format("dashboard.preview.hide_when_small: %s is not a boolean, using false", tostring(hide)),
+			vim.log.levels.WARN
+		)
+	end
+	dashboard.preview = { min_height = min_height, hide_when_small = hide == true }
 
 	local stack_below = options.dashboard.stack_below
 	if type(stack_below) ~= "number" or stack_below < 1 or stack_below ~= math.floor(stack_below) then

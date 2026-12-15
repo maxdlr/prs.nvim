@@ -307,7 +307,7 @@ end
 ---@param pr PrsPullRequest
 local function add_title(b, pr, opts, values)
 	b:section("title")
-	local baseline = pr.title:gsub("\n", " ")
+	local baseline = require("prs.emoji").replace(pr.title):gsub("\n", " ")
 	local title = (values.title or baseline):gsub("\n", " ")
 	table.insert(b.lines, "# " .. title)
 	if opts.editable then

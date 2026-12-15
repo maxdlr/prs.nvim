@@ -21,7 +21,7 @@ function M.format(item)
 	}
 	local decision = item.review_decision and style.REVIEWS[item.review_decision]
 	table.insert(chunks, decision and { decision.icon .. " ", decision.hl } or { "  " })
-	table.insert(chunks, { item.title, "Normal" })
+	table.insert(chunks, { require("prs.emoji").replace(item.title), "Normal" })
 	table.insert(chunks, { "  @" .. item.author, "Special" })
 	table.insert(chunks, { "  " .. item.head, "Comment" })
 	table.insert(chunks, { "  " .. ui.ago(item.updated_at), "Comment" })

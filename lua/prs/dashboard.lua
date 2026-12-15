@@ -1,6 +1,7 @@
 local airtable = require("prs.airtable")
 local config = require("prs.config")
 local discussion = require("prs.discussion")
+local emoji = require("prs.emoji")
 local files = require("prs.files")
 local honcho = require("honcho")
 local hover = require("prs.hover")
@@ -64,7 +65,11 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field shown table<string, PrsInboxPr[]> what the lines of each section stand for
 ---@field placed table<string, string> last geometry and title of each float, to skip no-op moves
 ---@field labels table<string, { win: integer, buf: integer }> the titles of columns and groups: one-row floats nobody can enter
----@field rects PrsRect[]
+---@field rects PrsRect[] the sections that are open
+---@field nav PrsRect[] the sections that are open or on one line: where `<C-hjkl>` can go
+---@field accordion boolean? a section is on one line because there is no room to hold them all open
+---@field want_focus string? the section the focus is going to: it opens in the next drawing
+---@field column_focus table<string, string> the last section of each column the cursor was in
 ---@field stacked boolean? the last layout was one column
 ---@field cursors table<string, integer[]> last cursor of each section
 ---@field stamp string? host size and data version of the last render
@@ -90,6 +95,7 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field generation integer
 ---@field previews table<string, PrsPullRequest>
 ---@field restore { url: string, section: string }? the row to go back to after a refresh
+---@field preview_force boolean? `true`: the preview shows at any size, `false`: it is hidden (`P`); nil: it follows the room
 ---@field folds { sections: table<string, boolean>, repos: table<string, boolean> } what is folded: a section id, or a section id and a repo
 ---@field badges table<string, integer> comments waiting on me, by PR url
 ---@field discussions table<string, { updated_at: string, discussion: PrsDiscussion }> what `K` fetched, by PR, until the PR changes or `R`
@@ -286,7 +292,7 @@ function M.format_row(pr, width, now, opts)
 		end
 		table.remove(suffix, lowest)
 	end
-	local left = pad_right(fit(prefix .. pr.title, title_room), title_room)
+	local left = pad_right(fit(prefix .. emoji.replace(pr.title), title_room), title_room)
 	local suffix_start = #left + 1
 	if suffix_text ~= "" then
 		left = left .. " " .. suffix_text
@@ -702,6 +708,7 @@ local function section_content(id, inner, height)
 		end
 		lines[i] = rows[i].text
 	end
+	above = layout.strip(above, height)
 	local hidden, fitting = layout.overflow(above, height)
 	return { lines = lines, rows = rows, shown = ordered, above = above, hidden = hidden, fitting = fitting }
 end
@@ -933,7 +940,9 @@ local function place_labels(view, labels)
 			vim.api.nvim_win_set_config(entry.win, open_config)
 		end
 		local text, hl = " " .. label.text, "PrsDashboardColumn"
-		if label.kind == "empty" then
+		if label.kind == "collapsed" then
+			text, hl = label.text .. (label.note or ""), "PrsDashboardGroup"
+		elseif label.kind == "empty" then
 			hl = "PrsDashboardGroup"
 		elseif label.kind == "group" then
 			text = text .. " " .. string.rep("─", math.max(0, label.width - vim.fn.strdisplaywidth(text) - 1))
@@ -942,6 +951,9 @@ local function place_labels(view, labels)
 		set_lines(entry.buf, { text })
 		vim.api.nvim_buf_clear_namespace(entry.buf, NS, 0, -1)
 		vim.api.nvim_buf_set_extmark(entry.buf, NS, 0, 0, { end_col = #text, hl_group = hl })
+		if label.kind == "collapsed" and label.note then
+			vim.api.nvim_buf_set_extmark(entry.buf, NS, 0, #label.text, { end_col = #text, hl_group = "PrsDashboardNew" })
+		end
 	end
 	for _, id in ipairs(vim.tbl_keys(view.labels)) do
 		if not keep[id] then
@@ -1069,6 +1081,56 @@ local function focus_section(view, prefer)
 	return false
 end
 
+---What a section shows on one line when its column has no room to hold it open.
+---@param id string
+---@return string text
+---@return string? note the dot of the PRs that changed and the comments waiting on me, when there are some
+local function collapsed_line(id)
+	local text = " ▸ " .. vim.trim(section_title(id))
+	if section_status(id) ~= "ok" then
+		return text, nil
+	end
+	local track = config.options.dashboard.seen
+	local new, badges = 0, 0
+	for _, pr in ipairs(section_prs(id)) do
+		new = new + ((track and seen.is_unseen(pr)) and 1 or 0)
+		badges = badges + badge_of(pr)
+	end
+	local parts = {}
+	if new > 0 then
+		table.insert(parts, icon("new") .. new)
+	end
+	if badges > 0 then
+		table.insert(parts, icon("badge") .. badges)
+	end
+	return text, #parts > 0 and ("  " .. table.concat(parts, " ")) or nil
+end
+
+---The sections that open first when a column cannot hold them all: the one the cursor is in (or is
+---going to), else the last one visited, and the last one of each column.
+---@param view PrsDashboardView
+---@param sections PrsInboxSection[]
+---@return string[]
+local function focus_of(view, sections)
+	local column = {}
+	for _, section in ipairs(sections) do
+		column[section.id] = section.column
+	end
+	local win_view, win_id = view_of_win(vim.api.nvim_get_current_win())
+	local first = view.want_focus or (win_view == view and win_id) or view.last_section
+	if first and column[first] then
+		view.column_focus[column[first]] = first
+	end
+	local focus = { first }
+	for _, name in ipairs({ "mine", "others" }) do
+		local id = view.column_focus[name]
+		if id and id ~= first then
+			table.insert(focus, id)
+		end
+	end
+	return focus
+end
+
 ---Lays the floats of one rendering out again from the data and the host window's size.
 ---@param view PrsDashboardView
 ---@param force boolean? even when neither the size nor the data changed
@@ -1077,7 +1139,19 @@ local function render_view(view, force)
 		return
 	end
 	local width, height = vim.api.nvim_win_get_width(view.host_win), vim.api.nvim_win_get_height(view.host_win)
-	local stamp = string.format("%d:%d:%d", width, height, model.version)
+	local sections = inbox.sections()
+	local focus = focus_of(view, sections)
+	local preview = config.options.dashboard.preview
+	local stamp = string.format(
+		"%d:%d:%d:%s:%s:%d:%s",
+		width,
+		height,
+		model.version,
+		table.concat(focus, ","),
+		tostring(model.preview_force),
+		preview.min_height,
+		tostring(preview.hide_when_small)
+	)
 	if view.stamp == stamp and not force then
 		return
 	end
@@ -1085,7 +1159,6 @@ local function render_view(view, force)
 	local current = vim.api.nvim_get_current_win()
 	local columns = { mine = {}, others = {} }
 	local last_group = {}
-	local sections = inbox.sections()
 	local counted = { mine = 0, others = 0 }
 	for _, section in ipairs(sections) do
 		local column = columns[section.column]
@@ -1098,6 +1171,7 @@ local function render_view(view, force)
 				rows = layout.screen_rows(select(2, section_plan(section.id)))
 			end
 			local slot = { id = section.id, wanted = rows + 2 }
+			slot.collapsed_text, slot.collapsed_note = collapsed_line(section.id)
 			slot.column_title = counted[section.column] == 0 and COLUMN_TITLES[section.column] or nil
 			counted[section.column] = counted[section.column] + 1
 			if last_group[section.column] ~= section.group then
@@ -1107,36 +1181,50 @@ local function render_view(view, force)
 			table.insert(column, slot)
 		end
 	end
-	local geometry = layout.compute(
-		width,
-		height,
-		columns,
-		{ stack_below = config.options.dashboard.stack_below, stacked = view.stacked }
-	)
+	local geometry = layout.compute(width, height, columns, {
+		stack_below = config.options.dashboard.stack_below,
+		stacked = view.stacked,
+		focus = focus,
+		preview = {
+			min_height = preview.min_height,
+			hide_when_small = preview.hide_when_small,
+			force = model.preview_force,
+		},
+	})
 	view.stacked = geometry.stacked
+	view.accordion = geometry.accordion
 
 	local placed, focus_lost = {}, false
 	for _, rect in ipairs(geometry.sections) do
 		placed[rect.id] = true
 	end
-	for _, section in ipairs(sections) do
-		if not placed[section.id] and view.wins[section.id] then
-			focus_lost = focus_lost or view.wins[section.id] == current
-			remove_section(view, section.id)
-		end
-	end
 	for _, rect in ipairs(geometry.sections) do
 		place_section(view, rect.id, rect)
 	end
 	view.rects = geometry.sections
+	view.nav = vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed)
+	local want = view.want_focus and section_win(view, view.want_focus)
+	view.want_focus = nil
+	for _, section in ipairs(sections) do
+		if not placed[section.id] and view.wins[section.id] then
+			focus_lost = focus_lost or view.wins[section.id] == current
+		end
+	end
+	if want then
+		vim.api.nvim_set_current_win(want)
+	elseif focus_lost and geometry.sections[1] then
+		vim.api.nvim_set_current_win(view.wins[geometry.sections[1].id])
+	end
+	for _, section in ipairs(sections) do
+		if not placed[section.id] and view.wins[section.id] then
+			remove_section(view, section.id)
+		end
+	end
 	place_labels(view, geometry.labels)
 	if geometry.preview then
 		place_preview(view, geometry.preview)
 	else
 		remove_preview(view)
-	end
-	if focus_lost and geometry.sections[1] then
-		vim.api.nvim_set_current_win(view.wins[geometry.sections[1].id])
 	end
 	highlight_borders()
 	update_preview(view)
@@ -1296,9 +1384,15 @@ function M.move(direction)
 	if not view or not id then
 		return
 	end
-	local target = layout.neighbor(view.rects, id, direction)
+	local target = layout.neighbor(#view.nav > 0 and view.nav or view.rects, id, direction)
 	if target and section_win(view, target) then
 		vim.api.nvim_set_current_win(view.wins[target])
+		return
+	end
+	if target then
+		view.want_focus = target
+		render_view(view, true)
+		view.want_focus = nil
 		return
 	end
 	local origin = vim.api.nvim_get_current_win()
@@ -1503,6 +1597,14 @@ local function fold_repo(view, id)
 	end
 end
 
+---Shows or hides the preview of this dashboard, whatever the size of the window.
+---@param view PrsDashboardView
+local function toggle_preview(view)
+	local shown = view.preview_win ~= nil and vim.api.nvim_win_is_valid(view.preview_win)
+	model.preview_force = not shown
+	render()
+end
+
 ---@class PrsDashboardAction
 ---@field icon string
 ---@field label string
@@ -1510,6 +1612,7 @@ end
 ---@field desc (fun(pr: PrsInboxPr): string?)|string?
 ---@field enabled (fun(pr: PrsInboxPr): boolean)?
 ---@field section boolean? acts on the section under the cursor, with or without a PR on the row
+---@field global boolean? acts on the dashboard: no PR or section needed under the cursor
 ---@field run fun(pr: PrsInboxPr?, view: PrsDashboardView, section: string?)
 
 ---By id: the keys of `config.DASHBOARD_ACTIONS`.
@@ -1518,7 +1621,7 @@ M.ACTIONS = {
 	view = {
 		icon = style.ICONS.pr,
 		label = "Open in PR buffer",
-		color = style.MENU.navigate,
+		color = "accent",
 		desc = "beside the dashboard",
 		run = function(pr, view)
 			mark_seen(pr)
@@ -1526,9 +1629,9 @@ M.ACTIONS = {
 		end,
 	},
 	split = {
-		icon = style.ICONS.pr,
+		icon = style.ICONS.columns,
 		label = "Open in a split to the right",
-		color = style.MENU.navigate,
+		color = "accent",
 		desc = "of the dashboard",
 		run = function(pr, view)
 			mark_seen(pr)
@@ -1538,7 +1641,7 @@ M.ACTIONS = {
 	browser = {
 		icon = style.ICONS.browser,
 		label = "Open in browser",
-		color = style.MENU.browser,
+		color = "info",
 		run = function(pr)
 			mark_seen(pr)
 			vim.ui.open(pr.url)
@@ -1547,7 +1650,7 @@ M.ACTIONS = {
 	url = {
 		icon = style.ICONS.copy,
 		label = "Copy URL",
-		color = style.MENU.copy,
+		color = "warning",
 		desc = function()
 			return config.options.dashboard.copy_format
 		end,
@@ -1556,9 +1659,9 @@ M.ACTIONS = {
 		end,
 	},
 	copy_section = {
-		icon = style.ICONS.copy,
+		icon = style.ICONS.list,
 		label = "Copy the section as a list",
-		color = style.MENU.copy,
+		color = "warning",
 		section = true,
 		run = function(_, _, id)
 			local prs = {}
@@ -1573,7 +1676,7 @@ M.ACTIONS = {
 	checkout = {
 		icon = style.ICONS.branch,
 		label = "Checkout branch",
-		color = style.MENU.navigate,
+		color = "info",
 		desc = function(pr)
 			return pr.head
 		end,
@@ -1585,7 +1688,7 @@ M.ACTIONS = {
 	rerequest = {
 		icon = style.ICONS.rerequest,
 		label = "Re-request review",
-		color = style.MENU.create,
+		color = "success",
 		enabled = function(pr)
 			return #rerequestable(pr) > 0
 		end,
@@ -1610,16 +1713,16 @@ M.ACTIONS = {
 	comments = {
 		icon = style.ICONS.reply,
 		label = "Comments",
-		color = style.MENU.navigate,
+		color = "accent",
 		desc = "who said what, and what is left to answer",
 		run = function(pr, view)
 			M.comments(pr, view)
 		end,
 	},
 	description = {
-		icon = style.ICONS.file,
+		icon = style.ICONS.info,
 		label = "Section description",
-		color = style.MENU.navigate,
+		color = "muted",
 		section = true,
 		enabled = function()
 			local id = select(2, view_of_win(vim.api.nvim_get_current_win()))
@@ -1635,9 +1738,9 @@ M.ACTIONS = {
 }
 
 M.ACTIONS.airtable = {
-	icon = style.ICONS.file,
+	icon = style.ICONS.table,
 	label = "Open Airtable record",
-	color = style.MENU.navigate,
+	color = "info",
 	enabled = function(pr)
 		return #airtable.links(pr.body) > 0
 	end,
@@ -1652,7 +1755,7 @@ M.ACTIONS.airtable = {
 M.ACTIONS.airtable_copy = {
 	icon = style.ICONS.copy,
 	label = "Copy for Airtable",
-	color = style.MENU.copy,
+	color = "warning",
 	desc = 'record URL in +, PR URL in "p',
 	enabled = function()
 		return airtable.api() ~= nil
@@ -1664,16 +1767,25 @@ M.ACTIONS.airtable_copy = {
 M.ACTIONS.fold_repo = {
 	icon = style.ICONS.collapse,
 	label = "Fold the repo group",
-	color = style.MENU.navigate,
+	color = "muted",
 	section = true,
 	run = function(_, view, id)
 		fold_repo(view, id)
 	end,
 }
+M.ACTIONS.preview = {
+	icon = style.ICONS.eye,
+	label = "Toggle the preview",
+	color = "muted",
+	global = true,
+	run = function(_, view)
+		toggle_preview(view)
+	end,
+}
 M.ACTIONS.fold_section = {
-	icon = style.ICONS.collapse,
+	icon = style.ICONS.compress,
 	label = "Fold the section",
-	color = style.MENU.navigate,
+	color = "muted",
 	section = true,
 	run = function(_, _, id)
 		fold_section(id)
@@ -1731,24 +1843,41 @@ function M.comments(pr, view)
 	end)
 end
 
+---The sections of the <CR> menu, in order: a section with no action to offer is left out.
+---@type { name: string, ids: string[] }[]
+M.MENU = {
+	{ name = "Open", ids = { "view", "split", "browser" } },
+	{ name = "Copy", ids = { "url", "copy_section", "airtable_copy" } },
+	{ name = "Review", ids = { "comments", "rerequest", "checkout" } },
+	{ name = "Airtable", ids = { "airtable" } },
+	{ name = "View", ids = { "fold_repo", "fold_section", "description", "preview" } },
+}
+
 ---@param pr PrsInboxPr
 ---@param view PrsDashboardView the rendering the PR is in
 ---@return HonchoItem[]
 function M.items(pr, view)
 	local items = {}
 	local section = select(2, view_of_win(vim.api.nvim_get_current_win()))
-	for _, id in ipairs(config.DASHBOARD_ACTIONS) do
-		local action = M.ACTIONS[id]
-		if not action.enabled or action.enabled(pr) then
-			table.insert(items, {
-				icon = action.icon,
-				label = action.label,
-				color = action.color,
-				desc = type(action.desc) == "function" and action.desc(pr) or action.desc --[[@as string?]],
-				action = function()
-					action.run(pr, view, section)
-				end,
-			})
+	for _, group in ipairs(M.MENU) do
+		local rows = {}
+		for _, id in ipairs(group.ids) do
+			local action = M.ACTIONS[id]
+			if not action.enabled or action.enabled(pr) then
+				table.insert(rows, {
+					icon = action.icon,
+					label = action.label,
+					color = action.color,
+					desc = type(action.desc) == "function" and action.desc(pr) or action.desc --[[@as string?]],
+					action = function()
+						action.run(pr, view, section)
+					end,
+				})
+			end
+		end
+		if #rows > 0 then
+			table.insert(items, honcho.separator(group.name))
+			vim.list_extend(items, rows)
 		end
 	end
 	return items
@@ -1760,7 +1889,10 @@ function M.menu()
 	if not pr then
 		return
 	end
-	honcho.menu(pr_key(pr), M.items(pr, current_view()), { border_color = config.options.menu.border_color })
+	honcho.menu(pr_key(pr), M.items(pr, current_view()), {
+		border_color = config.options.menu.border_color,
+		remember = "prs_dashboard",
+	})
 end
 
 ---Visual `y`: the PRs of the selected rows, one a line, in the register; the cursor goes to the
@@ -1795,6 +1927,13 @@ function M.run(id)
 		return
 	end
 	local pr, section = M.pr_at_cursor()
+	if action.global then
+		local view = current_view()
+		if view then
+			action.run(nil, view, nil)
+		end
+		return
+	end
 	if action.section then
 		section = select(2, view_of_win(vim.api.nvim_get_current_win()))
 		if not section then
@@ -1817,6 +1956,7 @@ local HELP = {
 	" yy              copy the PR (see dashboard.copy_format)",
 	" y (visual)      copy the selected PRs, one a line",
 	" za              fold the repo group, or unfold the section",
+	" P               show or hide the preview",
 	" go              open the PR in the browser",
 	" <C-h/j/k/l>     move between sections",
 	" R               refresh",
@@ -1859,6 +1999,9 @@ function set_section_keymaps(buf)
 	map("za", function()
 		M.run("fold_repo")
 	end, "Fold the repo group")
+	map("P", function()
+		M.run("preview")
+	end, "Toggle the preview")
 	vim.keymap.set("x", "y", M.copy_selection, { buffer = buf, nowait = true, desc = "Copy the selected PRs" })
 	map("R", M.refresh, "Refresh the dashboard")
 	map("q", M.close, "Close the dashboard")
@@ -1935,6 +2078,8 @@ local function create_view(win)
 		placed = {},
 		labels = {},
 		rects = {},
+		nav = {},
+		column_focus = {},
 		cursors = vim.deepcopy(model.memory.cursors),
 		last_section = model.memory.last_section,
 		preview_buf = scratch(),
@@ -2196,9 +2341,13 @@ local function on_win_enter()
 	end
 	local view, id = view_of_win(win)
 	if view and id then
+		local changed = view.last_section ~= id
 		view.last_section = id
 		point_previous_at_host(view, win)
 		schedule_preview(view)
+		if changed and view.accordion then
+			schedule_sync()
+		end
 	else
 		local previous_view, previous_id = view_of_win(left or 0)
 		if previous_view and previous_id and left ~= win and vim.api.nvim_win_is_valid(previous_view.host_win) then

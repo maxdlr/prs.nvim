@@ -220,11 +220,11 @@ describe("inbox.classify: the PRs of others", function()
 		return raw
 	end
 
-	it("puts a PR that asks for my review in To review", function()
+	it("puts a PR that asks for my review in Review requested", function()
 		assert.equals("to_review", others_section(node(requested()), "requested"))
 	end)
 
-	it("leaves drafts out of To review", function()
+	it("leaves drafts out of Review requested", function()
 		assert.is_nil(others_section(node(requested({ isDraft = true })), "requested"))
 	end)
 
@@ -747,6 +747,22 @@ describe("Waiting on my reply", function()
 		local sections = inbox.classify({ reviewed = { with(talk({ ME, "alice" })) }, requested = {} }, ME)
 		assert.is_nil(sections.waiting_reply)
 		config.setup({})
+	end)
+
+	it("keeps the PRs of a disabled Ready to merge in Waiting review, none lost", function()
+		local config = require("prs.config")
+		local ready = pr(node({ reviewDecision = "APPROVED", commits = rollup("SUCCESS") }))
+		local other = pr(node({ reviewDecision = "REVIEW_REQUIRED" }))
+		local sections = inbox.classify({ mine = { ready, other } }, ME)
+		assert.equals(1, #sections.ready)
+		config.setup({ dashboard = { disable = { "ready" } } })
+		sections = inbox.classify({ mine = { ready, other } }, ME)
+		config.setup({})
+		assert.is_nil(sections.ready)
+		assert.equals(2, #sections.waiting_review)
+		assert.is_true(vim.tbl_contains(vim.tbl_map(function(item)
+			return item.url
+		end, sections.waiting_review), ready.url))
 	end)
 
 	it("asks for few comment authors only, to keep the search cheap", function()

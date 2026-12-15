@@ -9,6 +9,7 @@ local M = {}
 ---@field col integer
 ---@field width integer border included
 ---@field height integer border included
+---@field collapsed boolean? the section is on one line: no float, but the cursor can go to it
 
 ---@class PrsSlot
 ---@field id string
@@ -16,12 +17,15 @@ local M = {}
 ---@field column_title string? the title of the column, drawn on the row above the slot
 ---@field group_title string? the title of the group the slot starts, on the row above it
 ---@field empty string? a section with nothing in it: a one-row line with this text, after the others of its column, no float
+---@field collapsed_text string? the line of the section when the column cannot hold it open
+---@field collapsed_note string? faint, after `collapsed_text`: what changed in the section
 
 ---A one-row title between the floats.
 ---@class PrsLabel
 ---@field id string
----@field kind 'column'|'group'|'empty'
+---@field kind 'column'|'group'|'empty'|'collapsed'
 ---@field text string
+---@field note string? after the text, for a collapsed section
 ---@field row integer
 ---@field col integer
 ---@field width integer
@@ -75,54 +79,180 @@ function M.allocate(wanted, room, extra)
 	return heights
 end
 
+---Rows the preview takes when nothing makes it shrink.
 ---@param height integer host window height
----@return integer outer height of the preview, 0 when there is no room
-function M.preview_height(height)
-	local wanted = math.max(M.PREVIEW_MIN, math.min(M.PREVIEW_MAX, math.floor(height / 3)))
-	if height - M.HEADER - wanted < M.MIN_HEIGHT then
-		return 0
-	end
-	return wanted
+---@param min_height integer
+---@return integer
+function M.preview_wanted(height, min_height)
+	return math.max(min_height, math.min(M.PREVIEW_MAX, math.floor(height / 3)))
 end
 
----@param rects PrsRect[]
----@param labels PrsLabel[]
----@param column PrsSlot[]
+---@param slot PrsSlot
+---@return integer
+local function wanted_of(slot)
+	return math.max(slot.wanted, M.MIN_HEIGHT)
+end
+
+---@param slot PrsSlot
+---@param drop_groups boolean?
+---@return integer rows of the titles drawn above the slot
+local function title_rows(slot, drop_groups)
+	return (slot.column_title and 1 or 0) + ((slot.group_title and not drop_groups) and 1 or 0)
+end
+
+---What a column asks for.
+---@param slots PrsSlot[]
+---@return integer full rows with every section open, titles included
+---@return integer least rows with every section on one line, one of them open at the minimum
+local function needs(slots)
+	local full, least, open = 0, 0, false
+	for _, slot in ipairs(slots) do
+		if slot.empty then
+			full, least = full + 1, least + 1
+		else
+			full = full + wanted_of(slot) + title_rows(slot)
+			least = least + 1 + title_rows(slot, true)
+			open = true
+		end
+	end
+	return full, open and (least + M.MIN_HEIGHT - 1) or least
+end
+
+---@class PrsStackOut
+---@field sections PrsRect[]
+---@field labels PrsLabel[]
+---@field collapsed PrsRect[] the sections on one line: they have a row, and no float
+
+---The slots of a column, as an accordion. When every section fits open, they are. When not, each
+---one but the focused ones shrinks to one line, and the focused one (the first of `focus` in the
+---column, else the first slot) takes the room left, up to what it wants. What is left after it
+---opens the other sections that fit, the focused ones of `focus` first, then in order.
+---Under the least a column needs, the titles of the groups go, then the last sections.
+---@param out PrsStackOut
+---@param slots PrsSlot[]
 ---@param col integer
 ---@param width integer
 ---@param top integer
 ---@param room integer
-local function stack(rects, labels, slots, col, width, top, room)
+---@param focus string[]? ids that open first
+local function stack(out, slots, col, width, top, room, focus)
 	local column, empties = {}, {}
 	for _, slot in ipairs(slots) do
 		table.insert(slot.empty and empties or column, slot)
 	end
 	room = math.max(0, room - #empties)
-	local wanted, extra = {}, {}
-	for i, slot in ipairs(column) do
-		extra[i] = (slot.column_title and 1 or 0) + (slot.group_title and 1 or 0)
-		wanted[i] = slot.wanted + extra[i]
+
+	local priority = {}
+	local first = {}
+	for _, id in ipairs(focus or {}) do
+		for i, slot in ipairs(column) do
+			if slot.id == id and not first[i] then
+				first[i] = true
+				table.insert(priority, i)
+			end
+		end
 	end
-	local heights = M.allocate(wanted, room, extra)
+	for i = 1, #column do
+		if not first[i] then
+			table.insert(priority, i)
+		end
+	end
+
+	local visible = {}
+	for i = 1, #column do
+		visible[i] = true
+	end
+	local drop_groups = false
+	local function rows_of(key)
+		local total = 0
+		for i, slot in ipairs(column) do
+			if visible[i] then
+				total = total + key(slot)
+			end
+		end
+		return total
+	end
+	local function full()
+		return rows_of(function(slot)
+			return wanted_of(slot) + title_rows(slot, drop_groups)
+		end)
+	end
+	local function least()
+		return rows_of(function(slot)
+			return 1 + title_rows(slot, drop_groups)
+		end) + M.MIN_HEIGHT - 1
+	end
+	local accordion = full() > room
+	if accordion and least() > room then
+		drop_groups = true
+		for i = #column, 1, -1 do
+			if least() <= room then
+				break
+			end
+			if visible[i] and i ~= priority[1] then
+				visible[i] = false
+			end
+		end
+	end
+
+	local heights = {}
+	if accordion then
+		local left = room - rows_of(function(slot)
+			return 1 + title_rows(slot, drop_groups)
+		end)
+		for i in ipairs(column) do
+			heights[i] = visible[i] and 1 or 0
+		end
+		for rank, i in ipairs(priority) do
+			if visible[i] then
+				local more = wanted_of(column[i]) - 1
+				local give = rank == 1 and math.max(0, math.min(more, left)) or (more <= left and more or 0)
+				heights[i] = heights[i] + give
+				left = left - give
+			end
+		end
+	else
+		for i, slot in ipairs(column) do
+			heights[i] = wanted_of(slot)
+		end
+	end
+
 	local row = top
 	for i, slot in ipairs(column) do
-		if heights[i] > 0 then
-			for _, kind in ipairs({ "column", "group" }) do
+		if visible[i] then
+			local titles = { "column", not drop_groups and "group" or nil }
+			for _, kind in ipairs(titles) do
 				local text = slot[kind .. "_title"]
 				if text then
 					local id = kind .. ":" .. slot.id
-					table.insert(labels, { id = id, kind = kind, text = text, row = row, col = col, width = width })
+					table.insert(out.labels, { id = id, kind = kind, text = text, row = row, col = col, width = width })
 					row = row + 1
 				end
 			end
-			local height = heights[i] - extra[i]
-			table.insert(rects, { id = slot.id, row = row, col = col, width = width, height = height })
-			row = row + height
+			if heights[i] >= M.MIN_HEIGHT then
+				table.insert(out.sections, { id = slot.id, row = row, col = col, width = width, height = heights[i] })
+				row = row + heights[i]
+			else
+				table.insert(out.labels, {
+					id = "collapsed:" .. slot.id,
+					kind = "collapsed",
+					text = slot.collapsed_text or (" ▸ " .. slot.id),
+					note = slot.collapsed_note,
+					row = row,
+					col = col,
+					width = width,
+				})
+				table.insert(
+					out.collapsed,
+					{ id = slot.id, row = row, col = col, width = width, height = 1, collapsed = true }
+				)
+				row = row + 1
+			end
 		end
 	end
 	for _, slot in ipairs(empties) do
 		local id = "empty:" .. slot.id
-		table.insert(labels, { id = id, kind = "empty", text = slot.empty, row = row, col = col, width = width })
+		table.insert(out.labels, { id = id, kind = "empty", text = slot.empty, row = row, col = col, width = width })
 		row = row + 1
 	end
 end
@@ -130,9 +260,19 @@ end
 ---Columns of hysteresis: once stacked, the two columns come back only this far past the breakpoint.
 M.HYSTERESIS = 2
 
+---Preview height of `dashboard.preview.min_height` unless the options say otherwise.
+M.PREVIEW_MIN_HEIGHT = 8
+
+---@class PrsPreviewOptions
+---@field min_height integer? rows the preview shrinks to before a section is collapsed (default `PREVIEW_MIN_HEIGHT`)
+---@field hide_when_small boolean? when the sections still do not fit with the preview at its minimum, the preview goes
+---@field force boolean? `true`: shown whatever its size (the `P` key); `false`: hidden
+
 ---@class PrsLayoutOptions
 ---@field stack_below integer? width under which the two columns become one (default `MIN_TWO_COLUMNS`)
 ---@field stacked boolean? the layout of the last draw, which the hysteresis keeps
+---@field focus string[]? section ids that open first when a column cannot show every section open: the focused one first, then the last one of each other column
+---@field preview PrsPreviewOptions?
 
 ---Two columns from `stack_below` columns of width. A layout that is stacked already stays so
 ---until `stack_below + HYSTERESIS`, so a window resized one column at the breakpoint does not flicker.
@@ -149,35 +289,70 @@ end
 
 ---@class PrsGeometry
 ---@field stacked boolean one column: the two columns of the data one under the other
----@field sections PrsRect[] in the order of the slots
----@field labels PrsLabel[] the titles of the columns and groups
+---@field sections PrsRect[] the sections that are open, in the order of the slots: each one is a float
+---@field collapsed PrsRect[] the sections on one line (`collapsed`, one row high): a label, no float
+---@field labels PrsLabel[] the titles of the columns and groups, the collapsed sections and the empty ones
 ---@field preview PrsRect?
+---@field accordion boolean some section is on one line because the column could not hold them all open
 
+---The preview shrinks first, down to `preview.min_height`; then the sections collapse (see `stack`),
+---and the preview goes when `hide_when_small` says so. `preview.force` has the last word.
 ---@param width integer host window width
 ---@param height integer host window height
 ---@param columns { mine: PrsSlot[], others: PrsSlot[] } the sections shown, top to bottom
 ---@param opts PrsLayoutOptions?
 ---@return PrsGeometry
 function M.compute(width, height, columns, opts)
-	local preview_height = M.preview_height(height)
-	local room = height - M.HEADER - preview_height
-	local sections, labels = {}, {}
+	opts = opts or {}
+	local options = opts.preview or {}
 	local mine, others = columns.mine, columns.others
 	local stacked = M.is_stacked(width, opts)
+	---@type { slots: PrsSlot[], col: integer, width: integer }[]
+	local blocks
 	if stacked then
-		local both = vim.list_extend(vim.list_extend({}, mine), others)
-		stack(sections, labels, both, 0, width, M.HEADER, room)
+		blocks = { { slots = vim.list_extend(vim.list_extend({}, mine), others), col = 0, width = width } }
 	elseif #mine == 0 or #others == 0 then
-		stack(sections, labels, #mine > 0 and mine or others, 0, width, M.HEADER, room)
+		blocks = { { slots = #mine > 0 and mine or others, col = 0, width = width } }
 	else
 		local left = math.floor(width / 2)
-		stack(sections, labels, mine, 0, left, M.HEADER, room)
-		stack(sections, labels, others, left, width - left, M.HEADER, room)
+		blocks = { { slots = mine, col = 0, width = left }, { slots = others, col = left, width = width - left } }
+	end
+
+	local avail = height - M.HEADER
+	local full, least = 0, 0
+	for _, block in ipairs(blocks) do
+		local block_full, block_least = needs(block.slots)
+		full, least = math.max(full, block_full), math.max(least, block_least)
+	end
+	local preview_height = 0
+	if options.force ~= false then
+		local min_height = options.min_height or M.PREVIEW_MIN_HEIGHT
+		preview_height = M.preview_wanted(height, min_height)
+		preview_height = math.min(preview_height, math.max(min_height, avail - full))
+		if options.hide_when_small and options.force ~= true and avail - preview_height < full then
+			preview_height = 0
+		end
+		preview_height = math.min(preview_height, avail - least)
+		if preview_height < M.PREVIEW_MIN then
+			preview_height = 0
+		end
+	end
+
+	local out = { sections = {}, labels = {}, collapsed = {} }
+	for _, block in ipairs(blocks) do
+		stack(out, block.slots, block.col, block.width, M.HEADER, avail - preview_height, opts.focus)
 	end
 	local preview = preview_height > 0
 			and { id = "preview", row = height - preview_height, col = 0, width = width, height = preview_height }
 		or nil
-	return { sections = sections, labels = labels, preview = preview, stacked = stacked }
+	return {
+		sections = out.sections,
+		collapsed = out.collapsed,
+		labels = out.labels,
+		preview = preview,
+		stacked = stacked,
+		accordion = #out.collapsed > 0,
+	}
 end
 
 ---@param prs PrsInboxPr[]
@@ -336,6 +511,39 @@ function M.screen_rows(above)
 		rows = rows + #lines
 	end
 	return rows
+end
+
+---What goes first when a float is shorter than its rows, the least useful first.
+local STRIP_ORDER = { "description", "age", "blank", "rule", "repo" }
+
+---Takes the virtual lines off a section, a kind after the other and from the bottom up, until it fits
+---`height` rows or has none left: the rows of the PRs are never touched. Strips rather than shrinks:
+---the focused section keeps every PR in view, and no scroll is needed while the PRs themselves fit.
+---@param above PrsLineAbove[][]
+---@param height integer inner height of the float
+---@return PrsLineAbove[][] above the same lists when they fit already, else a copy without the stripped lines
+function M.strip(above, height)
+	local rows = M.screen_rows(above)
+	if rows <= height then
+		return above
+	end
+	local out = vim.tbl_map(function(lines)
+		return vim.list_slice(lines)
+	end, above)
+	for _, kind in ipairs(STRIP_ORDER) do
+		for i = #out, 1, -1 do
+			for j = #out[i], 1, -1 do
+				if rows > height and out[i][j].kind == kind then
+					table.remove(out[i], j)
+					rows = rows - 1
+				end
+			end
+		end
+		if rows <= height then
+			break
+		end
+	end
+	return out
 end
 
 ---How many rows a float of `height` rows cuts off. When some do, the footer `+N more` takes

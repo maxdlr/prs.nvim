@@ -253,7 +253,7 @@ function M.show(pr, hunks)
 	local picker = Snacks.picker.pick({
 		source = "prs_diff",
 		main = ui.PICKER_MAIN,
-		title = string.format("#%d  %s  ·  <CR> open · <C-b> browser · <C-y> copy path", pr.number, pr.title),
+		title = string.format("#%d  %s  ·  <CR> open · <C-b> browser · <C-y> copy path", pr.number, require("prs.emoji").replace(pr.title)),
 		items = items,
 		sort = { fields = { "score:desc", "idx" } },
 		format = format_item,

@@ -54,7 +54,7 @@ M.SECTIONS = {
 	{ id = "ready", title = "Ready to merge", column = "mine", group = "rest", deps = { "mine" } },
 	{ id = "ci_failing", title = "CI failing", column = "mine", group = "rest", deps = { "mine" } },
 	{ id = "drafts", title = "Drafts", column = "mine", group = "rest", deps = { "mine" } },
-	{ id = "to_review", title = "To review", column = "others", group = "act", deps = { "others" } },
+	{ id = "to_review", title = "Review requested", column = "others", group = "act", deps = { "others" } },
 	{ id = "back_to_me", title = "Back to me", column = "others", group = "act", deps = { "others" } },
 	{
 		id = "waiting_reply",
@@ -298,8 +298,9 @@ function M.decision(pr)
 end
 
 ---@param pr PrsInboxPr
+---@param has_ready boolean? the `ready` section is on (default true): off, its PRs go on down the chain, to `waiting_review`
 ---@return string section id
-local function mine_section(pr)
+local function mine_section(pr, has_ready)
 	if pr.is_draft then
 		return "drafts"
 	end
@@ -310,7 +311,7 @@ local function mine_section(pr)
 	if pr.ci == "failure" then
 		return "ci_failing"
 	end
-	if decision == "APPROVED" and pr.ci ~= "pending" and pr.mergeable == "MERGEABLE" then
+	if has_ready ~= false and decision == "APPROVED" and pr.ci ~= "pending" and pr.mergeable == "MERGEABLE" then
 		return "ready"
 	end
 	return "waiting_review"
@@ -367,7 +368,7 @@ function M.classify(sources, viewer)
 
 	for _, pr in ipairs(sources.mine or {}) do
 		if same_login(pr.author, viewer) then
-			put(mine_section(pr), pr)
+			put(mine_section(pr, sections.ready ~= nil), pr)
 		end
 	end
 

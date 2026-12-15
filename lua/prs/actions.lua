@@ -174,7 +174,7 @@ local function confirm_merge(session, method)
 	honcho.confirm({
 		title = string.format("Merge #%d", pr.number),
 		lines = {
-			string.format("Merges \"%s\"", pr.title),
+			string.format("Merges \"%s\"", require("prs.emoji").replace(pr.title)),
 			string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
 			"The PR can't be reopened as merged: this can't be undone from here.",
 			"Your branch (remote and local) is left as it is.",
@@ -225,7 +225,7 @@ function M.close(session)
 	honcho.confirm({
 		title = string.format("Close #%d", pr.number),
 		lines = {
-			string.format("Closes \"%s\" without merging it.", pr.title),
+			string.format("Closes \"%s\" without merging it.", require("prs.emoji").replace(pr.title)),
 			"Nothing is deleted: the PR can be reopened on GitHub later.",
 		},
 		label = "Yes, close",

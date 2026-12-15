@@ -59,6 +59,10 @@ M.ICONS = {
 	local_file = "\239\133\155", -- nf-fa-file, U+F15B
 	copilot = "\239\146\184", -- nf-oct-copilot, U+F4B8
 	suggestion = "\239\144\128", -- nf-oct-light_bulb, U+F400
+	columns = "\239\131\155", -- nf-fa-columns, U+F0DB
+	table = "\239\131\142", -- nf-fa-table, U+F0CE
+	info = "\239\129\154", -- nf-fa-info_circle, U+F05A
+	compress = "\239\129\166", -- nf-fa-compress, U+F066
 }
 
 ---Review threads on a hunk, in the diff picker. An emoji, not a Nerd Font glyph.

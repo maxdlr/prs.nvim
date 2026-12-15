@@ -85,6 +85,7 @@ The plugin sets no global keymap.
         icons = {},
         ascii = false,
         disable = {},
+        preview = { min_height = 8, hide_when_small = false },
       },
       limit = 100,
     })
@@ -166,7 +167,15 @@ dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
 dashboard.disable   Built-in sections to leave out, by id: to_act,
                     waiting_review, ready, ci_failing, drafts, to_review,
                     back_to_me, waiting_reply, waiting_author, mentioned.
-                    An unknown id is reported and dropped.
+                    An unknown id is reported and dropped. The PRs of a
+                    disabled `ready` go to Waiting review, none is lost.
+dashboard.preview   The preview under the sections: `min_height` (default
+                    8, at least 4) is what it shrinks to, before any
+                    section is folded into one line; `hide_when_small`
+                    (default `false`): when the sections still do not fit
+                    with the preview at `min_height`, it goes and the
+                    sections get its room. `P` shows or hides it at any
+                    size. See |prs-dashboard|.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -344,15 +353,17 @@ Colors are turned into highlight groups on use, and recreated after
   PrsDashboardColumn  The titles "My PRs" and "Others' PRs": the color
                     of `Title`, in bold.
   PrsDashboardGroup  The group titles, the `newer than a week` step, the
-                    description of a custom section and the `+N more`
-                    footer: faint, like the rule.
+                    description of a custom section, the `+N more`
+                    footer and a section folded into one line: faint,
+                    like the rule.
   PrsDashboardRepo  The repo name above its PRs: the color of `Title`, in
                     bold.
   PrsDashboardBorder  Border and title of the sections: links to `Title`.
   PrsDashboardBorderActive  The same for the focused section: links to
                     `FloatBorder`.
-  PrsDashboardNew   The dot of a PR that changed since you last saw it:
-                    links to `DiagnosticInfo`.
+  PrsDashboardNew   The dot of a PR that changed since you last saw it,
+                    also in the line of a folded section: links to
+                    `DiagnosticInfo`.
   PrsDashboardWarn  A child PR approved while its parent is not: links to
                     `DiagnosticWarn`.
   PrsDashboardAirtable  The mark of a PR whose description links an
@@ -389,7 +400,7 @@ Left column, your PRs:
   CI failing       Failing checks, nothing else to do first.
   Drafts           Your drafts, whatever their state.
 Right column, the others':
-  To review        Your review is requested (drafts left out).
+  Review requested Your review is requested (drafts left out).
   Waiting author   You requested changes and nothing was pushed since.
   Back to me       You requested changes and the author pushed, or asked
                    you again.
@@ -403,7 +414,7 @@ The sections of each column come in three groups, titled "To do", "Waiting"
 and "The rest" (a group without a visible section has no title):
   My PRs      To do: To act. Waiting: Waiting review. The rest: Ready to
               merge, CI failing, Drafts.
-  Others' PRs To do: To review, Back to me, Waiting on my reply.
+  Others' PRs To do: Review requested, Back to me, Waiting on my reply.
               Waiting: Waiting author.
               The rest: Mentioned.
 A section of `dashboard.sections` joins its group, after the built-in
@@ -444,6 +455,11 @@ every PR the dashboard loaded. A child shows `blocked by parent` (its parent
 is open, so not merged), and a warning when it is approved while its parent
 is not.
 
+Emoji shortcodes in a PR title (`:sparkles:`, the whole GitHub list) are
+shown as the emoji: in the rows, the preview, the PR buffer (its title and
+its baseline, so nothing looks edited) and the confirmations and pickers. An
+unknown code stays as text. The list loads the first time a code is seen.
+
 A section with no PR is one faint line, `Title (0)`, at the bottom of its
 column; the section titles show their count. `za` folds the repo group under
 the cursor into one line, `▸ repo (count)`, and `za` again unfolds it.
@@ -461,16 +477,35 @@ The header shows the scope at the left (the orgs and repos of
 `dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
 Under `dashboard.stack_below` columns, the two columns become one: My PRs
 first, then Others' PRs, each section as wide as the window. <C-j> and <C-k>
-follow the order on screen. When the sections do not all fit in the height,
-the last ones are left out until there is room: make the window taller.
+follow the order on screen.
+
+Nothing scrolls. When the sections do not all fit in the height of a column,
+the preview shrinks first, down to `dashboard.preview.min_height` rows. Then
+the sections not focused (the one the cursor is in is) fold into one line,
+`▸ Title (count)`, followed by `●n` (PRs that changed since you saw them)
+and `↩n` (comments waiting on you) when there are some. The focused section
+opens and takes the room left, and the other sections that fit open too.
+<C-h> <C-j> <C-k> <C-l> go to a folded section, which opens at once while the
+one you leave folds; each column keeps its own last section open. When
+everything fits, nothing folds. Under the least a column needs, the group
+titles go, then the last sections: make the window taller. A focused section
+taller than the window loses its repo headers, rules and description first;
+only then does it scroll, with `+N more` under the last row.
+With `dashboard.preview.hide_when_small`, the preview goes when the sections
+still do not fit.
 
 Keys, local to the dashboard:
 
-  <CR>          Menu of the PR: open in a PR buffer (beside the dashboard),
-                open in a split, open in the browser, copy the URL, check
-                the branch out, re-request a review (your PRs, from who
-                already reviewed), comments, the description of a custom
-                section.
+  <CR>          Menu of the PR, in sections (one with nothing to offer is
+                left out), the last item used first:
+                  Open      PR buffer (beside the dashboard), split,
+                            browser.
+                  Copy      URL, the section as a list, for Airtable.
+                  Review    comments, re-request a review (your PRs, from
+                            who already reviewed), check the branch out.
+                  Airtable  open the record (when the PR links one).
+                  View      fold the repo group, fold the section, the
+                            description of a section, the preview.
   K             Comments of the PR, in a float (see below).
   gb            Open the PR buffer in a split to the right of the
                 dashboard window, like `gb` in a PR buffer.
@@ -480,6 +515,8 @@ Keys, local to the dashboard:
   za            Fold or unfold the repo group under the cursor; on a
                 folded section, unfold it.
   go            Open the PR in the browser.
+  P             Show or hide the preview, at any size. It stays so while
+                the dashboard lives.
   <C-h> <C-j> <C-k> <C-l>   Move between sections.
   R             Refresh.
   ?             Help, in a float.
@@ -522,13 +559,14 @@ does not show it, the URL of the comment opens. q and <Esc> close the
 float. Every float of the dashboard (help, description, comments, the menu)
 gives back the window, the cursor and the mode it took over.
 
-Only `yy`, `gb`, `K` and `za` are default keys. The other actions of the
+Only `yy`, `gb`, `K`, `za` and `P` are default keys. The other actions of the
 menu have none: bind them with `dashboard.keys` (actions: view, split,
 browser, url, copy_section, checkout, rerequest, comments, description,
-fold_repo, fold_section, airtable, airtable_copy; `yy`, `gb`, `K` and `za`
-run url, split, comments and fold_repo) or map the
+fold_repo, fold_section, preview, airtable, airtable_copy; `yy`, `gb`, `K`,
+`za` and `P` run url, split, comments, fold_repo and preview) or map the
 `<Plug>(prs-dashboard-{action})` mappings, which act on the PR (or the
-section) under the cursor of a dashboard section:
+section) under the cursor of a dashboard section (`preview` acts on the
+dashboard):
 >lua
     require("prs").setup({ dashboard = { keys = { url = "gy" } } })
 <
