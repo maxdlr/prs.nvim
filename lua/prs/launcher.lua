@@ -121,6 +121,10 @@ function M.diff()
 	end)
 end
 
+function M.dashboard()
+	require("prs.dashboard").open()
+end
+
 function M.open()
 	with_current_pr(function(current)
 		vim.ui.open(current.url)
@@ -174,6 +178,7 @@ M.ACTIONS = {
 	find = { icon = style.ICONS.search, label = "Find PR", color = style.MENU.navigate, desc = "by number", action = M.find },
 	resume = { icon = style.ICONS.resume, label = "Resume", color = style.MENU.navigate, desc = "last viewed PR", action = M.resume },
 	diff = { icon = style.ICONS.diff, label = "Diff", color = style.MENU.navigate, desc = "review this branch's PR", action = M.diff },
+	dashboard = { icon = style.ICONS.eye, label = "Dashboard", color = style.MENU.navigate, desc = "all your PRs, in a tab", action = M.dashboard },
 	list = list_action(1),
 	list_review = list_action(2),
 	list_branch = list_action(3),

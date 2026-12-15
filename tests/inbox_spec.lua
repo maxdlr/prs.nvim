@@ -1,0 +1,423 @@
+local helpers = require("tests.helpers")
+local inbox = require("prs.inbox")
+
+local ME = "maxdlr"
+
+---A PullRequest node as `gh api graphql` returns it, round-tripped through JSON.
+---@param overrides table?
+---@return table
+local function node(overrides)
+	local number = (overrides and overrides.number) or 1
+	local raw = vim.tbl_extend("force", {
+		number = number,
+		title = "Fix login",
+		url = "https://github.com/acme/api/pull/" .. number,
+		isDraft = false,
+		createdAt = "2026-12-01T10:00:00Z",
+		updatedAt = "2026-12-02T10:00:00Z",
+		reviewDecision = vim.NIL,
+		mergeable = "MERGEABLE",
+		headRefName = "fix-login",
+		headRefOid = "head2",
+		author = { login = ME },
+		repository = { nameWithOwner = "acme/api" },
+		reviewThreads = { nodes = {} },
+		commits = { nodes = { { commit = { statusCheckRollup = vim.NIL } } } },
+		latestOpinionatedReviews = { nodes = {} },
+		latestReviews = { nodes = {} },
+		reviewRequests = { nodes = {} },
+	}, overrides or {})
+	return vim.json.decode(vim.json.encode(raw), { luanil = { object = true, array = true } })
+end
+
+---@param state string
+---@return table
+local function rollup(state)
+	return { nodes = { { commit = { statusCheckRollup = { state = state } } } } }
+end
+
+---@param login string
+---@param state string
+---@param oid string?
+---@return table
+local function review(login, state, oid)
+	return { author = { login = login }, state = state, commit = { oid = oid or "head1" } }
+end
+
+---@param raw table
+---@return PrsInboxPr
+local function pr(raw)
+	return assert(inbox.normalize(raw))
+end
+
+---@param mine table
+---@return string? id
+local function mine_section(mine)
+	local sections = inbox.classify({ mine = { pr(mine) } }, ME)
+	for _, section in ipairs(inbox.SECTIONS) do
+		if #sections[section.id] == 1 then
+			return section.id
+		end
+	end
+end
+
+---@param raw table
+---@param source 'requested'|'reviewed'
+---@return string? id
+local function others_section(raw, source)
+	local sections = inbox.classify({ [source] = { pr(raw) } }, ME)
+	for _, section in ipairs(inbox.SECTIONS) do
+		if #sections[section.id] == 1 then
+			return section.id
+		end
+	end
+end
+
+describe("inbox.normalize", function()
+	it("reads the fields of a search node", function()
+		local normalized = pr(node({
+			number = 12,
+			isDraft = true,
+			reviewDecision = "APPROVED",
+			commits = rollup("FAILURE"),
+			latestOpinionatedReviews = { nodes = { review("alice", "APPROVED", "abc") } },
+			reviewRequests = { nodes = { { requestedReviewer = { login = "bob" } } } },
+		}))
+		assert.equals("acme/api", normalized.repo)
+		assert.equals(12, normalized.number)
+		assert.is_true(normalized.is_draft)
+		assert.equals("fix-login", normalized.head)
+		assert.equals("failure", normalized.ci)
+		assert.equals("APPROVED", normalized.review_decision)
+		assert.same({ { login = "alice", state = "APPROVED", oid = "abc" } }, normalized.reviews)
+		assert.same({ "bob" }, normalized.requested)
+	end)
+
+	it("maps the check rollup states, and none when the PR has no checks", function()
+		assert.equals("success", pr(node({ commits = rollup("SUCCESS") })).ci)
+		assert.equals("failure", pr(node({ commits = rollup("ERROR") })).ci)
+		assert.equals("pending", pr(node({ commits = rollup("EXPECTED") })).ci)
+		assert.is_nil(pr(node()).ci)
+	end)
+
+	it("counts the unresolved threads only", function()
+		local normalized = pr(node({
+			reviewThreads = { nodes = { { isResolved = false }, { isResolved = true }, { isResolved = false } } },
+		}))
+		assert.equals(2, normalized.open_threads)
+	end)
+
+	it("skips a team in the review requests, which has no login", function()
+		local normalized = pr(node({
+			reviewRequests = { nodes = { { requestedReviewer = {} }, { requestedReviewer = { login = "bob" } } } },
+		}))
+		assert.same({ "bob" }, normalized.requested)
+	end)
+
+	it("falls back to ghost for a deleted author, and drops nodes that aren't PRs", function()
+		local raw = node()
+		raw.author = nil
+		assert.equals("ghost", pr(raw).author)
+		assert.same({}, inbox.normalize_all({ {}, vim.empty_dict() }))
+	end)
+end)
+
+describe("inbox.classify: my PRs", function()
+	it("puts drafts first, whatever else they are", function()
+		assert.equals(
+			"drafts",
+			mine_section(node({ isDraft = true, commits = rollup("FAILURE"), reviewDecision = "CHANGES_REQUESTED" }))
+		)
+	end)
+
+	it("puts changes requested in To act", function()
+		assert.equals("to_act", mine_section(node({ reviewDecision = "CHANGES_REQUESTED" })))
+	end)
+
+	it("puts unresolved threads in To act, even when approved", function()
+		assert.equals(
+			"to_act",
+			mine_section(node({ reviewDecision = "APPROVED", reviewThreads = { nodes = { { isResolved = false } } } }))
+		)
+	end)
+
+	it("keeps To act ahead of CI failing", function()
+		assert.equals(
+			"to_act",
+			mine_section(node({ reviewDecision = "CHANGES_REQUESTED", commits = rollup("FAILURE") }))
+		)
+	end)
+
+	it("puts a failing CI in CI failing", function()
+		assert.equals("ci_failing", mine_section(node({ commits = rollup("FAILURE") })))
+		assert.equals("ci_failing", mine_section(node({ commits = rollup("FAILURE"), reviewDecision = "APPROVED" })))
+	end)
+
+	it("puts an approved, green, mergeable PR in Ready to merge", function()
+		assert.equals("ready", mine_section(node({ reviewDecision = "APPROVED", commits = rollup("SUCCESS") })))
+	end)
+
+	it("treats a PR with no checks as green", function()
+		assert.equals("ready", mine_section(node({ reviewDecision = "APPROVED" })))
+	end)
+
+	it("keeps an approved PR waiting while CI runs or when it can't merge", function()
+		assert.equals(
+			"waiting_review",
+			mine_section(node({ reviewDecision = "APPROVED", commits = rollup("PENDING") }))
+		)
+		assert.equals("waiting_review", mine_section(node({ reviewDecision = "APPROVED", mergeable = "CONFLICTING" })))
+		assert.equals("waiting_review", mine_section(node({ reviewDecision = "APPROVED", mergeable = "UNKNOWN" })))
+	end)
+
+	it("puts an open, non-draft, unapproved PR in Waiting review", function()
+		assert.equals("waiting_review", mine_section(node({ reviewDecision = "REVIEW_REQUIRED" })))
+		assert.equals("waiting_review", mine_section(node()))
+	end)
+
+	it("reads the decision off the reviews when the repo requires none", function()
+		local approved = node({ latestOpinionatedReviews = { nodes = { review("alice", "APPROVED") } } })
+		assert.equals("ready", mine_section(approved))
+		local changes = node({
+			latestOpinionatedReviews = { nodes = { review("alice", "APPROVED"), review("bob", "CHANGES_REQUESTED") } },
+		})
+		assert.equals("to_act", mine_section(changes))
+	end)
+
+	it("does not read the reviews when GitHub says a review is still required", function()
+		local raw = node({
+			reviewDecision = "REVIEW_REQUIRED",
+			latestOpinionatedReviews = { nodes = { review("alice", "APPROVED") } },
+		})
+		assert.equals("waiting_review", mine_section(raw))
+	end)
+
+	it("ignores PRs of others in the mine source", function()
+		local sections = inbox.classify({ mine = { pr(node({ author = { login = "alice" } })) } }, ME)
+		assert.same({}, sections.waiting_review)
+	end)
+end)
+
+describe("inbox.classify: the PRs of others", function()
+	local function requested(raw)
+		raw = raw or {}
+		raw.author = raw.author or { login = "alice" }
+		return raw
+	end
+
+	it("puts a PR that asks for my review in To review", function()
+		assert.equals("to_review", others_section(node(requested()), "requested"))
+	end)
+
+	it("leaves drafts out of To review", function()
+		assert.is_nil(others_section(node(requested({ isDraft = true })), "requested"))
+	end)
+
+	it("leaves out a PR I reviewed and was not asked about again", function()
+		local raw = node(requested({ latestOpinionatedReviews = { nodes = { review(ME, "APPROVED") } } }))
+		assert.is_nil(others_section(raw, "reviewed"))
+	end)
+
+	it("puts a PR I asked changes on, with no new commit, in Waiting author", function()
+		local raw = node(requested({
+			headRefOid = "head1",
+			latestOpinionatedReviews = { nodes = { review(ME, "CHANGES_REQUESTED", "head1") } },
+		}))
+		assert.equals("waiting_author", others_section(raw, "reviewed"))
+	end)
+
+	it("moves it to Back to me when the author pushed after my review", function()
+		local raw = node(requested({
+			headRefOid = "head2",
+			latestOpinionatedReviews = { nodes = { review(ME, "CHANGES_REQUESTED", "head1") } },
+		}))
+		assert.equals("back_to_me", others_section(raw, "reviewed"))
+	end)
+
+	it("moves it to Back to me when the author re-requested me, without a push", function()
+		local raw = node(requested({
+			headRefOid = "head1",
+			latestOpinionatedReviews = { nodes = { review(ME, "CHANGES_REQUESTED", "head1") } },
+		}))
+		assert.equals("back_to_me", others_section(raw, "requested"))
+	end)
+
+	it("sees a re-request in the PR's own review requests", function()
+		local raw = node(requested({
+			headRefOid = "head1",
+			latestOpinionatedReviews = { nodes = { review(ME, "CHANGES_REQUESTED", "head1") } },
+			reviewRequests = { nodes = { { requestedReviewer = { login = "MaxDLR" } } } },
+		}))
+		assert.equals("back_to_me", others_section(raw, "reviewed"))
+	end)
+
+	it("keeps drafts in Waiting author", function()
+		local raw = node(requested({
+			isDraft = true,
+			headRefOid = "head1",
+			latestOpinionatedReviews = { nodes = { review(ME, "CHANGES_REQUESTED", "head1") } },
+		}))
+		assert.equals("waiting_author", others_section(raw, "reviewed"))
+	end)
+
+	it("takes only my review when others reviewed too", function()
+		local raw = node(requested({
+			headRefOid = "head1",
+			latestOpinionatedReviews = {
+				nodes = { review("bob", "CHANGES_REQUESTED", "old"), review(ME, "APPROVED", "head1") },
+			},
+		}))
+		assert.is_nil(others_section(raw, "reviewed"))
+	end)
+
+	it("lists a PR once when both searches return it", function()
+		local raw = pr(node(requested()))
+		local sections = inbox.classify({ requested = { raw }, reviewed = { raw } }, ME)
+		assert.equals(1, #sections.to_review)
+	end)
+
+	it("never lists my own PRs as someone else's", function()
+		local sections = inbox.classify({ requested = { pr(node()) }, mentions = { pr(node()) } }, ME)
+		assert.same({}, sections.to_review)
+		assert.same({}, sections.mentioned)
+	end)
+end)
+
+describe("inbox.classify: mentions", function()
+	it("lists a mention that no other section holds", function()
+		local mention = pr(node({ number = 5, author = { login = "alice" } }))
+		local sections = inbox.classify({ mentions = { mention } }, ME)
+		assert.equals(1, #sections.mentioned)
+	end)
+
+	it("leaves out a mention already in another section", function()
+		local asked = pr(node({ number = 5, author = { login = "alice" } }))
+		local sections = inbox.classify({ requested = { asked }, mentions = { asked } }, ME)
+		assert.equals(1, #sections.to_review)
+		assert.same({}, sections.mentioned)
+	end)
+
+	it("still lists a mention when the other sources failed to load", function()
+		local sections = inbox.classify({ mentions = { pr(node({ author = { login = "alice" } })) } }, ME)
+		assert.equals(1, #sections.mentioned)
+	end)
+end)
+
+describe("inbox.classify: order", function()
+	it("lists the oldest PR first, and every section even when empty", function()
+		local newer = pr(node({ number = 2, createdAt = "2026-12-05T00:00:00Z" }))
+		local older = pr(node({ number = 3, createdAt = "2026-12-01T00:00:00Z" }))
+		local sections = inbox.classify({ mine = { newer, older } }, ME)
+		assert.same(
+			{ 3, 2 },
+			vim.tbl_map(function(p)
+				return p.number
+			end, sections.waiting_review)
+		)
+		for _, section in ipairs(inbox.SECTIONS) do
+			assert.is_table(sections[section.id])
+		end
+	end)
+end)
+
+describe("inbox.summary", function()
+	it("counts what needs me, leaving zeros out", function()
+		local sections = { to_act = { 1, 2 }, to_review = { 1 }, back_to_me = {} }
+		assert.equals("2 to act · 1 to review", inbox.summary(sections))
+		assert.same({ to_act = 2, to_review = 1, back_to_me = 0 }, inbox.counts(sections))
+	end)
+
+	it("says back to me with a space", function()
+		assert.equals("3 back to me", inbox.summary({ back_to_me = { 1, 2, 3 } }))
+	end)
+
+	it("is empty when nothing needs me", function()
+		assert.equals("", inbox.summary({}))
+	end)
+end)
+
+describe("inbox.age", function()
+	it("drops the ago", function()
+		assert.equals("2d", inbox.age("2026-12-01T00:00:00Z", os.time({ year = 2026, month = 12, day = 3, hour = 12 })))
+	end)
+end)
+
+describe("inbox.fetch", function()
+	---@param extra table
+	---@return string
+	local function viewer_data(extra)
+		return vim.json.encode({ data = vim.tbl_extend("force", { viewer = { login = ME } }, extra) })
+	end
+
+	it("sends three read-only queries, with @me and no mutation", function()
+		local calls, restore = helpers.stub_system(function()
+			return { stdout = viewer_data({}) }
+		end)
+		local requests = {}
+		inbox.fetch(function(request)
+			table.insert(requests, request)
+		end)
+		helpers.wait_for(function()
+			return #requests == 3
+		end)
+		restore()
+		table.sort(requests)
+		assert.same({ "mentions", "mine", "others" }, requests)
+		assert.equals(3, #calls)
+		for _, command in ipairs(helpers.commands(calls)) do
+			assert.is_truthy(command:find("api graphql", 1, true))
+			assert.is_truthy(command:find("@me", 1, true))
+			assert.is_nil(command:find("mutation", 1, true))
+		end
+	end)
+
+	it("reads the search aliases of each request and the viewer", function()
+		local _, restore = helpers.stub_system(function(cmd)
+			local query = table.concat(cmd, " ")
+			if query:find("requested: search", 1, true) then
+				return {
+					stdout = viewer_data({
+						requested = { nodes = { node({ number = 8, author = { login = "alice" } }) } },
+						reviewed = { nodes = {} },
+					}),
+				}
+			end
+			return { stdout = viewer_data({ mine = { nodes = {} }, mentions = { nodes = {} } }) }
+		end)
+		local got = {}
+		inbox.fetch(function(request, sources, viewer, err)
+			got[request] = { sources = sources, viewer = viewer, err = err }
+		end)
+		helpers.wait_for(function()
+			return got.others and got.mine and got.mentions
+		end)
+		restore()
+		assert.equals(ME, got.others.viewer)
+		assert.equals(8, got.others.sources.requested[1].number)
+		assert.same({}, got.others.sources.reviewed)
+		assert.same({}, got.mine.sources.mine)
+	end)
+
+	it("reports a failed request alone", function()
+		local _, restore = helpers.stub_system(function(cmd)
+			if table.concat(cmd, " "):find("mentions: search", 1, true) then
+				return { code = 1, stderr = "boom" }
+			end
+			return {
+				stdout = viewer_data({ mine = { nodes = {} }, requested = { nodes = {} }, reviewed = { nodes = {} } }),
+			}
+		end)
+		local got = {}
+		inbox.fetch(function(request, sources, _, err)
+			got[request] = { sources = sources, err = err }
+		end)
+		helpers.wait_for(function()
+			return got.others and got.mine and got.mentions
+		end)
+		restore()
+		assert.equals("boom", got.mentions.err.message)
+		assert.is_nil(got.mentions.sources)
+		assert.is_nil(got.mine.err)
+		assert.is_nil(got.others.err)
+	end)
+end)

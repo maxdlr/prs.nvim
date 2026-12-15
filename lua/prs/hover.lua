@@ -63,9 +63,11 @@ local function open_float(lines, extmarks, focus)
 	return buf, win
 end
 
+---The preview of a PR as lines and extmarks, without the blank lines at the end.
 ---@param pr PrsPullRequest
----@param focus boolean
-function M.show_pr(pr, focus)
+---@return string[] lines
+---@return { line: integer, col: integer, opts: table }[] extmarks
+function M.preview_layout(pr)
 	local layout = render.layout(pr, { preview = true })
 	while layout.lines[#layout.lines] == "" do
 		table.remove(layout.lines)
@@ -74,7 +76,14 @@ function M.show_pr(pr, focus)
 	local extmarks = vim.tbl_filter(function(m)
 		return m.line < #layout.lines
 	end, layout.extmarks)
-	return open_float(layout.lines, extmarks, focus)
+	return layout.lines, extmarks
+end
+
+---@param pr PrsPullRequest
+---@param focus boolean
+function M.show_pr(pr, focus)
+	local lines, extmarks = M.preview_layout(pr)
+	return open_float(lines, extmarks, focus)
 end
 
 ---@return string? repo

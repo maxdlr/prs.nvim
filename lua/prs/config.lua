@@ -27,6 +27,9 @@ local notify = require("prs.notify").notify
 ---@field hunk_lines integer Lines of diff context shown above a thread
 ---@field background { open: string|false, resolved: string|false }|false Hex tinting each thread's box, faintly; false: none
 
+---@class PrsDashboardConfig
+---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
+
 ---@class PrsConfig
 ---@field protected_branches string[] Branches where "View" won't look for a PR
 ---@field create PrsCreateConfig
@@ -35,6 +38,7 @@ local notify = require("prs.notify").notify
 ---@field autosave PrsAutosaveConfig
 ---@field style PrsStyleConfig
 ---@field threads PrsThreadsConfig
+---@field dashboard PrsDashboardConfig
 ---@field limit integer Max PRs fetched per list
 
 local M = {}
@@ -48,10 +52,15 @@ M.ACTIONS = {
 	"list_branch",
 	"resume",
 	"diff",
+	"dashboard",
 	"open",
 	"url",
 	"repo",
 }
+
+---The actions of the dashboard's <CR> menu, which `dashboard.keys` and the
+---`<Plug>(prs-dashboard-{action})` mappings can run.
+M.DASHBOARD_ACTIONS = { "view", "browser", "url", "checkout", "rerequest" }
 
 ---@type PrsConfig
 local defaults = {
@@ -81,6 +90,7 @@ local defaults = {
 		hunk_lines = 6,
 		background = { open = "#58A6FF", resolved = "#8B949E" },
 	},
+	dashboard = { keys = {} },
 	limit = 100,
 }
 
@@ -110,6 +120,20 @@ local function validate(options)
 		end
 	end
 	options.lists = lists
+
+	local keys = {}
+	for action, lhs in pairs(options.dashboard.keys or {}) do
+		if vim.tbl_contains(M.DASHBOARD_ACTIONS, action) and type(lhs) == "string" then
+			keys[action] = lhs
+		else
+			notify(
+				"Config Error",
+				string.format('unknown dashboard action "%s"', tostring(action)),
+				vim.log.levels.WARN
+			)
+		end
+	end
+	options.dashboard.keys = keys
 end
 
 ---@param opts PrsConfig?

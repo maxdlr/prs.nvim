@@ -14,6 +14,7 @@ CONTENTS                                                       *prs-contents*
   9. Statusline .......................... |prs-statusline|
  10. Highlights .......................... |prs-highlights|
  11. Health .............................. |prs-health|
+ 12. The dashboard ....................... |prs-dashboard|
 
 ================================================================================
 1. INTRODUCTION                                              *prs-introduction*
@@ -56,7 +57,7 @@ The plugin sets no global keymap.
         border_color = "#A1C7FF",
         actions = {
           "create", "view", "find", "list", "list_review", "list_branch",
-          "resume", "diff", "open", "url", "repo",
+          "resume", "diff", "dashboard", "open", "url", "repo",
         },
       },
       autosave = { enabled = true, debounce_ms = 1000 },
@@ -70,6 +71,7 @@ The plugin sets no global keymap.
         hunk_lines = 6,
         background = { open = "#58A6FF", resolved = "#8B949E" },
       },
+      dashboard = { keys = {} },
       limit = 100,
     })
 <
@@ -100,6 +102,9 @@ threads.collapse_resolved  Fold resolved review threads.
 threads.hunk_lines  Diff lines shown above each thread.
 threads.background  Faint background of thread boxes, by state: hex colors,
                     or `false` for no tint.
+dashboard.keys      Mappings of the dashboard's actions, local to its
+                    buffers: `{ url = "gy" }`. None by default. See
+                    |prs-dashboard|.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -113,8 +118,8 @@ require("prs").setup({opts})
                                                                        *:Prs*
 :Prs [action]           Without an argument: the launcher menu. With one: run
                         that action directly. Actions: create, view, find,
-                        list, list_review, list_branch, resume, diff, open,
-                        url, repo. They complete.
+                        list, list_review, list_branch, resume, diff,
+                        dashboard, open, url, repo. They complete.
 
   create        Create a PR from the last commit (draft, see `create`).
   view          Open the current branch's PR.
@@ -124,6 +129,7 @@ require("prs").setup({opts})
   list_branch   Open the third list.
   resume        Reopen the last viewed PR.
   diff          Review diff picker of the current branch's PR.
+  dashboard     Open the PR dashboard in a new tab (|prs-dashboard|).
   open          Open the branch's PR in the browser.
   url           Copy the branch's PR URL.
   repo          Open the repository in the browser.
@@ -237,6 +243,16 @@ require("prs").resume()
 require("prs").statusline()
     See |prs-statusline|.
 
+                                                         *prs.dashboard()*
+require("prs").dashboard()
+    Open the dashboard in a new tab, or go back to the open one and refresh
+    it. See |prs-dashboard|.
+
+                                                    *prs.dashboard_status()*
+require("prs").dashboard_status()
+    The dashboard's counts, for example `2 to act · 4 to review`. Never
+    fetches: "" until a dashboard has loaded.
+
                                                          *prs.list_names()*
 require("prs").list_names()
     The names of the configured lists.
@@ -273,5 +289,53 @@ Checks the Neovim version, snacks.nvim, honcho.nvim (API v1), `gh` and `git`,
 and the configuration. It never contacts GitHub: whether `gh` is logged in is
 not checked (run `gh auth status`). It only reports whether GH_TOKEN or
 GITHUB_TOKEN is set, never its value.
+
+================================================================================
+12. THE DASHBOARD                                            *prs-dashboard*
+
+`:Prs dashboard` opens, in a new tab, every PR that concerns you on GitHub
+(`gh` search, all repositories). It loads on open and on `R`, never by
+itself. Each section shows a loading line until its data is in; a failed
+request shows its error in the sections it feeds. Empty sections are hidden.
+
+Left column, your PRs:
+  To act           Changes requested, or unresolved review threads.
+  Waiting review   Open, not a draft, not approved (or approved but CI is
+                   still running or the PR cannot merge).
+  Ready to merge   Approved, CI not failing nor running, mergeable.
+  CI failing       Failing checks, nothing else to do first.
+  Drafts           Your drafts, whatever their state.
+Right column, the others':
+  To review        Your review is requested (drafts left out).
+  Waiting author   You requested changes and nothing was pushed since.
+  Back to me       You requested changes and the author pushed, or asked
+                   you again.
+  Mentioned        You are mentioned and no other section holds the PR.
+
+A row is `repo#number title`, the CI state, the open threads (💬) and the
+age. The oldest PR comes first. A float at the bottom previews the PR under
+the cursor. At most 50 PRs per search are read.
+
+Keys, local to the dashboard:
+
+  <CR>          Menu of the PR: open in a PR buffer (beside the dashboard),
+                open in the browser, copy the URL, check the branch out,
+                re-request a review (your PRs, from who already reviewed).
+  K             The PR in full, in the usual hover float.
+  go            Open the PR in the browser.
+  <C-h> <C-j> <C-k> <C-l>   Move between sections.
+  R             Refresh.
+  ?             Help, in a float.
+  q             Close the dashboard, back to the window, cursor and mode it
+                was opened from.
+
+The menu's actions have no key by default. Bind them with `dashboard.keys`
+(actions: view, browser, url, checkout, rerequest) or map the
+`<Plug>(prs-dashboard-{action})` mappings, which act on the PR under the
+cursor of a dashboard section:
+>lua
+    require("prs").setup({ dashboard = { keys = { url = "gy" } } })
+<
+For a statusline, |prs.dashboard_status()|.
 
 vim:tw=78:ts=8:ft=help:norl:

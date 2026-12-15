@@ -79,6 +79,18 @@ function M.diff()
 	require("prs.launcher").diff()
 end
 
+---Opens the PR dashboard in a new tab, or goes back to it.
+function M.dashboard()
+	require("prs.dashboard").open()
+end
+
+---The dashboard's counts, e.g. `2 to act · 4 to review`. Never blocks nor fetches: the
+---ones of the last dashboard load, "" before the first.
+---@return string
+function M.dashboard_status()
+	return require("prs.inbox").status()
+end
+
 function M.resume()
 	require("prs.launcher").resume()
 end
