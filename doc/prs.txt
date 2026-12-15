@@ -71,7 +71,7 @@ The plugin sets no global keymap.
         hunk_lines = 6,
         background = { open = "#58A6FF", resolved = "#8B949E" },
       },
-      dashboard = { keys = {} },
+      dashboard = { keys = {}, scope = { orgs = {}, repos = {} } },
       limit = 100,
     })
 <
@@ -105,6 +105,10 @@ threads.background  Faint background of thread boxes, by state: hex colors,
 dashboard.keys      Mappings of the dashboard's actions, local to its
                     buffers: `{ url = "gy" }`. None by default. See
                     |prs-dashboard|.
+dashboard.scope     Where the dashboard looks: `orgs` (owners, orgs or
+                    users) and `repos` (`owner/name`), any of them matching.
+                    Both empty (default): all of GitHub. Example:
+                    `{ orgs = { "my-org" } }`.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -129,7 +133,7 @@ require("prs").setup({opts})
   list_branch   Open the third list.
   resume        Reopen the last viewed PR.
   diff          Review diff picker of the current branch's PR.
-  dashboard     Open the PR dashboard in a new tab (|prs-dashboard|).
+  dashboard     Open the PR dashboard in the current window (|prs-dashboard|).
   open          Open the branch's PR in the browser.
   url           Copy the branch's PR URL.
   repo          Open the repository in the browser.
@@ -245,7 +249,8 @@ require("prs").statusline()
 
                                                          *prs.dashboard()*
 require("prs").dashboard()
-    Open the dashboard in a new tab, or go back to the open one and refresh
+    Show the dashboard in the current window, or go back to the window that
+    shows it in this tab, and refresh
     it. See |prs-dashboard|.
 
                                                     *prs.dashboard_status()*
@@ -293,7 +298,8 @@ GITHUB_TOKEN is set, never its value.
 ================================================================================
 12. THE DASHBOARD                                            *prs-dashboard*
 
-`:Prs dashboard` opens, in a new tab, every PR that concerns you on GitHub
+`:Prs dashboard` shows, in the current window, every PR that concerns you on
+GitHub
 (`gh` search, all repositories). It loads on open and on `R`, never by
 itself. Each section shows a loading line until its data is in; a failed
 request shows its error in the sections it feeds. Empty sections are hidden.
@@ -326,8 +332,33 @@ Keys, local to the dashboard:
   <C-h> <C-j> <C-k> <C-l>   Move between sections.
   R             Refresh.
   ?             Help, in a float.
-  q             Close the dashboard, back to the window, cursor and mode it
-                was opened from.
+  q             Close the dashboard: the window shows the buffer it replaced
+                again, with its cursor and mode.
+  <C-w>{key}    Every window command (`c q o T s v w p h j k l` ...) acts on
+                the dashboard window. <C-o> and <C-i> jump from it too.
+
+The dashboard is one buffer, `prs://dashboard`. The sections are floats that
+only draw it, anchored to the window that shows it, so it behaves like any
+buffer:
+  - Another buffer in that window (`:e`, `:b`, <C-o>, `gf`, a PR opened in
+    it, any plugin) hides the floats. The dashboard coming back, in that
+    window or any other, draws them again: same section, same cursor row.
+  - `:split`, `:vsplit`, <C-w>s and <C-w>v, from the window or from a
+    section, split the window; the new one shows the dashboard with floats
+    of its own. A section buffer never shows in a normal window.
+  - What a section opens (`:e`, a picker result, a plugin) lands in the
+    dashboard window, never in a float. The PR action opens beside it, in
+    the split it reuses.
+  - `:q`, <C-w>c, <C-w>o and <C-w>T from a section act on the dashboard
+    window. `:only` does not: Neovim refuses it from a float, use <C-w>o.
+  - The floats are not focusable: <C-w>w never enters them (the mouse
+    does), and none is ever the previous window. Entering the dashboard window
+    puts the cursor in the last section. <C-h> <C-j> <C-k> <C-l> go on to
+    the window beside past the edge (through smart-splits when installed).
+  - They follow the window's size, sit under the floats of other plugins
+    (zindex 20) and are read-only: Insert mode ends at once.
+  - `:bdelete` deletes the dashboard and everything it holds. Closing it
+    with q does too, unless another window still shows it.
 
 The menu's actions have no key by default. Bind them with `dashboard.keys`
 (actions: view, browser, url, checkout, rerequest) or map the

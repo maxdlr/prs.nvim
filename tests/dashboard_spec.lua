@@ -45,9 +45,19 @@ local function tab_count()
 	return #vim.api.nvim_list_tabpages()
 end
 
----@return PrsDashboardState
+---The rendering of the current window (else the first one), with the data of the buffer.
+---@return PrsDashboardView|PrsDashboardState
 local function state()
-	return assert(dashboard._state())
+	local model = assert(dashboard._state())
+	local view = assert(dashboard._view())
+	return setmetatable({}, {
+		__index = function(_, key)
+			if view[key] ~= nil then
+				return view[key]
+			end
+			return model[key]
+		end,
+	})
 end
 
 ---@param id string
@@ -136,10 +146,12 @@ describe("dashboard", function()
 	end)
 
 	describe("opening", function()
-		it("opens in a new tab, with a loading line in every section", function()
-			local tabs = tab_count()
+		it("opens in the current window, with a loading line in every section", function()
+			local tabs, win = tab_count(), vim.api.nvim_get_current_win()
 			dashboard.open()
-			assert.equals(tabs + 1, tab_count())
+			assert.equals(tabs, tab_count())
+			assert.equals(win, state().host_win)
+			assert.equals(dashboard.NAME, vim.fn.bufname(state().host_buf))
 			assert.equals(1, #fetches)
 			for _, section in ipairs(inbox.SECTIONS) do
 				assert.same({ "Loading…" }, section_lines(section.id))
@@ -227,7 +239,8 @@ describe("dashboard", function()
 			answer_all()
 			local header = vim.api.nvim_buf_get_lines(state().host_buf, 0, 1, false)[1]
 			assert.is_truthy(header:find("1 to act · 1 to review", 1, true))
-			assert.is_truthy(header:find("R refresh", 1, true))
+			local marks = vim.api.nvim_buf_get_extmarks(state().host_buf, -1, 0, -1, { details = true })
+			assert.is_truthy(marks[1][4].virt_text[1][1]:find("R refresh", 1, true))
 		end)
 
 		it("says so when nothing waits for you", function()
@@ -375,7 +388,7 @@ describe("dashboard", function()
 			end, vim.api.nvim_list_wins())
 		end
 
-		it("closes every float and the tab with q, and gives back the window and cursor", function()
+		it("closes every float and the buffer with q, and gives back the window and cursor", function()
 			local tabs = tab_count()
 			dashboard.open()
 			answer_all()
@@ -427,16 +440,18 @@ describe("dashboard", function()
 		end)
 
 		it("closes the floats when the tab is closed some other way", function()
+			vim.cmd("tabnew")
 			dashboard.open()
 			answer_all()
 			vim.cmd("tabclose")
 			helpers.wait_for(function()
-				return dashboard._state() == nil
+				return #dashboard._views() == 0
 			end)
 			assert.same({}, floats_in_dashboard())
 		end)
 
 		it("leaves the focus alone when closed from another tab", function()
+			vim.cmd("tabnew")
 			dashboard.open()
 			vim.cmd("tabprevious")
 			local before = vim.api.nvim_get_current_win()
@@ -852,6 +867,476 @@ describe("dashboard", function()
 			dashboard.open()
 			assert.is_not_nil(state().wins.to_act)
 			assert.is_true(vim.api.nvim_win_is_valid(state().wins.to_act))
+		end)
+	end)
+
+	describe("one buffer", function()
+		local host, other_file
+
+		---@return integer[] floating windows of the current tab
+		local function floats()
+			return vim.tbl_filter(function(win)
+				return vim.api.nvim_win_get_config(win).relative ~= ""
+			end, vim.api.nvim_tabpage_list_wins(0))
+		end
+
+		---@return integer[] normal windows of the current tab
+		local function normal_windows()
+			return vim.tbl_filter(function(win)
+				return vim.api.nvim_win_get_config(win).relative == ""
+			end, vim.api.nvim_tabpage_list_wins(0))
+		end
+
+		local function settle()
+			vim.wait(50)
+			dashboard._sync()
+		end
+
+		---@param win integer
+		---@return boolean
+		local function is_section_float(win)
+			return vim.api.nvim_win_get_config(win).relative ~= ""
+				and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section ~= nil
+		end
+
+		before_each(function()
+			vim.cmd("enew")
+			other_file = vim.api.nvim_get_current_buf()
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two", "three" })
+			dashboard.open()
+			answer("mine", { mine = { numbered(11), numbered(12) } })
+			answer("others", { requested = { numbered(20, { author = "alice" }) }, reviewed = {} })
+			answer("mentions", { mentions = {} })
+			host = state().host_win
+		end)
+
+		describe("rule 1: floats follow the buffer", function()
+			it("hides them when the host shows another buffer, and draws them again with the same state", function()
+				vim.api.nvim_win_set_cursor(state().wins.waiting_review, { 2, 0 })
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				local dashboard_buf = state().host_buf
+				vim.api.nvim_win_set_buf(host, other_file)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				assert.is_true(vim.api.nvim_buf_is_valid(dashboard_buf))
+				assert.same({}, dashboard._views())
+
+				vim.api.nvim_win_set_buf(host, dashboard_buf)
+				helpers.wait_for(function()
+					return #floats() > 0
+				end)
+				assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(state().wins.waiting_review))
+				assert.equals("to_review", state().last_section)
+			end)
+
+			it("goes back with <C-o>, and the floats are drawn again", function()
+				vim.api.nvim_win_call(host, function()
+					vim.cmd("edit " .. vim.fn.tempname())
+				end)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				vim.api.nvim_set_current_win(host)
+				press("<C-o>")
+				helpers.wait_for(function()
+					return #floats() > 0
+				end)
+				assert.equals(state().host_buf, vim.api.nvim_win_get_buf(host))
+			end)
+
+			it("hides them for `:b` and `:e` of any buffer, and draws them for `:b` of the dashboard", function()
+				vim.api.nvim_set_current_win(host)
+				vim.cmd("buffer " .. other_file)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				vim.cmd("buffer " .. dashboard._state().buf)
+				helpers.wait_for(function()
+					return #floats() > 0
+				end)
+			end)
+
+			it("draws them in any window that shows the buffer, and never over another buffer", function()
+				vim.api.nvim_win_set_buf(host, other_file)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				vim.cmd("vsplit")
+				local second = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_buf(second, dashboard._state().buf)
+				helpers.wait_for(function()
+					return #floats() > 0
+				end)
+				for _, win in ipairs(floats()) do
+					assert.equals(second, vim.api.nvim_win_get_config(win).win)
+				end
+			end)
+
+			it("focuses a section when the buffer comes back in the current window", function()
+				vim.api.nvim_win_set_buf(host, other_file)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				vim.api.nvim_win_set_buf(host, dashboard._state().buf)
+				helpers.wait_for(function()
+					return is_section_float(vim.api.nvim_get_current_win())
+				end)
+			end)
+		end)
+
+		describe("rule 2: splits", function()
+			it("splitting the host shows the dashboard in the new window, with its own floats", function()
+				vim.api.nvim_win_call(host, function()
+					vim.cmd("split")
+				end)
+				helpers.wait_for(function()
+					return #dashboard._views() == 2
+				end)
+				for _, view in ipairs(dashboard._views()) do
+					assert.equals(state().host_buf, vim.api.nvim_win_get_buf(view.host_win))
+					for _, win in pairs(view.wins) do
+						assert.equals(view.host_win, vim.api.nvim_win_get_config(win).win)
+					end
+				end
+			end)
+
+			it("splitting from a section float splits the host and never shows a section buffer", function()
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				vim.cmd("vsplit")
+				helpers.wait_for(function()
+					return #dashboard._views() == 2
+				end)
+				local windows = normal_windows()
+				assert.equals(2, #windows)
+				for _, win in ipairs(windows) do
+					assert.equals(state().host_buf, vim.api.nvim_win_get_buf(win))
+				end
+			end)
+
+			it("splits with <C-w>s and <C-w>v from a float too", function()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("<C-w>v")
+				helpers.wait_for(function()
+					return #dashboard._views() == 2
+				end)
+				assert.equals(2, #normal_windows())
+				for _, win in ipairs(normal_windows()) do
+					assert.is_nil(vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section)
+				end
+			end)
+
+			it("replaces a section buffer that lands in a normal window", function()
+				local buf = state().bufs.waiting_review
+				vim.cmd("noautocmd vsplit")
+				local win = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_buf(win, buf)
+				settle()
+				assert.equals(state().host_buf, vim.api.nvim_win_get_buf(win))
+				vim.api.nvim_open_win(buf, false, { split = "below", win = host })
+				settle()
+				for _, normal in ipairs(normal_windows()) do
+					assert.is_nil(vim.b[vim.api.nvim_win_get_buf(normal)].prs_dashboard_section)
+				end
+			end)
+		end)
+
+		describe("rule 3: what opens from a section lands in the host", function()
+			it("shows a file opened with :e in the host window, not in the float", function()
+				local dashboard_buf = state().host_buf
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local path = vim.fn.tempname()
+				vim.fn.writefile({ "hello" }, path)
+				vim.cmd.edit(path)
+				helpers.wait_for(function()
+					return vim.api.nvim_win_get_buf(host) ~= dashboard_buf
+				end)
+				assert.equals(path, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(host)))
+				assert.equals(host, vim.api.nvim_get_current_win())
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+				assert.is_true(vim.api.nvim_buf_is_valid(dashboard_buf))
+				assert.is_not_nil(dashboard._state())
+			end)
+
+			it("takes the buffer a plugin put in a float to the host, and gives the section back", function()
+				local win = state().wins.waiting_review
+				local section_buf = state().bufs.waiting_review
+				vim.api.nvim_win_set_buf(win, other_file)
+				helpers.wait_for(function()
+					return vim.api.nvim_win_get_buf(host) == other_file
+				end)
+				assert.equals(host, vim.api.nvim_get_current_win())
+				assert.same({}, vim.fn.win_findbuf(section_buf))
+				assert.same({}, floats())
+			end)
+
+			it("opens the PR beside the dashboard, in the split that is reused", function()
+				local opened = {}
+				local restore = helpers.stub(require("prs.view"), {
+					open = function(_, _, opts)
+						table.insert(opened, opts)
+					end,
+					session = function()
+						return nil
+					end,
+				})
+				dashboard.run("view")
+				restore()
+				assert.equals(host, opened[1].win)
+				assert.is_true(opened[1].split)
+			end)
+		end)
+
+		describe("rule 4: window commands act on the host", function()
+			local beside
+
+			before_each(function()
+				vim.api.nvim_set_current_win(host)
+				vim.cmd("rightbelow vsplit")
+				beside = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_buf(beside, other_file)
+				dashboard._sync()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+			end)
+
+			it("<C-w>c closes the dashboard window, and its floats with it", function()
+				press("<C-w>c")
+				assert.is_false(vim.api.nvim_win_is_valid(host))
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+			end)
+
+			it(":q closes the dashboard window", function()
+				vim.cmd("quit")
+				helpers.wait_for(function()
+					return not vim.api.nvim_win_is_valid(host)
+				end)
+				helpers.wait_for(function()
+					return #floats() == 0
+				end)
+			end)
+
+			it("<C-w>o keeps the dashboard window only", function()
+				press("<C-w>o")
+				assert.is_false(vim.api.nvim_win_is_valid(beside))
+				assert.is_true(vim.api.nvim_win_is_valid(host))
+				assert.is_true(#floats() > 0)
+			end)
+
+			it("<C-w>T moves the dashboard to a tab of its own, and the floats follow", function()
+				local tabs = tab_count()
+				press("<C-w>T")
+				assert.equals(tabs + 1, tab_count())
+				helpers.wait_for(function()
+					return #floats() > 0
+						and vim.api.nvim_win_get_tabpage(floats()[1]) == vim.api.nvim_get_current_tabpage()
+				end)
+				assert.equals(vim.api.nvim_get_current_tabpage(), state().tab)
+				assert.equals(state().host_win, vim.api.nvim_win_get_config(floats()[1]).win)
+				vim.cmd("tabprevious")
+				assert.same({}, floats())
+			end)
+
+			it("<C-w>w goes to the next window of the host, not to a float", function()
+				press("<C-w>w")
+				assert.equals(beside, vim.api.nvim_get_current_win())
+			end)
+
+			it("<C-w>h and <C-w>l move from the host", function()
+				press("<C-w>l")
+				assert.equals(beside, vim.api.nvim_get_current_win())
+				press("<C-w>h")
+				assert.is_true(is_section_float(vim.api.nvim_get_current_win()))
+			end)
+
+			it("a float is never the previous window", function()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("<C-w>l")
+				assert.equals(host, vim.fn.win_getid(vim.fn.winnr("#")))
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				vim.api.nvim_set_current_win(beside)
+				assert.equals(host, vim.fn.win_getid(vim.fn.winnr("#")))
+			end)
+
+			it("does not take the focus when the mouse or <C-w>w cycles", function()
+				for _, win in pairs(state().wins) do
+					assert.is_false(vim.api.nvim_win_get_config(win).focusable)
+				end
+				assert.is_false(vim.api.nvim_win_get_config(state().preview_win).focusable)
+			end)
+
+			it("entering the host from another window lands in a section", function()
+				vim.api.nvim_set_current_win(beside)
+				vim.cmd.wincmd("h")
+				assert.is_true(is_section_float(vim.api.nvim_get_current_win()))
+			end)
+		end)
+
+		describe("rule 5: <C-h/j/k/l> keep moving between sections and past the edge", function()
+			local original
+
+			before_each(function()
+				original = package.loaded["smart-splits"]
+			end)
+
+			after_each(function()
+				package.loaded["smart-splits"] = original
+			end)
+
+			it("continues to the window beside, through smart-splits when installed", function()
+				local moved = {}
+				package.loaded["smart-splits"] = {
+					move_cursor_right = function()
+						table.insert(moved, "right")
+						vim.cmd.wincmd("l")
+					end,
+				}
+				vim.api.nvim_set_current_win(host)
+				vim.cmd("rightbelow vsplit")
+				local beside = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_buf(beside, other_file)
+				dashboard._sync()
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				press("<C-l>")
+				assert.same({ "right" }, moved)
+				assert.equals(beside, vim.api.nvim_get_current_win())
+			end)
+
+			it("stays in the section when there is no window beyond the edge", function()
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				press("<C-l>")
+				assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+			end)
+
+			it("goes to the native neighbour without smart-splits", function()
+				package.loaded["smart-splits"] = nil
+				vim.api.nvim_set_current_win(host)
+				vim.cmd("leftabove vsplit")
+				local left = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_buf(left, other_file)
+				dashboard._sync()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("<C-h>")
+				assert.equals(left, vim.api.nvim_get_current_win())
+			end)
+		end)
+
+		describe("rule 6: size and layers", function()
+			it("draws the floats again when the host is resized, whatever the cause", function()
+				local before = vim.api.nvim_win_get_width(state().wins.waiting_review)
+				vim.o.columns = 100
+				vim.api.nvim_exec_autocmds("VimResized", {})
+				helpers.wait_for(function()
+					return vim.api.nvim_win_get_width(state().wins.waiting_review) < before
+				end)
+				vim.cmd("rightbelow vsplit")
+				vim.api.nvim_win_set_buf(0, other_file)
+				local after_resize = vim.api.nvim_win_get_width(state().wins.waiting_review)
+				helpers.wait_for(function()
+					return vim.api.nvim_win_get_width(state().wins.waiting_review) < after_resize
+				end)
+				assert.is_true(vim.api.nvim_win_get_width(state().wins.waiting_review) < after_resize)
+			end)
+
+			it("keeps the floats inside the host when a gutter appears", function()
+				vim.wo[host].signcolumn = "yes:2"
+				vim.wo[host].number = true
+				vim.api.nvim_exec_autocmds("WinResized", {})
+				settle()
+				local width = vim.api.nvim_win_get_width(host)
+				for _, rect in ipairs(state().rects) do
+					assert.is_true(rect.col + rect.width <= width)
+				end
+			end)
+
+			it("sits under the floats of other plugins and over the host only", function()
+				for _, win in ipairs(floats()) do
+					local config = vim.api.nvim_win_get_config(win)
+					assert.equals(dashboard.ZINDEX, config.zindex)
+					assert.is_true(config.zindex < 40)
+					assert.equals("win", config.relative)
+				end
+			end)
+		end)
+
+		describe("rule 7: keymaps, insert mode, closing", function()
+			it("keeps the keys on the buffers of the dashboard only", function()
+				for _, lhs in ipairs({ "<CR>", "q", "R", "?", "<C-w>c", "<C-o>" }) do
+					assert.equals(1, vim.fn.maparg(lhs, "n", false, true).buffer, lhs)
+				end
+				assert.equals(0, #vim.tbl_filter(function(map)
+					return map.lhs == "<CR>"
+				end, vim.api.nvim_get_keymap("n")))
+				assert.equals(1, vim.fn.maparg("q", "n", false, true).buffer)
+			end)
+
+			it("cannot enter insert mode in a section", function()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("i")
+				vim.wait(20)
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+				assert.is_false(vim.bo[state().bufs.waiting_review].modifiable)
+				press("ccx<Esc>")
+				assert.same({ "api#11 PR 11" }, { section_lines("waiting_review")[1]:match("api#11 PR 11") })
+			end)
+
+			it("closes with q like a buffer view: same window, cursor and mode", function()
+				vim.api.nvim_set_current_win(host)
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("q")
+				assert.equals(host, vim.api.nvim_get_current_win())
+				assert.equals(other_file, vim.api.nvim_win_get_buf(host))
+				assert.same({}, floats())
+				assert.is_nil(dashboard._state())
+			end)
+
+			it("frees everything when the buffer is deleted", function()
+				local buf = dashboard._state().buf
+				local section_bufs = vim.tbl_values(state().bufs)
+				vim.api.nvim_win_call(host, function()
+					vim.cmd("bdelete! " .. buf)
+				end)
+				assert.is_nil(dashboard._state())
+				assert.same({}, floats())
+				for _, section_buf in ipairs(section_bufs) do
+					assert.is_false(vim.api.nvim_buf_is_valid(section_buf))
+				end
+				helpers.wait_for(function()
+					return not vim.api.nvim_buf_is_valid(buf)
+				end)
+			end)
+
+			it("frees everything too when :bd runs in a section", function()
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				vim.cmd("bdelete")
+				helpers.wait_for(function()
+					return dashboard._state() == nil
+				end)
+				assert.same({}, floats())
+				assert.is_true(vim.api.nvim_win_is_valid(host))
+			end)
+
+			it("reuses the dashboard that exists: goes to its window", function()
+				vim.cmd("vsplit")
+				vim.api.nvim_win_set_buf(0, other_file)
+				local before = #fetches
+				dashboard.open()
+				assert.equals(1, #dashboard._views())
+				assert.is_true(is_section_float(vim.api.nvim_get_current_win()))
+				assert.equals(before + 1, #fetches)
+			end)
+
+			it("reuses it too when no window of the tab shows it: shows it in the current window", function()
+				vim.cmd("tabnew")
+				local win = vim.api.nvim_get_current_win()
+				dashboard.open()
+				assert.equals(dashboard._state().buf, vim.api.nvim_win_get_buf(win))
+				assert.equals(2, #dashboard._views())
+				vim.cmd("tabclose")
+			end)
 		end)
 	end)
 

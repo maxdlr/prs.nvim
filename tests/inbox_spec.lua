@@ -420,4 +420,34 @@ describe("inbox.fetch", function()
 		assert.is_nil(got.mine.err)
 		assert.is_nil(got.others.err)
 	end)
+
+	describe("scope", function()
+		it("searches all of GitHub without a scope", function()
+			assert.are.equal("", inbox.scope_terms(nil))
+			assert.is_nil(inbox.queries(nil).mine:find("org:", 1, true))
+		end)
+
+		it("limits every search to the orgs and repos of the scope", function()
+			local scope = { orgs = { "betakorn", "acme" }, repos = { "maxdlr/prs.nvim" } }
+			assert.are.equal("org:betakorn org:acme repo:maxdlr/prs.nvim", inbox.scope_terms(scope))
+			for name, query in pairs(inbox.queries(scope)) do
+				assert.is_truthy(query:find("org:betakorn org:acme repo:maxdlr/prs.nvim", 1, true), name)
+			end
+		end)
+
+		it("reads the scope from the config, dropping names that are not GitHub names", function()
+			local config = require("prs.config")
+			local warned = 0
+			local notify = vim.notify
+			vim.notify = function()
+				warned = warned + 1
+			end
+			config.setup({ dashboard = { scope = { orgs = { "betakorn", 'x" or y' }, repos = { "bad" } } } })
+			vim.notify = notify
+			assert.are.same({ orgs = { "betakorn" }, repos = {} }, config.options.dashboard.scope)
+			assert.are.equal(2, warned)
+			config.setup({})
+			assert.are.same({ orgs = {}, repos = {} }, config.options.dashboard.scope)
+		end)
+	end)
 end)

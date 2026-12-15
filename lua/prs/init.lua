@@ -79,7 +79,7 @@ function M.diff()
 	require("prs.launcher").diff()
 end
 
----Opens the PR dashboard in a new tab, or goes back to it.
+---Shows the PR dashboard buffer in the current window, or goes back to its window.
 function M.dashboard()
 	require("prs.dashboard").open()
 end

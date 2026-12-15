@@ -69,34 +69,53 @@ fragment PrFields on PullRequest {
 }
 ]]
 
+---@param scope PrsDashboardScope?
+---@return string Search qualifiers that limit the PRs to the scope: `org:a org:b repo:o/r`, which GitHub ORs
+function M.scope_terms(scope)
+	local terms = {}
+	for _, org in ipairs(scope and scope.orgs or {}) do
+		table.insert(terms, "org:" .. org)
+	end
+	for _, repo in ipairs(scope and scope.repos or {}) do
+		table.insert(terms, "repo:" .. repo)
+	end
+	return table.concat(terms, " ")
+end
+
 ---@param alias string
 ---@param terms string GitHub search terms
+---@param scope string Qualifiers of the scope, `""` for all of GitHub
 ---@return string
-local function search(alias, terms)
+local function search(alias, terms, scope)
 	return string.format(
-		'%s: search(query: "is:pr is:open archived:false %s sort:created-asc", type: ISSUE, first: %d) { nodes { ...PrFields } }',
+		'%s: search(query: "is:pr is:open archived:false %s %s sort:created-asc", type: ISSUE, first: %d) { nodes { ...PrFields } }',
 		alias,
 		terms,
+		scope,
 		M.LIMIT
 	)
 end
 
 ---One request per source: a failure shows in the sections that depend on it only.
----@type table<string, string>
-M.QUERIES = {
-	mine = string.format("query { viewer { login } %s }\n%s", search("mine", "author:@me"), FRAGMENT),
-	others = string.format(
-		"query { viewer { login } %s %s }\n%s",
-		search("requested", "review-requested:@me"),
-		search("reviewed", "reviewed-by:@me -author:@me"),
-		FRAGMENT
-	),
-	mentions = string.format(
-		"query { viewer { login } %s }\n%s",
-		search("mentions", "mentions:@me -author:@me"),
-		FRAGMENT
-	),
-}
+---@param scope PrsDashboardScope?
+---@return table<string, string>
+function M.queries(scope)
+	local where = M.scope_terms(scope)
+	return {
+		mine = string.format("query { viewer { login } %s }\n%s", search("mine", "author:@me", where), FRAGMENT),
+		others = string.format(
+			"query { viewer { login } %s %s }\n%s",
+			search("requested", "review-requested:@me", where),
+			search("reviewed", "reviewed-by:@me -author:@me", where),
+			FRAGMENT
+		),
+		mentions = string.format(
+			"query { viewer { login } %s }\n%s",
+			search("mentions", "mentions:@me -author:@me", where),
+			FRAGMENT
+		),
+	}
+end
 
 ---@type table<string, PrsInboxCi>
 local CI_STATES = {
@@ -369,7 +388,7 @@ local ALIASES = { mine = { "mine" }, others = { "requested", "reviewed" }, menti
 ---Starts the three requests, each calling back once, in any order.
 ---@param on_request fun(request: string, sources: PrsInboxSources?, viewer: string?, err: PrsError?)
 function M.fetch(on_request)
-	for request, query in pairs(M.QUERIES) do
+	for request, query in pairs(M.queries(require("prs.config").options.dashboard.scope)) do
 		gh.graphql(query, {}, function(data, err)
 			if err then
 				on_request(request, nil, nil, err)

@@ -27,8 +27,13 @@ local notify = require("prs.notify").notify
 ---@field hunk_lines integer Lines of diff context shown above a thread
 ---@field background { open: string|false, resolved: string|false }|false Hex tinting each thread's box, faintly; false: none
 
+---@class PrsDashboardScope
+---@field orgs string[] Owners (orgs or users) whose PRs the dashboard shows; with `repos` empty too, all of GitHub
+---@field repos string[] `owner/name` repositories, added to the orgs
+
 ---@class PrsDashboardConfig
 ---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
+---@field scope PrsDashboardScope Where the dashboard looks
 
 ---@class PrsConfig
 ---@field protected_branches string[] Branches where "View" won't look for a PR
@@ -90,7 +95,7 @@ local defaults = {
 		hunk_lines = 6,
 		background = { open = "#58A6FF", resolved = "#8B949E" },
 	},
-	dashboard = { keys = {} },
+	dashboard = { keys = {}, scope = { orgs = {}, repos = {} } },
 	limit = 100,
 }
 
@@ -134,6 +139,27 @@ local function validate(options)
 		end
 	end
 	options.dashboard.keys = keys
+
+	local scope = options.dashboard.scope or {}
+	local function names(field, pattern)
+		local valid = {}
+		for _, name in ipairs(type(scope[field]) == "table" and scope[field] or {}) do
+			if type(name) == "string" and name:match(pattern) then
+				table.insert(valid, name)
+			else
+				notify(
+					"Config Error",
+					string.format("dashboard.scope.%s: %q is not a GitHub name", field, tostring(name)),
+					vim.log.levels.WARN
+				)
+			end
+		end
+		return valid
+	end
+	options.dashboard.scope = {
+		orgs = names("orgs", "^[%w][%w%-]*$"),
+		repos = names("repos", "^[%w][%w%-]*/[%w%-%._]+$"),
+	}
 end
 
 ---@param opts PrsConfig?

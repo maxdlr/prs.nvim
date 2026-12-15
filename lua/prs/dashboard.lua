@@ -12,6 +12,7 @@ local ui = require("prs.ui")
 local M = {}
 
 M.FILETYPE = "prs_dashboard"
+M.NAME = "prs://dashboard"
 ---Under the pickers and hover floats of other plugins, which sit at 50.
 M.ZINDEX = 20
 ---Wait before the preview follows the cursor, so scrolling through rows fetches nothing.
@@ -25,47 +26,62 @@ local THREADS_WIDTH = 4
 local AGE_WIDTH = 4
 local HINT = "R refresh · ? help "
 
+---`<C-w>` keys a section float hands to its host window.
+local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
+
 ---@class PrsDashboardOrigin
----@field tab integer
 ---@field win integer
----@field cursor integer[]
 ---@field mode string
 
 ---@class PrsDashboardSource
 ---@field status 'loading'|'ok'|'error'
 ---@field err PrsError?
 
----@class PrsDashboardState
----@field tab integer
+---One rendering of the dashboard buffer: the floats drawn over a window that shows it.
+---@class PrsDashboardView
 ---@field host_win integer
 ---@field host_buf integer
----@field origin PrsDashboardOrigin
+---@field tab integer
 ---@field wins table<string, integer> section id -> window
 ---@field bufs table<string, integer>
 ---@field shown table<string, PrsInboxPr[]> what the lines of each section stand for
 ---@field placed table<string, string> last geometry and title of each float, to skip no-op moves
 ---@field rects PrsRect[]
+---@field cursors table<string, integer[]> last cursor of each section
+---@field stamp string? host size and data version of the last render
+---@field preview_win integer?
+---@field preview_buf integer
+---@field preview_key string? the PR the preview shows
+---@field preview_wait integer
+---@field last_section string?
+---@field hosting boolean the host window is entered on purpose, not to be sent back to a section
+---@field closing boolean
+
+---What the buffer is, whichever windows show it.
+---@class PrsDashboardState
+---@field buf integer
+---@field origin PrsDashboardOrigin
+---@field views table<integer, PrsDashboardView> by host window
+---@field memory { cursors: table<string, integer[]>, last_section: string? } of the last view that went away
+---@field version integer bumped by every change of the data
 ---@field sources table<string, PrsDashboardSource>
 ---@field raw PrsInboxSources
 ---@field viewer string
 ---@field sections table<string, PrsInboxPr[]>
 ---@field generation integer
----@field preview_win integer?
----@field preview_buf integer
----@field preview_key string? the PR the preview shows
----@field preview_wait integer
 ---@field previews table<string, PrsPullRequest>
----@field last_section string?
 ---@field restore { url: string, section: string }? the row to go back to after a refresh
----@field closing boolean
 
----Nil while closed: every entry point checks `is_open()` first.
----@type PrsDashboardState
-local state
+---Nil while there is no dashboard buffer: every entry point checks `is_open()` first.
+---@type PrsDashboardState?
+local model
+
+---Declared here, defined with the windows' bookkeeping below.
+local sync
 
 ---@return boolean
 local function is_open()
-	return state ~= nil and vim.api.nvim_win_is_valid(state.host_win) and vim.api.nvim_buf_is_valid(state.host_buf)
+	return model ~= nil and vim.api.nvim_buf_is_valid(model.buf)
 end
 
 ---@param text string
@@ -149,7 +165,7 @@ end
 local function section_status(id)
 	local failure
 	for _, request in ipairs(section_def(id).deps) do
-		local source = state.sources[request]
+		local source = model.sources[request]
 		if source.status == "loading" then
 			return "loading", nil
 		end
@@ -160,7 +176,7 @@ end
 
 ---@return boolean
 local function is_loading()
-	for _, source in pairs(state.sources) do
+	for _, source in pairs(model.sources) do
 		if source.status == "loading" then
 			return true
 		end
@@ -177,14 +193,27 @@ local function set_lines(buf, lines)
 	vim.bo[buf].modified = false
 end
 
----@return integer buf
-local function scratch()
-	local buf = vim.api.nvim_create_buf(false, true)
+---A buffer nobody can type in: Insert mode is left as soon as it starts.
+---@param buf integer
+local function read_only(buf)
 	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
 	vim.bo[buf].filetype = M.FILETYPE
+	vim.api.nvim_create_autocmd("InsertEnter", {
+		buffer = buf,
+		callback = function()
+			vim.cmd.stopinsert()
+		end,
+	})
+end
+
+---@param wipe boolean? the buffer goes away with its last window (the help float)
+---@return integer buf
+local function scratch(wipe)
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = wipe and "wipe" or "hide"
+	read_only(buf)
 	return buf
 end
 
@@ -197,39 +226,84 @@ local function window_options(win, opts)
 	end
 end
 
----@param id string
----@return integer? win
-local function section_win(id)
-	local win = state.wins[id]
-	return win and vim.api.nvim_win_is_valid(win) and win or nil
+---@param win integer
+---@return boolean
+local function is_normal(win)
+	return vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_config(win).relative == ""
 end
 
+---@param view PrsDashboardView
 ---@param win integer
 ---@return string? id
-local function section_of_win(win)
-	for id, section_win_id in pairs(state.wins) do
+local function section_of_win(view, win)
+	for id, section_win_id in pairs(view.wins) do
 		if section_win_id == win then
 			return id
 		end
 	end
 end
 
+---The rendering a window belongs to, as its host or as one of its floats.
+---@param win integer
+---@return PrsDashboardView? view
+---@return string? id the section, when the window is one
+local function view_of_win(win)
+	if not model then
+		return nil
+	end
+	if model.views[win] then
+		return model.views[win], nil
+	end
+	for _, view in pairs(model.views) do
+		local id = section_of_win(view, win)
+		if id then
+			return view, id
+		end
+	end
+end
+
+---The rendering of the current window, else the first one of the current tab.
+---@return PrsDashboardView?
+local function current_view()
+	local view = view_of_win(vim.api.nvim_get_current_win())
+	if view or not model then
+		return view
+	end
+	local tab = vim.api.nvim_get_current_tabpage()
+	local hosts = vim.tbl_keys(model.views)
+	table.sort(hosts)
+	for _, host in ipairs(hosts) do
+		if model.views[host].tab == tab then
+			return model.views[host]
+		end
+	end
+end
+
+---@param view PrsDashboardView
+---@param id string
+---@return integer? win
+local function section_win(view, id)
+	local win = view.wins[id]
+	return win and vim.api.nvim_win_is_valid(win) and win or nil
+end
+
+---@param view PrsDashboardView
 ---@param id string
 ---@return PrsInboxPr?
-local function pr_in_section(id)
-	local win = section_win(id)
-	return win and state.shown[id] and state.shown[id][vim.api.nvim_win_get_cursor(win)[1]] or nil
+local function pr_in_section(view, id)
+	local win = section_win(view, id)
+	return win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]] or nil
 end
 
 ---The PR under the cursor of the current window, when it is one of the sections.
 ---@return PrsInboxPr?
 ---@return string? section id
 function M.pr_at_cursor()
-	if not is_open() then
+	local view, id = view_of_win(vim.api.nvim_get_current_win())
+	if not view or not id then
 		return nil
 	end
-	local id = section_of_win(vim.api.nvim_get_current_win())
-	return id and pr_in_section(id), id
+	return pr_in_section(view, id), id
 end
 
 ---@param pr PrsInboxPr|PrsPullRequest
@@ -275,17 +349,17 @@ local function section_content(id, inner)
 		return lines, rows, {}
 	end
 	local lines, rows = {}, {}
-	for i, pr in ipairs(state.sections[id]) do
+	for i, pr in ipairs(model.sections[id]) do
 		rows[i] = M.format_row(pr, inner)
 		lines[i] = rows[i].text
 	end
-	return lines, rows, state.sections[id]
+	return lines, rows, model.sections[id]
 end
 
 ---@param id string
 ---@return boolean
 local function is_visible(id)
-	return section_status(id) ~= "ok" or #state.sections[id] > 0
+	return section_status(id) ~= "ok" or #model.sections[id] > 0
 end
 
 ---@param id string
@@ -299,28 +373,31 @@ local function section_title(id)
 	if status == "error" then
 		return string.format(" %s · error ", title)
 	end
-	return string.format(" %s (%d) ", title, #state.sections[id])
+	return string.format(" %s (%d) ", title, #model.sections[id])
 end
 
 ---The focused section stands out.
 local function highlight_borders()
-	if not is_open() then
+	if not model then
 		return
 	end
 	local current = vim.api.nvim_get_current_win()
-	for _, win in pairs(state.wins) do
-		if vim.api.nvim_win_is_valid(win) then
-			window_options(win, { winhighlight = win == current and "FloatBorder:Title,FloatTitle:Title" or "" })
+	for _, view in pairs(model.views) do
+		for _, win in pairs(view.wins) do
+			if vim.api.nvim_win_is_valid(win) then
+				window_options(win, { winhighlight = win == current and "FloatBorder:Title,FloatTitle:Title" or "" })
+			end
 		end
 	end
 end
 
+---@param view PrsDashboardView
 ---@param rect PrsRect
 ---@return table nvim_open_win config of the float whose border box is the rectangle
-local function float_config(rect)
+local function float_config(view, rect)
 	return {
 		relative = "win",
-		win = state.host_win,
+		win = view.host_win,
 		row = rect.row,
 		col = rect.col,
 		width = math.max(1, rect.width - 2),
@@ -332,73 +409,97 @@ end
 local update_preview
 local set_section_keymaps
 
-local function schedule_preview()
-	state.preview_wait = state.preview_wait + 1
-	local wait = state.preview_wait
+---@param view PrsDashboardView
+local function schedule_preview(view)
+	view.preview_wait = view.preview_wait + 1
+	local wait = view.preview_wait
 	vim.defer_fn(function()
-		if is_open() and state.preview_wait == wait then
-			update_preview()
+		if model and model.views[view.host_win] == view and view.preview_wait == wait then
+			update_preview(view)
 		end
 	end, M.PREVIEW_DELAY_MS)
 end
 
+---@param view PrsDashboardView
 ---@param id string
 ---@param rect PrsRect
-local function place_section(id, rect)
-	local open_config = float_config(rect)
+local function place_section(view, id, rect)
+	local open_config = float_config(view, rect)
 	local lines, rows, shown = section_content(id, open_config.width)
 	local title = section_title(id)
-	local win = section_win(id)
+	local win = section_win(view, id)
 	if not win then
 		local buf = scratch()
+		vim.b[buf].prs_dashboard_section = id
+		set_lines(buf, lines)
 		win = vim.api.nvim_open_win(
 			buf,
 			false,
 			vim.tbl_extend("force", open_config, {
 				style = "minimal",
 				border = "rounded",
-				focusable = true,
+				focusable = false,
+				mouse = true,
 				title = { { title, "FloatTitle" } },
 				title_pos = "left",
 			})
 		)
-		window_options(win, { cursorline = true, wrap = false, winfixbuf = true })
-		state.wins[id], state.bufs[id] = win, buf
+		window_options(win, { cursorline = true, wrap = false })
+		view.wins[id], view.bufs[id] = win, buf
+		local saved = view.cursors[id]
+		if saved then
+			pcall(vim.api.nvim_win_set_cursor, win, { math.min(saved[1], #lines), saved[2] })
+		end
 		set_section_keymaps(buf)
-		vim.api.nvim_create_autocmd("CursorMoved", { group = GROUP, buffer = buf, callback = schedule_preview })
+		vim.api.nvim_create_autocmd("CursorMoved", {
+			group = GROUP,
+			buffer = buf,
+			callback = function()
+				view.cursors[id] = vim.api.nvim_win_get_cursor(win)
+				schedule_preview(view)
+			end,
+		})
 	else
 		local key = vim.inspect(open_config) .. title
-		if state.placed[id] ~= key then
+		if view.placed[id] ~= key then
 			vim.api.nvim_win_set_config(
 				win,
 				vim.tbl_extend("force", open_config, { title = { { title, "FloatTitle" } }, title_pos = "left" })
 			)
 		end
 	end
-	state.placed[id] = vim.inspect(open_config) .. title
-	set_lines(state.bufs[id], lines)
-	paint(state.bufs[id], rows)
-	state.shown[id] = shown
+	view.placed[id] = vim.inspect(open_config) .. title
+	set_lines(view.bufs[id], lines)
+	paint(view.bufs[id], rows)
+	view.shown[id] = shown
 end
 
+---@param view PrsDashboardView
 ---@param id string
-local function remove_section(id)
-	local win = section_win(id)
+local function remove_section(view, id)
+	local win, buf = section_win(view, id), view.bufs[id]
+	if win then
+		view.cursors[id] = vim.api.nvim_win_get_cursor(win)
+	end
+	view.wins[id], view.bufs[id], view.shown[id], view.placed[id] = nil, nil, nil, nil
 	if win then
 		pcall(vim.api.nvim_win_close, win, true)
 	end
-	state.wins[id], state.bufs[id], state.shown[id], state.placed[id] = nil, nil, nil, nil
+	if buf and vim.api.nvim_buf_is_valid(buf) then
+		pcall(vim.api.nvim_buf_delete, buf, { force = true })
+	end
 end
 
+---@param view PrsDashboardView
 ---@param rect PrsRect
-local function place_preview(rect)
-	local open_config = float_config(rect)
-	if state.preview_win and vim.api.nvim_win_is_valid(state.preview_win) then
-		vim.api.nvim_win_set_config(state.preview_win, open_config)
+local function place_preview(view, rect)
+	local open_config = float_config(view, rect)
+	if view.preview_win and vim.api.nvim_win_is_valid(view.preview_win) then
+		vim.api.nvim_win_set_config(view.preview_win, open_config)
 		return
 	end
-	state.preview_win = vim.api.nvim_open_win(
-		state.preview_buf,
+	view.preview_win = vim.api.nvim_open_win(
+		view.preview_buf,
 		false,
 		vim.tbl_extend("force", open_config, {
 			style = "minimal",
@@ -408,67 +509,75 @@ local function place_preview(rect)
 			title_pos = "left",
 		})
 	)
-	window_options(state.preview_win, { wrap = true, linebreak = true, conceallevel = 2 })
+	window_options(view.preview_win, { wrap = true, linebreak = true, conceallevel = 2 })
 end
 
-local function remove_preview()
-	if state.preview_win and vim.api.nvim_win_is_valid(state.preview_win) then
-		pcall(vim.api.nvim_win_close, state.preview_win, true)
+---@param view PrsDashboardView
+local function remove_preview(view)
+	if view.preview_win and vim.api.nvim_win_is_valid(view.preview_win) then
+		pcall(vim.api.nvim_win_close, view.preview_win, true)
 	end
-	state.preview_win = nil
+	view.preview_win = nil
 end
 
+---@param view PrsDashboardView
 ---@param lines string[]
 ---@param extmarks { line: integer, col: integer, opts: table }[]?
-local function set_preview(lines, extmarks)
-	set_lines(state.preview_buf, lines)
-	vim.api.nvim_buf_clear_namespace(state.preview_buf, PREVIEW_NS, 0, -1)
-	require("prs.render").apply_extmarks(state.preview_buf, PREVIEW_NS, extmarks or {})
+local function set_preview(view, lines, extmarks)
+	set_lines(view.preview_buf, lines)
+	vim.api.nvim_buf_clear_namespace(view.preview_buf, PREVIEW_NS, 0, -1)
+	require("prs.render").apply_extmarks(view.preview_buf, PREVIEW_NS, extmarks or {})
 end
 
 ---Follows the PR under the cursor, of the current section or else the last one visited.
-function update_preview()
-	if not is_open() or not (state.preview_win and vim.api.nvim_win_is_valid(state.preview_win)) then
+---@param view PrsDashboardView
+function update_preview(view)
+	if not (view.preview_win and vim.api.nvim_win_is_valid(view.preview_win)) then
 		return
 	end
-	local id = section_of_win(vim.api.nvim_get_current_win()) or state.last_section
-	local pr = id and pr_in_section(id)
+	local current_id = select(2, view_of_win(vim.api.nvim_get_current_win()))
+	local id = (current_id and view.wins[current_id]) and current_id or view.last_section
+	local pr = id and pr_in_section(view, id)
 	if not pr then
-		state.preview_key = nil
-		set_preview({ "" })
+		view.preview_key = nil
+		set_preview(view, { "" })
 		return
 	end
 	local key = pr_key(pr)
-	if state.preview_key == key then
+	if view.preview_key == key then
 		return
 	end
-	state.preview_key = key
-	local cached = state.previews[key]
+	view.preview_key = key
+	local cached = model.previews[key]
 	if cached then
-		set_preview(hover.preview_layout(cached))
+		set_preview(view, hover.preview_layout(cached))
 		return
 	end
-	set_preview({ "Loading " .. key .. "…" })
-	local generation = state.generation
+	set_preview(view, { "Loading " .. key .. "…" })
+	local generation = model.generation
 	pr_api.fetch(pr.repo, pr.number, function(full, err)
-		if not is_open() or state.generation ~= generation or state.preview_key ~= key then
+		if
+			not model
+			or model.views[view.host_win] ~= view
+			or model.generation ~= generation
+			or view.preview_key ~= key
+		then
 			return
 		end
 		if err then
-			state.preview_key = nil
-			set_preview({ key .. ": " .. err.message })
+			view.preview_key = nil
+			set_preview(view, { key .. ": " .. err.message })
 			return
 		end
-		state.previews[key] = full
-		set_preview(hover.preview_layout(full))
+		model.previews[key] = full
+		set_preview(view, hover.preview_layout(full))
 	end)
 end
 
----@return string text
----@return integer hint_col byte
-local function header_text()
+---The totals, in the one line of the buffer; the hint sits at the right of every window.
+local function render_header()
 	local left = " PRs"
-	local summary = inbox.summary(state.sections)
+	local summary = inbox.summary(model.sections)
 	if summary ~= "" then
 		left = left .. " · " .. summary
 	elseif is_loading() then
@@ -476,71 +585,109 @@ local function header_text()
 	else
 		left = left .. " · nothing waiting for you"
 	end
-	local gap = vim.api.nvim_win_get_width(state.host_win) - vim.fn.strdisplaywidth(left) - vim.fn.strdisplaywidth(HINT)
-	local text = left .. string.rep(" ", math.max(1, gap))
-	return text .. HINT, #text
+	set_lines(model.buf, { left })
+	vim.api.nvim_buf_clear_namespace(model.buf, NS, 0, -1)
+	vim.api.nvim_buf_set_extmark(model.buf, NS, 0, 0, {
+		end_col = #left,
+		hl_group = "Title",
+		virt_text = { { HINT, "Comment" } },
+		virt_text_pos = "right_align",
+	})
 end
 
----Lays every float out again from the data and the host window's size.
-local function render()
-	if not is_open() then
+---Moves focus into a section of the rendering: the last one visited, else the first.
+---@param view PrsDashboardView
+---@param prefer string? section id
+---@return boolean moved
+local function focus_section(view, prefer)
+	local first = view.rects[1]
+	for _, id in ipairs({ prefer or false, view.last_section or false, first and first.id or false }) do
+		local win = id and section_win(view, id)
+		if win then
+			vim.api.nvim_set_current_win(win)
+			return true
+		end
+	end
+	return false
+end
+
+---Lays the floats of one rendering out again from the data and the host window's size.
+---@param view PrsDashboardView
+---@param force boolean? even when neither the size nor the data changed
+local function render_view(view, force)
+	if not is_open() or not vim.api.nvim_win_is_valid(view.host_win) then
 		return
 	end
+	local width, height = vim.api.nvim_win_get_width(view.host_win), vim.api.nvim_win_get_height(view.host_win)
+	local stamp = string.format("%d:%d:%d", width, height, model.version)
+	if view.stamp == stamp and not force then
+		return
+	end
+	view.stamp = stamp
 	local current = vim.api.nvim_get_current_win()
 	local columns = { mine = {}, others = {} }
 	for _, section in ipairs(inbox.SECTIONS) do
 		if is_visible(section.id) then
-			local rows = section_status(section.id) == "ok" and #state.sections[section.id] or 1
+			local rows = section_status(section.id) == "ok" and #model.sections[section.id] or 1
 			table.insert(columns[section.column], { id = section.id, wanted = rows + 2 })
 		end
 	end
-	local geometry =
-		layout.compute(vim.api.nvim_win_get_width(state.host_win), vim.api.nvim_win_get_height(state.host_win), columns)
+	local geometry = layout.compute(width, height, columns)
 
 	local placed, focus_lost = {}, false
 	for _, rect in ipairs(geometry.sections) do
 		placed[rect.id] = true
 	end
 	for _, section in ipairs(inbox.SECTIONS) do
-		if not placed[section.id] and state.wins[section.id] then
-			focus_lost = focus_lost or state.wins[section.id] == current
-			remove_section(section.id)
+		if not placed[section.id] and view.wins[section.id] then
+			focus_lost = focus_lost or view.wins[section.id] == current
+			remove_section(view, section.id)
 		end
 	end
 	for _, rect in ipairs(geometry.sections) do
-		place_section(rect.id, rect)
+		place_section(view, rect.id, rect)
 	end
-	state.rects = geometry.sections
+	view.rects = geometry.sections
 	if geometry.preview then
-		place_preview(geometry.preview)
+		place_preview(view, geometry.preview)
 	else
-		remove_preview()
+		remove_preview(view)
 	end
 	if focus_lost and geometry.sections[1] then
-		vim.api.nvim_set_current_win(state.wins[geometry.sections[1].id])
+		vim.api.nvim_set_current_win(view.wins[geometry.sections[1].id])
 	end
-
-	local text, hint_col = header_text()
-	set_lines(state.host_buf, { text })
-	vim.api.nvim_buf_clear_namespace(state.host_buf, NS, 0, -1)
-	vim.api.nvim_buf_set_extmark(state.host_buf, NS, 0, 0, { end_col = hint_col, hl_group = "Title" })
-	vim.api.nvim_buf_set_extmark(state.host_buf, NS, 0, hint_col, { end_col = #text, hl_group = "Comment" })
 	highlight_borders()
-	update_preview()
+	update_preview(view)
+end
+
+---Draws the data again in every rendering.
+local function render()
+	if not is_open() then
+		return
+	end
+	model.version = model.version + 1
+	render_header()
+	for _, view in pairs(model.views) do
+		if view.tab == vim.api.nvim_get_current_tabpage() then
+			render_view(view)
+		end
+	end
 end
 
 ---Back on the row of the PR the cursor was on before a refresh.
 local function restore_row()
-	local target = state.restore
+	local target = model and model.restore
 	if not target or is_loading() then
 		return
 	end
-	state.restore = nil
-	local win = section_win(target.section)
-	for row, pr in ipairs(state.shown[target.section] or {}) do
-		if win and pr.url == target.url then
-			vim.api.nvim_win_set_cursor(win, { row, 0 })
-			return
+	model.restore = nil
+	for _, view in pairs(model.views) do
+		local win = section_win(view, target.section)
+		for row, pr in ipairs(view.shown[target.section] or {}) do
+			if win and pr.url == target.url then
+				vim.api.nvim_win_set_cursor(win, { row, 0 })
+				break
+			end
 		end
 	end
 end
@@ -551,21 +698,21 @@ end
 ---@param viewer string?
 ---@param err PrsError?
 local function on_request(request, generation, sources, viewer, err)
-	if not is_open() or state.generation ~= generation then
+	if not is_open() or model.generation ~= generation then
 		return
 	end
 	if err then
-		state.sources[request] = { status = "error", err = err }
+		model.sources[request] = { status = "error", err = err }
 	else
-		state.sources[request] = { status = "ok" }
+		model.sources[request] = { status = "ok" }
 		for name, prs in pairs(sources or {}) do
-			state.raw[name] = prs
+			model.raw[name] = prs
 		end
-		state.viewer = viewer or state.viewer
+		model.viewer = viewer or model.viewer
 	end
-	state.sections = inbox.classify(state.raw, state.viewer)
-	if not is_loading() and state.sources.mine.status == "ok" and state.sources.others.status == "ok" then
-		inbox.remember(state.sections)
+	model.sections = inbox.classify(model.raw, model.viewer)
+	if not is_loading() and model.sources.mine.status == "ok" and model.sources.others.status == "ok" then
+		inbox.remember(model.sections)
 	end
 	render()
 	restore_row()
@@ -577,13 +724,16 @@ function M.refresh()
 		return
 	end
 	local pr, id = M.pr_at_cursor()
-	state.restore = pr and { url = pr.url, section = id } or state.restore
-	state.generation = state.generation + 1
-	local generation = state.generation
-	state.raw, state.previews, state.preview_key = {}, {}, nil
-	state.sections = inbox.classify({}, "")
+	model.restore = pr and { url = pr.url, section = id } or model.restore
+	model.generation = model.generation + 1
+	local generation = model.generation
+	model.raw, model.previews = {}, {}
+	for _, view in pairs(model.views) do
+		view.preview_key = nil
+	end
+	model.sections = inbox.classify({}, "")
 	for _, request in ipairs({ "mine", "others", "mentions" }) do
-		state.sources[request] = { status = "loading" }
+		model.sources[request] = { status = "loading" }
 	end
 	render()
 	inbox.fetch(function(request, sources, viewer, err)
@@ -591,23 +741,76 @@ function M.refresh()
 	end)
 end
 
----@param direction PrsDirection
-function M.move(direction)
-	if not is_open() then
+---Runs `fn` as if from the host window: window commands, jumps and splits then act on the
+---host and never on a float. Focus goes back to the section it came from, unless the host
+---no longer shows the dashboard.
+---@param view PrsDashboardView
+---@param fn fun()
+local function in_host(view, fn)
+	local origin = vim.api.nvim_get_current_win()
+	local _, origin_id = view_of_win(origin)
+	if not vim.api.nvim_win_is_valid(view.host_win) then
 		return
 	end
-	local id = section_of_win(vim.api.nvim_get_current_win())
-	local target = id and layout.neighbor(state.rects, id, direction)
-	if target and section_win(target) then
-		vim.api.nvim_set_current_win(state.wins[target])
+	view.hosting = true
+	vim.api.nvim_set_current_win(view.host_win)
+	local ok, err = pcall(fn)
+	view.hosting = false
+	if not ok then
+		vim.notify(tostring(err), vim.log.levels.ERROR)
+	end
+	sync()
+	local now = vim.api.nvim_get_current_win()
+	local now_view = model and model.views[now]
+	if now_view and now_view.tab == vim.api.nvim_win_get_tabpage(now) then
+		if not (now_view == view and origin_id and focus_section(view, origin_id)) then
+			focus_section(now_view)
+		end
 	end
 end
 
+---The window command of smart-splits when installed, else the native one.
+---@param direction PrsDirection
+local function window_move(direction)
+	local names = { h = "left", j = "down", k = "up", l = "right" }
+	local ok, splits = pcall(require, "smart-splits")
+	local go = ok and type(splits) == "table" and splits["move_cursor_" .. names[direction]]
+	if go then
+		return go()
+	end
+	vim.cmd.wincmd(direction)
+end
+
+---Between sections; past the edge of the dashboard, on to the window beside it.
+---@param direction PrsDirection
+function M.move(direction)
+	local view, id = view_of_win(vim.api.nvim_get_current_win())
+	if not view or not id then
+		return
+	end
+	local target = layout.neighbor(view.rects, id, direction)
+	if target and section_win(view, target) then
+		vim.api.nvim_set_current_win(view.wins[target])
+		return
+	end
+	local origin = vim.api.nvim_get_current_win()
+	view.hosting = true
+	vim.api.nvim_set_current_win(view.host_win)
+	local ok = pcall(window_move, direction)
+	view.hosting = false
+	if not ok or vim.api.nvim_get_current_win() == view.host_win then
+		if vim.api.nvim_win_is_valid(origin) then
+			vim.api.nvim_set_current_win(origin)
+		end
+	end
+end
+
+---@param view PrsDashboardView
 ---@return integer? win a PR buffer already open in the dashboard's tab
-local function view_window()
-	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.tab)) do
+local function view_window(view)
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(view.tab)) do
 		if
-			win ~= state.host_win
+			win ~= view.host_win
 			and vim.api.nvim_win_get_config(win).relative == ""
 			and require("prs.view").session(vim.api.nvim_win_get_buf(win))
 		then
@@ -619,7 +822,7 @@ end
 ---@param login string?
 ---@return boolean
 local function is_me(login)
-	return login ~= nil and state ~= nil and login:lower() == (state.viewer or ""):lower()
+	return login ~= nil and model ~= nil and login:lower() == (model.viewer or ""):lower()
 end
 
 ---Reviewers who already reviewed, to ask again.
@@ -656,7 +859,7 @@ end
 ---@field color string
 ---@field desc (fun(pr: PrsInboxPr): string?)|string?
 ---@field enabled (fun(pr: PrsInboxPr): boolean)?
----@field run fun(pr: PrsInboxPr)
+---@field run fun(pr: PrsInboxPr, view: PrsDashboardView)
 
 ---By id: the keys of `config.DASHBOARD_ACTIONS`.
 ---@type table<string, PrsDashboardAction>
@@ -666,9 +869,9 @@ M.ACTIONS = {
 		label = "Open in PR buffer",
 		color = style.MENU.navigate,
 		desc = "beside the dashboard",
-		run = function(pr)
-			local win = view_window()
-			require("prs.view").open(pr.repo, pr.number, { win = win or state.host_win, split = win == nil })
+		run = function(pr, view)
+			local win = view_window(view)
+			require("prs.view").open(pr.repo, pr.number, { win = win or view.host_win, split = win == nil })
 		end,
 	},
 	browser = {
@@ -728,8 +931,9 @@ M.ACTIONS = {
 }
 
 ---@param pr PrsInboxPr
+---@param view PrsDashboardView the rendering the PR is in
 ---@return HonchoItem[]
-function M.items(pr)
+function M.items(pr, view)
 	local items = {}
 	for _, id in ipairs(config.DASHBOARD_ACTIONS) do
 		local action = M.ACTIONS[id]
@@ -740,7 +944,7 @@ function M.items(pr)
 				color = action.color,
 				desc = type(action.desc) == "function" and action.desc(pr) or action.desc --[[@as string?]],
 				action = function()
-					action.run(pr)
+					action.run(pr, view)
 				end,
 			})
 		end
@@ -754,7 +958,7 @@ function M.menu()
 	if not pr then
 		return
 	end
-	honcho.menu(pr_key(pr), M.items(pr), { border_color = config.options.menu.border_color })
+	honcho.menu(pr_key(pr), M.items(pr, current_view()), { border_color = config.options.menu.border_color })
 end
 
 ---For the `dashboard.keys` mappings and the `<Plug>(prs-dashboard-{action})` ones.
@@ -770,7 +974,7 @@ function M.run(id)
 		notify.notify("No PR", "no PR under the cursor", vim.log.levels.INFO)
 		return
 	end
-	action.run(pr)
+	action.run(pr, current_view() --[[@as PrsDashboardView]])
 end
 
 local HELP = {
@@ -795,7 +999,7 @@ function M.help()
 	for _, line in ipairs(HELP) do
 		width = math.max(width, vim.fn.strdisplaywidth(line))
 	end
-	local buf = scratch()
+	local buf = scratch(true)
 	set_lines(buf, HELP)
 	local win = vim.api.nvim_open_win(buf, true, {
 		relative = "editor",
@@ -817,6 +1021,12 @@ function M.help()
 	for _, lhs in ipairs({ "q", "<Esc>" }) do
 		vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true, desc = "Close the help" })
 	end
+end
+
+---@param count integer
+---@return string
+local function count_prefix(count)
+	return count > 0 and tostring(count) or ""
 end
 
 ---@param buf integer
@@ -847,125 +1057,74 @@ function set_section_keymaps(buf)
 			M.run(action)
 		end, M.ACTIONS[action].label)
 	end
-end
 
----@param origin PrsDashboardOrigin
-local function restore_origin(origin)
-	if not vim.api.nvim_tabpage_is_valid(origin.tab) then
-		return
+	local function from_host(lhs, fn, desc)
+		vim.keymap.set("n", lhs, function()
+			local view = current_view()
+			if view then
+				in_host(view, fn(vim.v.count))
+			end
+		end, { buffer = buf, desc = desc })
 	end
-	vim.api.nvim_set_current_tabpage(origin.tab)
-	if not vim.api.nvim_win_is_valid(origin.win) then
-		return
-	end
-	vim.api.nvim_set_current_win(origin.win)
-	pcall(vim.api.nvim_win_set_cursor, origin.win, origin.cursor)
-	if origin.mode:match("^[it]") then
-		vim.cmd.startinsert()
-	end
-end
-
----Closes every float and the tab, and gives back the window, cursor and mode the
----dashboard was opened from. A PR buffer opened beside it stays, in its tab.
-function M.close()
-	if not state or state.closing then
-		return
-	end
-	local closing = state
-	closing.closing = true
-	local was_current = vim.api.nvim_get_current_tabpage() == closing.tab
-	pcall(vim.api.nvim_del_augroup_by_name, GROUP)
-	for id in pairs(closing.wins) do
-		remove_section(id)
-	end
-	remove_preview()
-	if vim.api.nvim_win_is_valid(closing.host_win) then
-		local others = vim.tbl_filter(function(win)
-			return win ~= closing.host_win
-		end, vim.api.nvim_tabpage_list_wins(closing.tab))
-		if #others > 0 then
-			pcall(vim.api.nvim_win_close, closing.host_win, true)
-		elseif #vim.api.nvim_list_tabpages() > 1 then
-			pcall(vim.api.nvim_command, string.format("%dtabclose", vim.api.nvim_tabpage_get_number(closing.tab)))
-		else
-			vim.api.nvim_win_set_buf(closing.host_win, vim.api.nvim_create_buf(true, false))
+	for key in WINCMD_KEYS:gmatch(".") do
+		local function window_command(count)
+			return function()
+				vim.cmd.wincmd({ args = { key }, count = count > 0 and count or nil })
+			end
+		end
+		from_host("<C-w>" .. key, window_command, "Window command of the dashboard window")
+		if key:match("%l") then
+			from_host("<C-w><C-" .. key .. ">", window_command, "Window command of the dashboard window")
 		end
 	end
-	---@diagnostic disable-next-line: cast-local-type
-	state = nil
-	if was_current then
-		restore_origin(closing.origin)
-	end
-end
-
-local function set_autocmds()
-	local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
-	vim.api.nvim_create_autocmd("WinClosed", {
-		group = group,
-		pattern = tostring(state.host_win),
-		callback = function()
-			vim.schedule(M.close)
-		end,
-	})
-	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
-		group = group,
-		callback = function()
-			vim.schedule(render)
-		end,
-	})
-	vim.api.nvim_create_autocmd("WinEnter", {
-		group = group,
-		callback = function()
-			if not is_open() then
-				return
+	for lhs, key in pairs({ ["<C-o>"] = "\15", ["<C-i>"] = "\9" }) do
+		from_host(lhs, function(count)
+			return function()
+				vim.cmd("normal! " .. count_prefix(count) .. key)
 			end
-			local id = section_of_win(vim.api.nvim_get_current_win())
-			state.last_section = id or state.last_section
-			highlight_borders()
-			if id then
-				schedule_preview()
-			end
-		end,
-	})
-end
-
-local function focus_first_section()
-	local id = state.last_section and section_win(state.last_section) and state.last_section
-		or (state.rects[1] and state.rects[1].id)
-	if id then
-		vim.api.nvim_set_current_win(state.wins[id])
+		end, "Jump of the dashboard window")
 	end
 end
 
----Opens the dashboard in a new tab, or goes back to the one already open, which
----refreshes.
-function M.open()
-	if is_open() then
-		vim.api.nvim_set_current_tabpage(state.tab)
-		focus_first_section()
-		M.refresh()
-		return
+---@param view PrsDashboardView
+local function destroy_view(view)
+	view.closing = true
+	view.preview_wait = view.preview_wait + 1
+	if model.views[view.host_win] == view then
+		model.views[view.host_win] = nil
 	end
-	---@diagnostic disable-next-line: cast-local-type
-	state = nil
+	for _, id in ipairs(vim.tbl_keys(view.wins)) do
+		remove_section(view, id)
+	end
+	remove_preview(view)
+	if vim.api.nvim_buf_is_valid(view.preview_buf) then
+		pcall(vim.api.nvim_buf_delete, view.preview_buf, { force = true })
+	end
+	model.memory = { cursors = view.cursors, last_section = view.last_section }
+end
 
-	local origin = {
-		tab = vim.api.nvim_get_current_tabpage(),
-		win = vim.api.nvim_get_current_win(),
-		cursor = vim.api.nvim_win_get_cursor(0),
-		mode = vim.api.nvim_get_mode().mode,
+---@param win integer a window that shows the dashboard buffer
+---@return PrsDashboardView
+local function create_view(win)
+	local view = {
+		host_win = win,
+		host_buf = model.buf,
+		tab = vim.api.nvim_win_get_tabpage(win),
+		wins = {},
+		bufs = {},
+		shown = {},
+		placed = {},
+		rects = {},
+		cursors = vim.deepcopy(model.memory.cursors),
+		last_section = model.memory.last_section,
+		preview_buf = scratch(),
+		preview_wait = 0,
+		hosting = false,
+		closing = false,
 	}
-	vim.cmd.stopinsert()
-	vim.cmd("tabnew")
-	local host_win = vim.api.nvim_get_current_win()
-	local host_buf = vim.api.nvim_get_current_buf()
-	vim.bo[host_buf].buftype = "nofile"
-	vim.bo[host_buf].bufhidden = "wipe"
-	vim.bo[host_buf].swapfile = false
-	vim.bo[host_buf].modifiable = false
-	vim.bo[host_buf].filetype = M.FILETYPE
-	pcall(vim.api.nvim_buf_set_name, host_buf, "PRs dashboard")
-	window_options(host_win, {
+	ui.highlight_markdown(view.preview_buf)
+	model.views[win] = view
+	window_options(win, {
 		number = false,
 		relativenumber = false,
 		signcolumn = "no",
@@ -974,46 +1133,362 @@ function M.open()
 		list = false,
 		statuscolumn = "",
 		fillchars = "eob: ",
+		winhighlight = "",
 	})
+	render_view(view, true)
+	return view
+end
 
-	state = {
-		tab = vim.api.nvim_get_current_tabpage(),
-		host_win = host_win,
-		host_buf = host_buf,
-		origin = origin,
-		wins = {},
-		bufs = {},
-		shown = {},
-		placed = {},
-		rects = {},
+---A float that came to show another buffer (`:e`, a picker, a plugin) gets its section back, and the
+---host window shows what was opened.
+---@param view PrsDashboardView
+---@param id string
+---@param win integer
+local function reclaim(view, id, win)
+	local own = view.bufs[id]
+	if not (own and vim.api.nvim_buf_is_valid(own)) then
+		return
+	end
+	local foreign = vim.api.nvim_win_get_buf(win)
+	local cursor = vim.api.nvim_win_get_cursor(win)
+	local was_current = vim.api.nvim_get_current_win() == win
+	vim.api.nvim_win_set_buf(win, own)
+	if view.cursors[id] then
+		pcall(vim.api.nvim_win_set_cursor, win, view.cursors[id])
+	end
+	if vim.api.nvim_win_is_valid(view.host_win) then
+		vim.api.nvim_win_set_buf(view.host_win, foreign)
+		pcall(vim.api.nvim_win_set_cursor, view.host_win, cursor)
+		if was_current then
+			vim.api.nvim_set_current_win(view.host_win)
+		end
+	end
+end
+
+---Makes the floats match the windows: a rendering for each window that shows the buffer, none for
+---a window that shows something else, and no section buffer in a normal window.
+function sync()
+	if not is_open() then
+		return
+	end
+	for _, win in ipairs(vim.api.nvim_list_wins()) do
+		if is_normal(win) and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section then
+			vim.api.nvim_win_set_buf(win, model.buf)
+		end
+	end
+	for _, view in pairs(model.views) do
+		for id, win in pairs(view.wins) do
+			if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) ~= view.bufs[id] then
+				reclaim(view, id, win)
+			end
+		end
+	end
+	for _, host in ipairs(vim.tbl_keys(model.views)) do
+		local view = model.views[host]
+		if
+			not vim.api.nvim_win_is_valid(host)
+			or vim.api.nvim_win_get_buf(host) ~= model.buf
+			or vim.api.nvim_win_get_tabpage(host) ~= view.tab
+		then
+			destroy_view(view)
+		end
+	end
+	local current, tab = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_tabpage()
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+		if is_normal(win) and vim.api.nvim_win_get_buf(win) == model.buf and not model.views[win] then
+			local view = create_view(win)
+			if win == current then
+				focus_section(view)
+			end
+		end
+	end
+	for _, view in pairs(model.views) do
+		if view.tab == tab then
+			render_view(view)
+		end
+	end
+end
+
+local sync_waits = false
+
+local function schedule_sync()
+	if sync_waits then
+		return
+	end
+	sync_waits = true
+	vim.schedule(function()
+		sync_waits = false
+		sync()
+	end)
+end
+
+---@param delete boolean? also delete the buffer
+local function destroy_model(delete)
+	local dying = model
+	if not dying then
+		return
+	end
+	for _, host in ipairs(vim.tbl_keys(dying.views)) do
+		destroy_view(dying.views[host])
+	end
+	pcall(vim.api.nvim_del_augroup_by_name, GROUP)
+	---@diagnostic disable-next-line: cast-local-type
+	model = nil
+	if delete and vim.api.nvim_buf_is_valid(dying.buf) then
+		pcall(vim.api.nvim_buf_delete, dying.buf, { force = true })
+	elseif not delete then
+		vim.schedule(function()
+			if vim.api.nvim_buf_is_valid(dying.buf) then
+				pcall(vim.api.nvim_buf_delete, dying.buf, { force = true })
+			end
+		end)
+	end
+end
+
+---Closes the host window when the user closed one of its floats (`:q`, `<C-w>c`).
+---@param view PrsDashboardView
+local function close_host(view)
+	if not model or model.views[view.host_win] ~= view then
+		return
+	end
+	local normal = vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(view.tab))
+	if #normal > 1 then
+		pcall(vim.api.nvim_win_close, view.host_win, true)
+	else
+		M.close()
+	end
+end
+
+---Shows the previous buffer in the window again, like closing any buffer view does, and deletes the
+---dashboard buffer when no window shows it any more.
+---@param view PrsDashboardView
+local function leave(view)
+	local host = view.host_win
+	local was_current = view_of_win(vim.api.nvim_get_current_win()) == view
+	local insert = model.origin.win == host and model.origin.mode:match("^[it]")
+	local buf = model.buf
+	if vim.api.nvim_win_is_valid(host) then
+		local alt = vim.api.nvim_win_call(host, function()
+			return vim.fn.bufnr("#")
+		end)
+		local normal = vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(view.tab))
+		if alt > 0 and alt ~= buf and vim.api.nvim_buf_is_valid(alt) and vim.bo[alt].buflisted then
+			vim.api.nvim_win_set_buf(host, alt)
+		elseif #normal > 1 then
+			pcall(vim.api.nvim_win_close, host, true)
+		else
+			vim.api.nvim_win_set_buf(host, vim.api.nvim_create_buf(true, false))
+		end
+	end
+	sync()
+	if #vim.fn.win_findbuf(buf) == 0 then
+		destroy_model(true)
+	end
+	if was_current and vim.api.nvim_win_is_valid(host) then
+		vim.api.nvim_set_current_win(host)
+		if insert then
+			vim.cmd.startinsert()
+		end
+	end
+end
+
+---Closes the dashboard of the current window, back to the buffer it replaced, the cursor and the mode.
+---Without a dashboard in the tab, closes them all.
+function M.close()
+	if not is_open() then
+		return
+	end
+	local view = current_view()
+	if view then
+		return leave(view)
+	end
+	local hosts = vim.tbl_keys(model.views)
+	table.sort(hosts)
+	for _, host in ipairs(hosts) do
+		if model and model.views[host] then
+			leave(model.views[host])
+		end
+	end
+end
+
+---Keeps the previous window of a section float on the host, so a split made from the float splits the host.
+---@param view PrsDashboardView
+local function point_previous_at_host(view, win)
+	if not vim.api.nvim_win_is_valid(view.host_win) then
+		return
+	end
+	if vim.fn.win_getid(vim.fn.winnr("#")) ~= view.host_win then
+		vim.cmd("noautocmd call win_gotoid(" .. view.host_win .. ")")
+		vim.cmd("noautocmd call win_gotoid(" .. win .. ")")
+	end
+end
+
+---The window the cursor left last: a float has no number for `winnr("#")`.
+---@type integer?
+local left
+
+local function on_win_enter()
+	if not model then
+		return
+	end
+	local win = vim.api.nvim_get_current_win()
+	local host_view = model.views[win]
+	if host_view and not host_view.hosting and vim.api.nvim_win_get_buf(win) == model.buf then
+		if focus_section(host_view) then
+			return
+		end
+	end
+	local view, id = view_of_win(win)
+	if view and id then
+		view.last_section = id
+		point_previous_at_host(view, win)
+		schedule_preview(view)
+	else
+		local previous_view, previous_id = view_of_win(left or 0)
+		if previous_view and previous_id and left ~= win and vim.api.nvim_win_is_valid(previous_view.host_win) then
+			vim.cmd("noautocmd call win_gotoid(" .. previous_view.host_win .. ")")
+			vim.cmd("noautocmd call win_gotoid(" .. win .. ")")
+		end
+	end
+	highlight_borders()
+end
+
+local function set_autocmds()
+	local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
+	vim.api.nvim_create_autocmd(
+		{ "WinResized", "VimResized", "WinScrolled", "TabEnter", "BufWinEnter" },
+		{ group = group, callback = schedule_sync }
+	)
+	vim.api.nvim_create_autocmd("WinNew", {
+		group = group,
+		callback = function()
+			local win = vim.api.nvim_get_current_win()
+			if model and is_normal(win) and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section then
+				vim.api.nvim_win_set_buf(win, model.buf)
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("WinClosed", {
+		group = group,
+		callback = function(args)
+			local win = tonumber(args.match)
+			if not model or not win then
+				return
+			end
+			if model.views[win] then
+				return schedule_sync()
+			end
+			local view, id = view_of_win(win)
+			if view and id and not view.closing then
+				local buf = view.bufs[id]
+				view.wins[id], view.bufs[id], view.shown[id], view.placed[id] = nil, nil, nil, nil
+				vim.schedule(function()
+					if buf and not vim.api.nvim_buf_is_loaded(buf) then
+						destroy_model(true)
+					else
+						close_host(view)
+					end
+				end)
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("WinLeave", {
+		group = group,
+		callback = function()
+			left = vim.api.nvim_get_current_win()
+		end,
+	})
+	vim.api.nvim_create_autocmd("WinEnter", { group = group, callback = on_win_enter })
+	vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
+		group = group,
+		buffer = model.buf,
+		callback = function()
+			destroy_model(false)
+		end,
+	})
+end
+
+---@return PrsDashboardState
+local function create_model()
+	local buf = vim.api.nvim_create_buf(true, false)
+	vim.bo[buf].bufhidden = "hide"
+	read_only(buf)
+	pcall(vim.api.nvim_buf_set_name, buf, M.NAME)
+	model = {
+		buf = buf,
+		origin = { win = vim.api.nvim_get_current_win(), mode = vim.api.nvim_get_mode().mode },
+		views = {},
+		memory = { cursors = {} },
+		version = 0,
 		sources = {},
 		raw = {},
 		viewer = "",
 		sections = inbox.classify({}, ""),
 		generation = 0,
-		preview_buf = scratch(),
-		preview_wait = 0,
 		previews = {},
-		closing = false,
 	}
-	ui.highlight_markdown(state.preview_buf)
-	vim.keymap.set("n", "q", M.close, { buffer = host_buf, nowait = true, desc = "Close the dashboard" })
-	vim.keymap.set("n", "R", M.refresh, { buffer = host_buf, nowait = true, desc = "Refresh the dashboard" })
-	vim.keymap.set("n", "?", M.help, { buffer = host_buf, nowait = true, desc = "Dashboard help" })
+	for _, request in ipairs({ "mine", "others", "mentions" }) do
+		model.sources[request] = { status = "loading" }
+	end
+	vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close the dashboard" })
+	vim.keymap.set("n", "R", M.refresh, { buffer = buf, nowait = true, desc = "Refresh the dashboard" })
+	vim.keymap.set("n", "?", M.help, { buffer = buf, nowait = true, desc = "Dashboard help" })
 	set_autocmds()
+	return model
+end
+
+---Shows the dashboard buffer in the current window, or goes to the window of the tab that already
+---shows it, and refreshes.
+function M.open()
+	local fresh = not is_open()
+	if fresh then
+		create_model()
+	end
+	local tab = vim.api.nvim_get_current_tabpage()
+	local host
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+		if is_normal(win) and vim.api.nvim_win_get_buf(win) == model.buf then
+			host = win
+			break
+		end
+	end
+	if not host then
+		model.origin = { win = vim.api.nvim_get_current_win(), mode = vim.api.nvim_get_mode().mode }
+		vim.cmd.stopinsert()
+		host = is_normal(model.origin.win) and model.origin.win
+			or vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(tab))[1]
+		vim.api.nvim_win_set_buf(host, model.buf)
+	end
+	sync()
+	local view = model.views[host]
+	if view then
+		vim.api.nvim_set_current_win(host)
+		focus_section(view)
+	end
 	M.refresh()
-	focus_first_section()
 end
 
 ---@return PrsDashboardState?
 function M._state()
-	return state
+	return model
+end
+
+---@return PrsDashboardView?
+function M._view()
+	return current_view() or (model and select(2, next(model.views))) or nil
+end
+
+---@return PrsDashboardView[]
+function M._views()
+	return model and vim.tbl_values(model.views) or {}
+end
+
+function M._sync()
+	sync()
 end
 
 function M._reset()
-	M.close()
-	---@diagnostic disable-next-line: cast-local-type
-	state = nil
+	destroy_model(true)
 	inbox._reset()
 end
 
