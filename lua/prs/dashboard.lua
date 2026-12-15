@@ -329,6 +329,8 @@ local function define_highlights()
 	vim.api.nvim_set_hl(0, "PrsDashboardRule", faint)
 	vim.api.nvim_set_hl(0, "PrsDashboardGroup", vim.deepcopy(faint))
 	vim.api.nvim_set_hl(0, "PrsDashboardRepo", { link = "Special", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardBorder", { link = "Title", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardBorderActive", { link = "FloatBorder", default = true })
 	local title = vim.api.nvim_get_hl(0, { name = "Title", link = false })
 	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
 end
@@ -466,6 +468,9 @@ local function section_title(id)
 	return string.format(" %s (%d) ", title, #section_prs(id))
 end
 
+local BORDER = "FloatBorder:PrsDashboardBorder,FloatTitle:PrsDashboardBorder"
+local BORDER_ACTIVE = "FloatBorder:PrsDashboardBorderActive,FloatTitle:PrsDashboardBorderActive"
+
 ---The focused section stands out.
 local function highlight_borders()
 	if not model then
@@ -475,10 +480,28 @@ local function highlight_borders()
 	for _, view in pairs(model.views) do
 		for _, win in pairs(view.wins) do
 			if vim.api.nvim_win_is_valid(win) then
-				window_options(win, { winhighlight = win == current and "FloatBorder:Title,FloatTitle:Title" or "" })
+				window_options(win, { winhighlight = win == current and BORDER_ACTIVE or BORDER })
 			end
 		end
 	end
+end
+
+---Virtual lines above the first line (its repo header) show only with the window's filler set: without it,
+---the float starts on the first PR and the header looks scrolled away. Kept when the whole list fits.
+---@param win integer
+---@param content PrsDashboardContent
+local function show_top(win, content)
+	local first = content.above[1] and #content.above[1] or 0
+	if first == 0 or content.hidden > 0 or not vim.api.nvim_win_is_valid(win) then
+		return
+	end
+	vim.api.nvim_win_call(win, function()
+		local view = vim.fn.winsaveview()
+		if view.topline ~= 1 or view.topfill ~= first then
+			view.topline, view.topfill = 1, first
+			vim.fn.winrestview(view)
+		end
+	end)
 end
 
 ---@param view PrsDashboardView
@@ -563,6 +586,7 @@ local function place_section(view, id, rect)
 	set_lines(view.bufs[id], lines)
 	paint(view.bufs[id], content, open_config.width)
 	view.shown[id] = content.shown
+	show_top(win, content)
 end
 
 ---@param view PrsDashboardView

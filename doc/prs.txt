@@ -309,6 +309,9 @@ Colors are turned into highlight groups on use, and recreated after
   PrsDashboardGroup  The group titles, the age step and the `+N more`
                     footer: faint, like the rule.
   PrsDashboardRepo  The repo name above its PRs: links to `Special`.
+  PrsDashboardBorder  Border and title of the sections: links to `Title`.
+  PrsDashboardBorderActive  The same for the focused section: links to
+                    `FloatBorder`.
 
 Other colors are existing groups, such as `Normal`.
 

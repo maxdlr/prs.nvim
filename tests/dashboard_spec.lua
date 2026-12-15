@@ -383,6 +383,29 @@ describe("dashboard", function()
 			end
 		end)
 
+		it("shows the whole list, the repo header above the first PR included", function()
+			dashboard.open()
+			answer_all()
+			local win = state().wins.to_act
+			local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+			assert.equals(1, view.topline)
+			assert.is_true(view.topfill >= 1)
+			assert.equals(vim.api.nvim_win_text_height(win, {}).all, vim.api.nvim_win_get_height(win))
+		end)
+
+		it("colors the borders of the sections, the focused one apart", function()
+			dashboard.open()
+			answer_all()
+			local focused = vim.api.nvim_get_current_win()
+			for _, win in pairs(state().wins) do
+				local expected = win == focused and "PrsDashboardBorderActive" or "PrsDashboardBorder"
+				assert.is_truthy(
+					vim.wo[win].winhighlight:find("FloatBorder:" .. expected, 1, true),
+					vim.wo[win].winhighlight
+				)
+			end
+		end)
+
 		it("carries the totals in the header", function()
 			dashboard.open()
 			answer_all()
