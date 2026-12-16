@@ -157,8 +157,9 @@ dashboard.columns   `{ min_width = 50, folded_width = 6 }`. The open
                     columns share the width equally. `min_width`: least
                     width of an open column; with N open columns the
                     dashboard stacks under `min_width * N` (plus the
-                    strips of the folded columns). `folded_width`: width
-                    of the strip of a folded column. Both are whole
+                    strips of the folded columns). `folded_width`: least
+                    width of the strip of a folded column; the strip is
+                    as wide as the column name when that is more. Both are whole
                     numbers (from 10 and from 3); another value is
                     reported and the default is used.
 dashboard.seen      `false`: no dot on the PRs that changed since you last
@@ -497,14 +498,21 @@ your own, each section as wide as the window. <C-j> and <C-k> follow the order
 on screen.
 
 `=` folds the column under the cursor (action `fold_column`, also in the menu
-under View). Side by side, it becomes a strip `dashboard.columns.folded_width`
-wide, and the other columns share its width. The strip shows a fold marker, the
-number of PRs, then when not zero `●n` (changed), `↩n` (comments waiting on
-you), the failing CI count and the approved count, and the name of the column
-one character a line while there is room. Stacked, the sections of the column
-go to one line each. The cursor goes to the nearest open column. The last open
-column does not fold. Moving into a folded column (<C-h> <C-l> <C-j> <C-k>)
-opens it again. Folds are not saved: everything is open at each launch.
+under View). Side by side, it becomes a strip as wide as its name (at least
+`dashboard.columns.folded_width`), and the other columns share the rest, never
+going under `dashboard.columns.min_width`. The first line of the strip is the
+fold marker and the whole name; under it, one a line, the number of PRs, then
+when not zero `●n` (changed), `↩n` (comments waiting on you), the failing CI
+count and the approved count. Stacked, the sections of the column go to one
+line each. The cursor goes to the nearest open column. The last open column
+does not fold. A folded column stays folded: <C-h> and <C-l> land on its strip
+(the cursor on its first line) and go on to the next column; only `=` on the
+strip unfolds it and focuses its first section. <CR> on a strip offers
+"Unfold the column" and the preview. Folds are not saved: everything is open
+at each launch.
+
+In a stack, the branch line goes on through the virtual lines between a parent
+and its children (the "newer than a week" step, for one).
 
 Nothing scrolls. When the sections do not all fit in the height of a column,
 the preview shrinks first, down to `dashboard.preview.min_height` rows. Then,

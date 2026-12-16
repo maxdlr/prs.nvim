@@ -53,7 +53,7 @@ local notify = require("prs.notify").notify
 
 ---@class PrsDashboardColumns
 ---@field min_width integer Least width of an open column: under it the columns stack
----@field folded_width integer Width of a folded column
+---@field folded_width integer Least width of a folded column (its strip is as wide as the name when that is more)
 
 ---@class PrsDashboardConfig
 ---@field seen boolean Mark the PRs that changed since they were last previewed or opened

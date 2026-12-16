@@ -417,7 +417,23 @@ end
 ---@param win integer
 ---@return PrsDashboardView? view
 ---@return string? id the section, when the window is one
-local function view_of_win(win)
+local view_of_win
+
+---The rendering and the column of a strip of a folded column.
+---@param win integer
+---@return PrsDashboardView? view
+---@return string? name the column
+local function strip_of_win(win)
+	for _, view in pairs(model and model.views or {}) do
+		for id, label in pairs(view.labels) do
+			if label.win == win and vim.startswith(id, "strip:") then
+				return view, id:sub(#"strip:" + 1)
+			end
+		end
+	end
+end
+
+function view_of_win(win)
 	if not model then
 		return nil
 	end
@@ -453,6 +469,11 @@ end
 ---@param id string
 ---@return integer? win
 local function section_win(view, id)
+	local strip = id:match("^column:(.+)$")
+	if strip then
+		local label = view.labels["strip:" .. strip]
+		return label and vim.api.nvim_win_is_valid(label.win) and label.win or nil
+	end
 	local win = view.wins[id]
 	return win and vim.api.nvim_win_is_valid(win) and win or nil
 end
@@ -513,6 +534,11 @@ local RULE = string.rep("─", 300)
 ---@param width integer
 ---@return table[] chunks of a virtual line
 local function virt_line(line, width)
+	if line.gutter then
+		local chunks = virt_line(vim.tbl_extend("force", line, { gutter = false }), width - vim.fn.strdisplaywidth(line.gutter))
+		table.insert(chunks, 1, { line.gutter, "PrsDashboardRule" })
+		return chunks
+	end
 	if line.kind == "repo" then
 		local name = (line.repo:match("[^/]+$") or line.repo) .. (line.count and string.format(" (%d)", line.count) or "")
 		return { { name .. " ", "PrsDashboardRepo" }, { RULE, "PrsDashboardRule" } }
@@ -644,9 +670,12 @@ local function section_plan(id, now)
 			folded = entry.folded,
 		}
 	end, entries))
-	for _, lines in ipairs(above) do
+	for i, lines in ipairs(above) do
+		local prefix = entries[i].folded and "" or entries[i].prefix or ""
+		local gutter = prefix ~= "" and (vim.fn.strcharpart(prefix, 0, vim.fn.strchars(prefix) - 3) .. "│") or nil
 		for _, line in ipairs(lines) do
 			line.count = line.kind == "repo" and counts[line.repo] or nil
+			line.gutter = gutter
 		end
 	end
 	local description = section_def(id).description
@@ -780,6 +809,7 @@ local function float_config(view, rect)
 end
 
 local update_preview
+local set_strip_keymaps
 local set_section_keymaps
 
 ---@param view PrsDashboardView
@@ -989,9 +1019,10 @@ local function place_strips(view, strips, stats_of)
 			local win = vim.api.nvim_open_win(
 				buf,
 				false,
-				vim.tbl_extend("force", open_config, { style = "minimal", focusable = false })
+				vim.tbl_extend("force", open_config, { style = "minimal", focusable = true })
 			)
 			window_options(win, { winhighlight = "NormalFloat:Normal" })
+			set_strip_keymaps(buf)
 			entry = { win = win, buf = buf }
 			view.labels[id] = entry
 		else
@@ -1189,8 +1220,8 @@ local function column_stats(name, sections)
 	return stats
 end
 
----What a folded column shows, a line each: a fold marker, the number of PRs, the cues that are not
----zero, then the name one character a line while there is room.
+---What a folded column shows, a line each: the fold marker and the name whole, the number of PRs,
+---then the cues that are not zero.
 ---@param name string
 ---@param stats PrsColumnStats
 ---@param width integer
@@ -1199,9 +1230,10 @@ end
 function M.strip_lines(name, stats, width, height)
 	local lines = {}
 	local function add(text, hl)
-		table.insert(lines, { text = " " .. fit(text, math.max(1, width - 1)), hl = hl })
+		table.insert(lines, { text = " " .. fit(text, math.max(1, width - 2)), hl = hl })
 	end
-	add(config.options.dashboard.ascii and ">" or "▸", "PrsDashboardGroup")
+	local marker = config.options.dashboard.ascii and ">" or "▸"
+	add(marker .. " " .. (COLUMN_TITLES[name] or name), "PrsDashboardGroup")
 	add(tostring(stats.count), "PrsDashboardColumn")
 	if stats.new > 0 then
 		add(icon("new") .. stats.new, "PrsDashboardNew")
@@ -1215,25 +1247,22 @@ function M.strip_lines(name, stats, width, height)
 	if stats.approved > 0 then
 		add(icon("review", "approved") .. stats.approved, REVIEW_HL.approved)
 	end
-	local room = height - #lines - 1
-	if room > 0 then
-		table.insert(lines, { text = "", hl = "PrsDashboardGroup" })
-		local chars = {}
-		for i = 0, vim.fn.strchars(name) - 1 do
-			local char = vim.fn.strcharpart(name, i, 1)
-			if vim.trim(char) ~= "" then
-				table.insert(chars, char)
-			end
-		end
-		for i = 1, math.min(room, #chars) do
-			local last = i == room and #chars > room
-			add(last and "…" or chars[i], "PrsDashboardColumn")
-		end
-	end
 	while #lines > height do
 		table.remove(lines)
 	end
 	return lines
+end
+
+---Cells a strip needs to show its lines whole, with a cell of border on each side.
+---@param name string
+---@param stats PrsColumnStats
+---@return integer
+function M.strip_width(name, stats)
+	local widest = 0
+	for _, line in ipairs(M.strip_lines(name, stats, 1000, 1000)) do
+		widest = math.max(widest, vim.fn.strdisplaywidth(line.text))
+	end
+	return widest + 1
 end
 
 ---The columns of the sections, in order: `mine`, `others`, then the others by first appearance.
@@ -1366,7 +1395,13 @@ local function render_view(view, force)
 	local order = column_order(sections)
 	local by_name, columns = {}, {}
 	for _, name in ipairs(order) do
-		by_name[name] = { name = name, slots = {}, folded = model.folds.columns[name] or nil }
+		local folded = model.folds.columns[name] or nil
+		by_name[name] = {
+			name = name,
+			slots = {},
+			folded = folded,
+			strip_width = folded and M.strip_width(name, column_stats(name, sections)) or nil,
+		}
 		table.insert(columns, by_name[name])
 	end
 	local last_group = {}
@@ -1444,6 +1479,9 @@ local function render_view(view, force)
 	place_strips(view, geometry.strips, function(name)
 		return column_stats(name, sections)
 	end)
+	if not vim.api.nvim_win_is_valid(current) and not want and not focus_lost then
+		focus_section(view)
+	end
 	if geometry.preview then
 		place_preview(view, geometry.preview)
 	else
@@ -1600,50 +1638,38 @@ local function window_move(direction)
 	vim.cmd.wincmd(direction)
 end
 
----Moving into a folded column opens it: forgets its fold and says which section to enter.
----@param target string a section id, or `column:<name>` for a strip
----@return string? id the section to focus, nil when the target is not in a folded column
-local function unfold_target(target)
-	local sections = inbox.sections()
-	local name = target:match("^column:(.+)$")
-	local strip = name ~= nil
-	for _, section in ipairs(sections) do
-		if section.id == target then
-			name = section.column
-		end
-	end
-	if not (name and model.folds.columns[name]) then
-		return nil
-	end
-	model.folds.columns[name] = nil
-	if not strip then
-		return target
-	end
-	for _, section in ipairs(sections) do
-		if section.column == name then
-			return section.id
-		end
-	end
-end
-
----Between sections; past the edge of the dashboard, on to the window beside it.
+---Between sections and the strips of folded columns; past the edge of the dashboard, on to the
+---window beside it. A strip stays folded: only `=` opens it.
 ---@param direction PrsDirection
 function M.move(direction)
 	local view, id = view_of_win(vim.api.nvim_get_current_win())
+	if not id then
+		local name
+		view, name = strip_of_win(vim.api.nvim_get_current_win())
+		id = name and "column:" .. name
+	end
 	if not view or not id then
 		return
 	end
-	local target = layout.neighbor(#view.nav > 0 and view.nav or view.rects, id, direction)
-	local folded = target and unfold_target(target)
-	if folded then
-		view.want_focus = folded
-		model.version = model.version + 1
-		render_view(view, true)
-		view.want_focus = nil
-		return
+	local nav = #view.nav > 0 and view.nav or view.rects
+	local target = layout.neighbor(nav, id, direction)
+	local column_of = {}
+	for _, section in ipairs(inbox.sections()) do
+		column_of[section.id] = section.column
 	end
-	if target and section_win(view, target) then
-		vim.api.nvim_set_current_win(view.wins[target])
+	for _ = 1, #nav do
+		local folded = target and column_of[target] and model.folds.columns[column_of[target]]
+		if not (folded and not section_win(view, target)) then
+			break
+		end
+		target = layout.neighbor(nav, target, direction)
+	end
+	local target_win = target and section_win(view, target)
+	if target_win then
+		vim.api.nvim_set_current_win(target_win)
+		if vim.startswith(target, "column:") then
+			vim.api.nvim_win_set_cursor(target_win, { 1, 0 })
+		end
 		return
 	end
 	if target then
@@ -1840,10 +1866,12 @@ end
 
 ---Folds the column of a section to a strip (side by side) or to one line a section (stacked), or
 ---opens it again. The last open column does not fold.
----@param id string a section of the column
-local function fold_column(id)
+---An unfolded column takes the focus on its first section.
+---@param id string a section of the column, or `column:<name>` for its strip
+---@param view PrsDashboardView?
+local function fold_column(id, view)
 	local sections = inbox.sections()
-	local name
+	local name = id:match("^column:(.+)$")
 	for _, section in ipairs(sections) do
 		if section.id == id then
 			name = section.column
@@ -1853,6 +1881,13 @@ local function fold_column(id)
 		return
 	end
 	local folds = model.folds.columns
+	if folds[name] and view then
+		for _, section in ipairs(sections) do
+			if section.column == name then
+				view.want_focus = view.want_focus or section.id
+			end
+		end
+	end
 	if not folds[name] then
 		local open = 0
 		for _, other in ipairs(column_order(sections)) do
@@ -2084,8 +2119,8 @@ M.ACTIONS.fold_column = {
 	label = "Fold the column",
 	color = "muted",
 	section = true,
-	run = function(_, _, id)
-		fold_column(id)
+	run = function(_, view, id)
+		fold_column(id, view)
 	end,
 }
 
@@ -2180,8 +2215,42 @@ function M.items(pr, view)
 	return items
 end
 
+---The <CR> menu of a strip: it unfolds, or shows or hides the preview. No PR to act on.
+---@param view PrsDashboardView
+---@param name string the column
+---@return HonchoItem[]
+function M.strip_items(view, name)
+	local unfold, preview = M.ACTIONS.fold_column, M.ACTIONS.preview
+	return {
+		honcho.separator("View"),
+		{
+			icon = unfold.icon,
+			label = "Unfold the column",
+			color = unfold.color,
+			action = function()
+				fold_column("column:" .. name, view)
+			end,
+		},
+		{
+			icon = preview.icon,
+			label = preview.label,
+			color = preview.color,
+			action = function()
+				preview.run(nil, view)
+			end,
+		},
+	}
+end
+
 ---The <CR> menu of the PR under the cursor. The menu hands focus back to the section.
 function M.menu()
+	local strip_view, strip = strip_of_win(vim.api.nvim_get_current_win())
+	if strip_view and strip then
+		return honcho.menu("column:" .. strip, M.strip_items(strip_view, strip), {
+			border_color = config.options.menu.border_color,
+			remember = "prs_dashboard",
+		})
+	end
 	local pr = M.pr_at_cursor()
 	if not pr then
 		return
@@ -2233,6 +2302,10 @@ function M.run(id)
 	end
 	if action.section then
 		section = select(2, view_of_win(vim.api.nvim_get_current_win()))
+		local _, strip = strip_of_win(vim.api.nvim_get_current_win())
+		if strip and id == "fold_column" then
+			section = "column:" .. strip
+		end
 		if not section then
 			notify.notify("No Section", "no dashboard section under the cursor", vim.log.levels.INFO)
 			return
@@ -2253,7 +2326,7 @@ local HELP = {
 	" yy              copy the PR (see dashboard.copy_format)",
 	" y (visual)      copy the selected PRs, one a line",
 	" za              fold the repo group, or unfold the section",
-	" =               fold the column, or open it by moving into it",
+	" =               fold the column; on a folded one, unfold it",
 	" P               show or hide the preview",
 	" go              open the PR in the browser",
 	" <C-h/j/k/l>     move between sections",
@@ -2274,6 +2347,29 @@ end
 ---@return string
 local function count_prefix(count)
 	return count > 0 and tostring(count) or ""
+end
+
+---The keys of a strip: the moves, `=` to unfold, the menu, and the few that need no PR.
+---@param buf integer
+function set_strip_keymaps(buf)
+	local function map(lhs, fn, desc)
+		vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, desc = desc })
+	end
+	map("<CR>", M.menu, "Column actions")
+	map("=", function()
+		M.run("fold_column")
+	end, "Unfold the column")
+	map("P", function()
+		M.run("preview")
+	end, "Toggle the preview")
+	map("R", M.refresh, "Refresh the dashboard")
+	map("q", M.close, "Close the dashboard")
+	map("?", M.help, "Dashboard help")
+	for _, direction in ipairs({ "h", "j", "k", "l" }) do
+		map("<C-" .. direction .. ">", function()
+			M.move(direction)
+		end, "Move to the section on the " .. direction .. " side")
+	end
 end
 
 ---@param buf integer
@@ -2639,6 +2735,11 @@ local function on_win_enter()
 		if focus_section(host_view) then
 			return
 		end
+	end
+	local strip_view = strip_of_win(win)
+	if strip_view then
+		point_previous_at_host(strip_view, win)
+		return highlight_borders()
 	end
 	local view, id = view_of_win(win)
 	if view and id then

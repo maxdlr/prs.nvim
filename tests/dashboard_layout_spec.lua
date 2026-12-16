@@ -749,6 +749,34 @@ describe("dashboard_layout columns", function()
 		assert.is_true(geometry.columns[2].folded)
 	end)
 
+	it("makes a strip as wide as it needs, never under folded_width", function()
+		local columns = three("others")
+		columns[2].strip_width = 20
+		local geometry = layout.compute(160, 40, columns, { stack_below = 70, min_width = 50, folded_width = 6 })
+		assert.equals(20, geometry.strips[1].width)
+		assert.same({ 70, 70 }, { by_id(geometry).a.width, by_id(geometry).c.width })
+		columns[2].strip_width = 3
+		assert.equals(6, layout.compute(160, 40, three("others"), { min_width = 50, folded_width = 6 }).strips[1].width)
+	end)
+
+	it("counts the real width of the strips in the stacking math", function()
+		assert.equals(120, layout.stack_threshold({ min_width = 50, total_columns = 3, open_columns = 2, strips_width = 20 }))
+		local columns = three("others")
+		columns[2].strip_width = 20
+		assert.is_true(layout.compute(119, 40, columns, { stack_below = 70, min_width = 50 }).stacked)
+		assert.is_false(layout.compute(120, 40, columns, { stack_below = 70, min_width = 50 }).stacked)
+	end)
+
+	it("keeps the open columns at min_width when the strips are too wide", function()
+		local columns = three("others")
+		columns[2].strip_width = 20
+		local geometry = layout.compute(121, 40, columns, { stack_below = 70, min_width = 50, stacked = true })
+		assert.is_true(geometry.stacked)
+		local capped = layout.compute(130, 40, columns, { stack_below = 70, min_width = 50 })
+		assert.is_true(capped.strips[1].width <= 20)
+		assert.is_true(by_id(capped).a.width >= 50 and by_id(capped).c.width >= 50)
+	end)
+
 	it("lets a fold bring the columns back side by side", function()
 		assert.is_true(layout.compute(120, 40, three(), { stack_below = 70, min_width = 50 }).stacked)
 		assert.is_false(layout.compute(120, 40, three("others"), { stack_below = 70, min_width = 50 }).stacked)

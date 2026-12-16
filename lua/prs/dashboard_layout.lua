@@ -331,7 +331,8 @@ M.PREVIEW_MIN_HEIGHT = 8
 ---@class PrsLayoutOptions
 ---@field stack_below integer? width under which several columns become one (default `MIN_TWO_COLUMNS`)
 ---@field min_width integer? least width of an open column: under it the columns stack (default none)
----@field folded_width integer? width of the strip of a folded column (default `FOLDED_WIDTH`)
+---@field folded_width integer? least width of the strip of a folded column (default `FOLDED_WIDTH`)
+---@field strips_width integer? width of all the strips together, when some are wider than `folded_width`
 ---@field total_columns integer? how many columns there are (default 2)
 ---@field open_columns integer? how many are not folded (default `total_columns`)
 ---@field stacked boolean? the layout of the last draw, which the hysteresis keeps
@@ -350,7 +351,7 @@ function M.stack_threshold(opts)
 	local total = opts.total_columns or 2
 	local open = opts.open_columns or total
 	local below = total >= 2 and (opts.stack_below or M.MIN_TWO_COLUMNS) or 0
-	local strips = (total - open) * (opts.folded_width or M.FOLDED_WIDTH)
+	local strips = opts.strips_width or (total - open) * (opts.folded_width or M.FOLDED_WIDTH)
 	return math.max(below, (opts.min_width or 0) * open + strips)
 end
 
@@ -371,6 +372,7 @@ end
 ---@field name string
 ---@field slots PrsSlot[]
 ---@field folded boolean? a strip when the columns are side by side, a line a section when stacked
+---@field strip_width integer? what its strip needs to show the name whole, when folded
 
 ---@class PrsColumnRect
 ---@field name string
@@ -412,7 +414,8 @@ end
 ---The preview shrinks first, down to `preview.min_height`; then the sections collapse (see `stack`),
 ---and the preview goes when `hide_when_small` says so. `preview.force` has the last word.
 ---Side by side, the columns share the width, except the folded ones, which are strips of
----`folded_width`. Stacked, the sections of a folded column stay on one line.
+---at least `folded_width`, wider for a long name, never so wide that an open column falls under
+---`min_width`. Stacked, the sections of a folded column stay on one line.
 ---@param width integer host window width
 ---@param height integer host window height
 ---@param columns PrsLayoutColumn[]|{ mine: PrsSlot[]?, others: PrsSlot[]? } the columns, in order
@@ -433,9 +436,21 @@ function M.compute(width, height, columns, opts)
 		open = #list
 	end
 	local folded_width = opts.folded_width or M.FOLDED_WIDTH
+	local wanted, strips_width = {}, 0
+	for _, column in ipairs(list) do
+		if column.folded then
+			wanted[column.name] = math.max(folded_width, column.strip_width or 0)
+			strips_width = strips_width + wanted[column.name]
+		end
+	end
 	local stacked = M.is_stacked(
 		width,
-		vim.tbl_extend("force", opts, { total_columns = #list, open_columns = open, folded_width = folded_width })
+		vim.tbl_extend("force", opts, {
+			total_columns = #list,
+			open_columns = open,
+			folded_width = folded_width,
+			strips_width = strips_width,
+		})
 	)
 	---@type { slots: PrsSlot[], col: integer, width: integer }[]
 	local blocks, rects, strips = {}, {}, {}
@@ -449,10 +464,24 @@ function M.compute(width, height, columns, opts)
 		end
 		blocks[1] = { slots = slots, col = 0, width = width }
 	else
-		local room = width - folded_width * (#list - open)
+		local spare = width - (opts.min_width or 0) * open - strips_width
+		while spare < 0 do
+			local widest
+			for name, strip in pairs(wanted) do
+				if strip > folded_width and (not widest or strip > wanted[widest]) then
+					widest = name
+				end
+			end
+			if not widest then
+				break
+			end
+			wanted[widest] = wanted[widest] - 1
+			strips_width, spare = strips_width - 1, spare + 1
+		end
+		local room = width - strips_width
 		local base, col, seen = math.floor(room / open), 0, 0
 		for _, column in ipairs(list) do
-			local wide = folded_width
+			local wide = wanted[column.name] or 0
 			if column.folded then
 				table.insert(strips, { id = "column:" .. column.name, name = column.name, row = M.HEADER, col = col, width = wide })
 			else
@@ -621,7 +650,7 @@ function M.stack(prs, known)
 	return M.group_by_repo(out) --[[@as PrsStackEntry[] ]]
 end
 
----@alias PrsLineAbove { kind: 'repo'|'rule'|'age'|'blank'|'description', repo: string?, text: string?, count: integer? }
+---@alias PrsLineAbove { kind: 'repo'|'rule'|'age'|'blank'|'description', repo: string?, text: string?, count: integer?, gutter: string|false? }
 
 ---The virtual lines above each row of a section: an empty line and then the repo header before the
 ---first PR of a repo (no empty line at the top of the section), the rule between two PRs of one
