@@ -4,7 +4,7 @@ local ui = require("prs.ui")
 
 local M = {}
 
----@alias PrsInboxColumn 'mine'|'others'
+---@alias PrsInboxColumn string `mine`, `others`, or the name of the column of a custom section
 ---@alias PrsInboxGroup 'act'|'wait'|'rest'
 ---@alias PrsInboxCi 'success'|'failure'|'pending'
 
@@ -81,12 +81,20 @@ function M.sections()
 	local sections = vim.tbl_filter(function(section)
 		return not vim.tbl_contains(disabled, section.id)
 	end, M.SECTIONS)
+	local rank = { act = 1, wait = 2, rest = 3 }
 	for i, custom in ipairs(require("prs.config").options.dashboard.sections) do
-		local at = #sections
-		while at > 0 and not (sections[at].column == custom.column and sections[at].group == custom.group) do
-			at = at - 1
+		local at, first = 0, nil
+		for index, section in ipairs(sections) do
+			if section.column == custom.column then
+				first = first or index
+				if rank[section.group] <= rank[custom.group] then
+					at = index
+				end
+			end
 		end
-		table.insert(sections, at + 1, {
+		---A group before the first one of its column, or a column that is new: at the end.
+		local place = at > 0 and at + 1 or (first or #sections + 1)
+		table.insert(sections, place, {
 			id = "custom_" .. i,
 			title = custom.name,
 			description = custom.description,

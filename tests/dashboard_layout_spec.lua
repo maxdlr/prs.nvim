@@ -424,14 +424,15 @@ describe("dashboard_layout accordion", function()
 		assert.same({ "a" }, ids_of(geometry.sections))
 		geometry = layout.compute(100, 12, column, { focus = { "b" }, preview = NO_PREVIEW })
 		assert.same({ "b" }, ids_of(geometry.sections))
-		assert.equals(10, geometry.sections[1].height)
+		assert.equals(11, geometry.sections[1].height)
 	end)
 
-	it("opens the other sections that fit in what the focused one leaves", function()
+	it("keeps the other sections on one line even when room is left", function()
 		local column = { mine = slots({ "a", "b", "c" }, 8), others = {} }
 		local geometry = layout.compute(100, 22, column, { focus = { "c" }, preview = NO_PREVIEW })
-		assert.same({ "a", "c" }, ids_of(geometry.sections))
-		assert.equals("b", geometry.collapsed[1].id)
+		assert.same({ "c" }, ids_of(geometry.sections))
+		assert.same({ "a", "b" }, ids_of(geometry.collapsed))
+		assert.equals(8, geometry.sections[1].height)
 	end)
 
 	it("never overlaps two rows nor goes past the room, titles included", function()
@@ -470,21 +471,22 @@ describe("dashboard_layout accordion", function()
 		end
 	end)
 
-	it("drops the group titles first, then the last sections, before the focused one gives in", function()
+	it("drops the group titles first, then hides the lines, before the focused one gives in", function()
 		local column = {}
 		for i = 1, 6 do
 			table.insert(column, { id = "s" .. i, wanted = 8, group_title = "G" .. i, collapsed_text = " ▸ s" .. i })
 		end
 		local geometry = layout.compute(100, 9, { mine = column, others = {} }, { focus = { "s1" }, preview = NO_PREVIEW })
 		assert.same({ "s1" }, ids_of(geometry.sections))
-		assert.equals(3, geometry.sections[1].height)
-		assert.equals(5, #geometry.collapsed)
+		assert.equals(8, geometry.sections[1].height)
+		assert.equals(0, #geometry.collapsed)
+		assert.equals(5, #geometry.hidden)
 		for _, label in ipairs(geometry.labels) do
 			assert.not_equals("group", label.kind)
 		end
 		geometry = layout.compute(100, 6, { mine = column, others = {} }, { focus = { "s1" }, preview = NO_PREVIEW })
 		assert.same({ "s1" }, ids_of(geometry.sections))
-		assert.equals(2, #geometry.collapsed)
+		assert.equals(5, geometry.sections[1].height)
 	end)
 
 	it("works in each column of the two columns, with the focus of each", function()
@@ -506,8 +508,8 @@ describe("dashboard_layout accordion", function()
 		local geometry =
 			layout.compute(100, 36, columns, { stack_below = 120, focus = { "d", "a" }, preview = NO_PREVIEW })
 		assert.is_true(geometry.stacked)
-		assert.same({ "a", "d" }, ids_of(geometry.sections))
-		assert.same({ "b", "c" }, ids_of(geometry.collapsed))
+		assert.same({ "d" }, ids_of(geometry.sections))
+		assert.same({ "a", "b", "c" }, ids_of(geometry.collapsed))
 	end)
 
 	it("lets <C-j> and <C-k> walk the sections on one line as well, in order", function()
@@ -589,11 +591,10 @@ describe("dashboard_layout preview", function()
 			preview = { min_height = 8, hide_when_small = true },
 		})
 		assert.is_nil(geometry.preview)
-		local rows = #geometry.collapsed
-		for _, rect in ipairs(geometry.sections) do
-			rows = rows + rect.height
-		end
-		assert.equals(29, rows)
+		assert.equals("s1", geometry.sections[1].id)
+		assert.equals(1, #geometry.sections)
+		assert.equals(14, geometry.sections[1].height)
+		assert.equals(2, #geometry.collapsed)
 	end)
 
 	it("stays when every section fits with it, hide_when_small or not", function()
@@ -666,5 +667,274 @@ describe("dashboard_layout.strip", function()
 		end
 		assert.is_nil(kinds.rule)
 		assert.is_nil(kinds.blank)
+	end)
+end)
+
+describe("dashboard_layout columns", function()
+	---@param name string
+	---@param ids string[]
+	---@param folded boolean?
+	---@return PrsLayoutColumn
+	local function column(name, ids, folded)
+		local slots = vim.tbl_map(function(id)
+			return slot(id, 5)
+		end, ids)
+		return { name = name, slots = slots, folded = folded }
+	end
+
+	local three = function(folded)
+		return {
+			column("mine", { "a" }),
+			column("others", { "b" }, folded == "others"),
+			column("bumps & ff cleans", { "c" }, folded == "bumps & ff cleans"),
+		}
+	end
+
+	it("splits the width equally between any number of columns, in order", function()
+		local geometry = layout.compute(150, 40, three(), { stack_below = 70, min_width = 50 })
+		local rects = by_id(geometry)
+		assert.is_false(geometry.stacked)
+		assert.same({ 0, 50 }, { rects.a.col, rects.a.width })
+		assert.same({ 50, 50 }, { rects.b.col, rects.b.width })
+		assert.same({ 100, 50 }, { rects.c.col, rects.c.width })
+		assert.same({ "mine", "others", "bumps & ff cleans" }, vim.tbl_map(function(c)
+			return c.name
+		end, geometry.columns))
+	end)
+
+	it("gives the odd cells to the last column", function()
+		local rects = by_id(layout.compute(152, 40, three(), { stack_below = 70, min_width = 50 }))
+		assert.same({ 50, 50, 52 }, { rects.a.width, rects.b.width, rects.c.width })
+	end)
+
+	it("stacks when an open column would get under min_width, mine, others, then the rest", function()
+		local geometry = layout.compute(149, 60, three(), { stack_below = 70, min_width = 50 })
+		local rects = by_id(geometry)
+		assert.is_true(geometry.stacked)
+		assert.same({ 0, 0, 0 }, { rects.a.col, rects.b.col, rects.c.col })
+		assert.is_true(rects.a.row < rects.b.row and rects.b.row < rects.c.row)
+	end)
+
+	it("takes the larger of stack_below and min_width times the open columns", function()
+		local two = { column("mine", { "a" }), column("others", { "b" }) }
+		assert.is_true(layout.compute(119, 40, two, { stack_below = 120, min_width = 50 }).stacked)
+		assert.is_false(layout.compute(120, 40, two, { stack_below = 120, min_width = 50 }).stacked)
+		assert.is_true(layout.compute(129, 40, two, { stack_below = 70, min_width = 65 }).stacked)
+		assert.is_false(layout.compute(130, 40, two, { stack_below = 70, min_width = 65 }).stacked)
+		assert.equals(130, layout.stack_threshold({ stack_below = 70, min_width = 65 }))
+	end)
+
+	it("keeps the hysteresis once stacked", function()
+		local opts = { stack_below = 70, min_width = 50, stacked = true }
+		assert.is_true(layout.compute(150, 40, three(), opts).stacked)
+		assert.is_true(layout.compute(151, 40, three(), opts).stacked)
+		assert.is_false(layout.compute(152, 40, three(), opts).stacked)
+	end)
+
+	it("keeps the two built-in columns working with the old shape", function()
+		local geometry = layout.compute(160, 40, { mine = { slot("a", 5) }, others = { slot("c", 5) } })
+		assert.same({ 0, 80 }, { by_id(geometry).a.col, by_id(geometry).a.width })
+		assert.same({}, geometry.strips)
+	end)
+
+	it("folds a column to a strip and shares its width between the others", function()
+		local geometry = layout.compute(146, 40, three("others"), { stack_below = 70, min_width = 50, folded_width = 6 })
+		local rects = by_id(geometry)
+		assert.is_false(geometry.stacked)
+		assert.is_nil(rects.b)
+		assert.same({ 0, 70 }, { rects.a.col, rects.a.width })
+		assert.same({ 70, 6 }, { geometry.strips[1].col, geometry.strips[1].width })
+		assert.same({ 76, 70 }, { rects.c.col, rects.c.width })
+		assert.equals("column:others", geometry.strips[1].id)
+		assert.is_true(geometry.columns[2].folded)
+	end)
+
+	it("lets a fold bring the columns back side by side", function()
+		assert.is_true(layout.compute(120, 40, three(), { stack_below = 70, min_width = 50 }).stacked)
+		assert.is_false(layout.compute(120, 40, three("others"), { stack_below = 70, min_width = 50 }).stacked)
+	end)
+
+	it("keeps every section of a folded column on one line when stacked", function()
+		local columns = {
+			column("mine", { "a" }),
+			column("others", { "b", "c" }, true),
+		}
+		local geometry = layout.compute(60, 40, columns, { stack_below = 70, min_width = 50 })
+		assert.is_true(geometry.stacked)
+		assert.same({ "a" }, vim.tbl_map(function(r)
+			return r.id
+		end, geometry.sections))
+		assert.same({ "b", "c" }, vim.tbl_map(function(r)
+			return r.id
+		end, geometry.collapsed))
+		assert.same({}, geometry.strips)
+		for _, rect in ipairs(geometry.collapsed) do
+			assert.equals(1, rect.height)
+		end
+	end)
+
+	it("never folds every column", function()
+		local columns = { column("mine", { "a" }, true), column("others", { "b" }, true) }
+		local geometry = layout.compute(160, 40, columns, { stack_below = 70, min_width = 50 })
+		assert.same({}, geometry.strips)
+		assert.is_not_nil(by_id(geometry).a)
+		assert.is_not_nil(by_id(geometry).b)
+	end)
+
+	it("does not fold a column that is alone", function()
+		local geometry = layout.compute(160, 40, { column("mine", { "a" }, true) }, { min_width = 50 })
+		assert.same({}, geometry.strips)
+		assert.same({ 0, 160 }, { by_id(geometry).a.col, by_id(geometry).a.width })
+	end)
+
+	it("leaves out a column with nothing in it", function()
+		local geometry = layout.compute(160, 40, { column("mine", { "a" }), column("others", {}) }, {})
+		assert.equals(1, #geometry.columns)
+		assert.equals(160, by_id(geometry).a.width)
+	end)
+
+	it("lets the preview use the rows a strip does not need", function()
+		local geometry = layout.compute(146, 40, three("others"), { stack_below = 70, min_width = 50 })
+		assert.is_not_nil(geometry.preview)
+		assert.equals(geometry.strips[1].height, 40 - 1 - geometry.preview.height)
+	end)
+end)
+
+describe("dashboard_layout focused section", function()
+	local NO_PREVIEW = { force = false }
+
+	---@param count integer
+	---@param wanted integer
+	---@return PrsSlot[]
+	local function many(count, wanted)
+		local out = {}
+		for i = 1, count do
+			table.insert(out, { id = "s" .. i, wanted = wanted, collapsed_text = " ▸ s" .. i })
+		end
+		return out
+	end
+
+	---@param rects PrsRect[]
+	---@return string[]
+	local function ids(rects)
+		return vim.tbl_map(function(rect)
+			return rect.id
+		end, rects)
+	end
+
+	it("opens in full, whatever room the others would want", function()
+		local geometry = layout.compute(100, 30, { mine = many(3, 20) }, { focus = { "s2" }, preview = NO_PREVIEW })
+		assert.same({ "s2" }, ids(geometry.sections))
+		assert.equals(20, geometry.sections[1].height)
+		assert.same({ "s1", "s3" }, ids(geometry.collapsed))
+		assert.equals(0, #geometry.hidden)
+	end)
+
+	it("opens nothing else when everything fits", function()
+		local geometry = layout.compute(100, 40, { mine = many(3, 5) }, { focus = { "s2" }, preview = NO_PREVIEW })
+		assert.equals(3, #geometry.sections)
+		assert.is_false(geometry.accordion)
+	end)
+
+	it("hides the lines furthest from the focused section first, with a +N hidden line", function()
+		local geometry = layout.compute(100, 13, { mine = many(6, 8) }, { focus = { "s3" }, preview = NO_PREVIEW })
+		assert.same({ "s3" }, ids(geometry.sections))
+		assert.equals(8, geometry.sections[1].height)
+		assert.same({ "s1", "s2", "s4" }, ids(geometry.collapsed))
+		local hidden = vim.tbl_filter(function(label)
+			return label.kind == "hidden"
+		end, geometry.labels)
+		assert.same({ "+2 hidden" }, vim.tbl_map(function(label)
+			return label.text
+		end, hidden))
+		assert.is_true(geometry.accordion)
+	end)
+
+	it("keeps a rect for each hidden section, the nearest to the focused one first", function()
+		local geometry = layout.compute(100, 13, { mine = many(6, 8) }, { focus = { "s3" }, preview = NO_PREVIEW })
+		assert.same({ "s5", "s6" }, ids(geometry.hidden))
+		local bottom = vim.tbl_filter(function(rect)
+			return rect.id == "s5" or rect.id == "s6"
+		end, geometry.hidden)
+		assert.same({ "s5", "s6" }, ids(bottom))
+		for _, rect in ipairs(geometry.hidden) do
+			assert.is_true(rect.hidden and rect.collapsed)
+		end
+		local all = vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed)
+		vim.list_extend(all, geometry.hidden)
+		assert.equals("s5", layout.neighbor(all, "s4", "j"))
+		assert.equals("s1", layout.neighbor(all, "s2", "k"))
+	end)
+
+	it("lets the focus walk down through the hidden sections, one by one", function()
+		local all = function(focus)
+			local geometry = layout.compute(100, 13, { mine = many(6, 8) }, { focus = { focus }, preview = NO_PREVIEW })
+			local rects = vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed)
+			return vim.list_extend(rects, geometry.hidden)
+		end
+		local at, seen = "s1", { "s1" }
+		for _ = 1, 5 do
+			at = assert(layout.neighbor(all(at), at, "j"))
+			table.insert(seen, at)
+		end
+		assert.same({ "s1", "s2", "s3", "s4", "s5", "s6" }, seen)
+	end)
+
+	it("takes the whole column when taller than it, with no line of its own for the hidden ones", function()
+		local geometry = layout.compute(100, 12, { mine = many(3, 30) }, { focus = { "s2" }, preview = NO_PREVIEW })
+		assert.same({ "s2" }, ids(geometry.sections))
+		assert.same({ 1, 11 }, { geometry.sections[1].row, geometry.sections[1].height })
+		assert.equals(0, #geometry.collapsed)
+		assert.equals(2, #geometry.hidden)
+		for _, label in ipairs(geometry.labels) do
+			assert.not_equals("hidden", label.kind)
+		end
+	end)
+
+	it("never overlaps rows nor leaves the column", function()
+		for _, focus in ipairs({ "s1", "s3", "s6" }) do
+			for room = 4, 60 do
+				local geometry =
+					layout.compute(100, room + 1, { mine = many(6, 8) }, { focus = { focus }, preview = NO_PREVIEW })
+				local used = {}
+				local function take(row, height, what)
+					for r = row, row + height - 1 do
+						assert.is_nil(used[r], string.format("%s overlaps at %d (room %d)", what, r, room))
+						assert.is_true(r >= 1 and r <= room, string.format("%s outside at %d (room %d)", what, r, room))
+						used[r] = true
+					end
+				end
+				for _, rect in ipairs(geometry.sections) do
+					take(rect.row, rect.height, rect.id)
+				end
+				for _, label in ipairs(geometry.labels) do
+					take(label.row, 1, label.id)
+				end
+			end
+		end
+	end)
+
+	it("works in each column, side by side", function()
+		local columns = { mine = many(4, 12), others = {} }
+		for _, slot in ipairs(many(4, 12)) do
+			slot.id = "o" .. slot.id
+			table.insert(columns.others, slot)
+		end
+		local geometry =
+			layout.compute(160, 16, columns, { stack_below = 120, focus = { "s2", "os3" }, preview = NO_PREVIEW })
+		assert.is_false(geometry.stacked)
+		assert.same({ "s2", "os3" }, ids(geometry.sections))
+		assert.is_true(geometry.sections[1].height >= 12 and geometry.sections[2].height >= 12)
+	end)
+
+	it("works stacked", function()
+		local geometry = layout.compute(100, 20, { mine = many(3, 8), others = {} }, { focus = { "s2" }, preview = NO_PREVIEW })
+		assert.same({ "s2" }, ids(geometry.sections))
+	end)
+
+	it("shrinks the preview first", function()
+		local geometry = layout.compute(100, 40, { mine = many(3, 12) }, { focus = { "s2" } })
+		assert.is_not_nil(geometry.preview)
+		assert.equals(12, geometry.sections[1].height)
 	end)
 end)

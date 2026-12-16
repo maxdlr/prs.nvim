@@ -742,6 +742,215 @@ describe("dashboard", function()
 		end)
 	end)
 
+	describe("custom columns and folding", function()
+		local sections = {
+			{ name = "Bumps", query = "is:pr bumps", column = "bumps & ff cleans" },
+			{ name = "FF", query = "is:pr ff", column = "bumps & ff cleans", group = "act" },
+		}
+
+		local function load_custom()
+			dashboard.open()
+			answer_all()
+			answer("custom_1", { custom_1 = { numbered(30, { author = "bob" }) } })
+			answer("custom_2", { custom_2 = { numbered(31, { author = "bob", ci = "failure" }) } })
+		end
+
+		---@return table<string, PrsRect>
+		local function rects()
+			local out = {}
+			for _, rect in ipairs(state().rects) do
+				out[rect.id] = rect
+			end
+			return out
+		end
+
+		---@param id string
+		---@return string[]
+		local function label_lines(id)
+			return vim.api.nvim_buf_get_lines(state().labels[id].buf, 0, -1, false)
+		end
+
+		it("draws a column named by the config, titled with that exact name, after mine and others", function()
+			vim.o.columns = 210
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			local at = rects()
+			assert.is_false(state().stacked)
+			assert.is_true(at.to_act.col < at.to_review.col and at.to_review.col < at.custom_2.col)
+			assert.equals(at.custom_1.col, at.custom_2.col)
+			assert.is_true(at.custom_2.row < at.custom_1.row)
+			assert.equals(70, at.custom_2.width)
+			assert.same({ " bumps & ff cleans" }, label_lines("column:custom_2"))
+			assert.is_nil(state().labels["column:custom_1"])
+		end)
+
+		it("gives a column of its own the border of the others", function()
+			vim.o.columns = 210
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			assert.equals(
+				vim.api.nvim_win_get_config(state().wins.to_review).border[1],
+				vim.api.nvim_win_get_config(state().wins.custom_2).border[1]
+			)
+			assert.equals(vim.wo[state().wins.to_review].winhighlight, vim.wo[state().wins.custom_2].winhighlight)
+		end)
+
+		it("stacks mine, others, then the custom columns when the open columns get too narrow", function()
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			local at = rects()
+			assert.is_true(state().stacked)
+			assert.is_true(at.drafts.row < at.to_review.row and at.to_review.row < at.custom_2.row)
+		end)
+
+		it("folds the column under the cursor to a strip with `=`, and the others share the width", function()
+			vim.o.columns = 210
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("=")
+			local at = rects()
+			assert.is_nil(state().wins.to_act)
+			assert.is_true(state().folds.columns.mine)
+			assert.is_true(vim.api.nvim_win_is_valid(state().labels["strip:mine"].win))
+			assert.equals(6, vim.api.nvim_win_get_config(state().labels["strip:mine"].win).width)
+			assert.equals(102, at.to_review.width)
+			assert.equals(102, at.custom_2.width)
+			assert.equals(6, at.to_review.col)
+			local lines = label_lines("strip:mine")
+			assert.is_truthy(lines[1]:find("▸", 1, true))
+			assert.is_truthy(lines[2]:find("3", 1, true))
+		end)
+
+		it("puts the focus in the nearest open column and keeps its cursor", function()
+			vim.o.columns = 210
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_review)
+			vim.api.nvim_win_set_cursor(state().wins.to_review, { 1, 3 })
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("=")
+			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+			assert.same({ 1, 3 }, vim.api.nvim_win_get_cursor(state().wins.to_review))
+			vim.api.nvim_set_current_win(state().wins.to_review)
+			press("=")
+			assert.is_true(state().folds.columns.others)
+			assert.equals(state().wins.custom_2, vim.api.nvim_get_current_win())
+		end)
+
+		it("opens a folded column again by moving into it", function()
+			vim.o.columns = 210
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("=")
+			press("<C-h>")
+			assert.is_nil(state().folds.columns.mine)
+			assert.equals(state().wins.to_act, vim.api.nvim_get_current_win())
+			assert.is_nil(state().labels["strip:mine"])
+		end)
+
+		it("folds the sections of the column to one line each when stacked", function()
+			vim.o.columns = 100
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			assert.is_true(state().stacked)
+			vim.api.nvim_set_current_win(state().wins.to_review)
+			press("=")
+			assert.is_nil(state().wins.to_review)
+			assert.is_not_nil(state().labels["collapsed:to_review"])
+			assert.is_not_nil(state().labels["collapsed:back_to_me"] or state().labels["empty:back_to_me"])
+			assert.is_nil(state().labels["strip:others"])
+			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, vim.b[0].prs_dashboard_section))
+			for _ = 1, 4 do
+				dashboard.move("j")
+			end
+			assert.is_nil(state().folds.columns.others)
+			assert.is_not_nil(state().wins.to_review)
+		end)
+
+		it("does not fold the last open column", function()
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("=")
+			assert.is_true(state().folds.columns.mine)
+			vim.api.nvim_set_current_win(state().wins.to_review)
+			press("=")
+			assert.is_true(state().folds.columns.others)
+			vim.api.nvim_set_current_win(state().wins.custom_2)
+			press("=")
+			assert.is_nil(state().folds.columns["bumps & ff cleans"])
+		end)
+
+		it("opens everything again at each launch", function()
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("=")
+			dashboard._reset()
+			dashboard.open()
+			assert.same({}, state().folds.columns)
+		end)
+
+		it("runs from the View menu and by action id", function()
+			require("prs.config").setup({ dashboard = { sections = sections } })
+			assert.is_true(vim.tbl_contains(require("prs.dashboard").MENU[5].ids, "fold_column"))
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			dashboard.run("fold_column")
+			assert.is_true(state().folds.columns.mine)
+		end)
+
+		it("binds the action to a key of dashboard.keys", function()
+			require("prs.config").setup({ dashboard = { keys = { fold_column = "gz" }, sections = sections } })
+			load_custom()
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("gz")
+			assert.is_true(state().folds.columns.mine)
+		end)
+	end)
+
+	describe("strip_lines", function()
+		local stats = { count = 12, new = 2, badge = 3, failing = 1, approved = 4 }
+
+		it("shows the marker, the count and the cues that are not zero, then the name a char a line", function()
+			local lines = vim.tbl_map(function(line)
+				return vim.trim(line.text)
+			end, dashboard.strip_lines("Team x", stats, 6, 14))
+			assert.same({ "▸", "12", "●2", "↩3", "✗1", "✔4", "", "T", "e", "a", "m", "x" }, lines)
+		end)
+
+		it("leaves out the cues that are zero", function()
+			local lines = dashboard.strip_lines("ab", { count = 0, new = 0, badge = 0, failing = 0, approved = 0 }, 6, 10)
+			assert.equals(5, #lines)
+			assert.same({ "▸", "0", "", "a", "b" }, vim.tbl_map(function(line)
+				return vim.trim(line.text)
+			end, lines))
+		end)
+
+		it("uses ASCII icons with dashboard.ascii", function()
+			require("prs.config").setup({ dashboard = { ascii = true } })
+			local lines = vim.tbl_map(function(line)
+				return vim.trim(line.text)
+			end, dashboard.strip_lines("a", stats, 6, 8))
+			assert.same({ ">", "12", "*2", "!3", "x1", "+4" }, vim.list_slice(lines, 1, 6))
+		end)
+
+		it("cuts the name with an ellipsis when the room is short, and never goes over the height", function()
+			local lines = dashboard.strip_lines("abcdefgh", stats, 6, 10)
+			assert.equals(10, #lines)
+			assert.equals("…", vim.trim(lines[10].text))
+			assert.equals(3, #dashboard.strip_lines("abcdefgh", stats, 6, 3))
+		end)
+
+		it("fits the width", function()
+			for _, line in ipairs(dashboard.strip_lines("ab", { count = 123456, new = 0, badge = 0, failing = 0, approved = 0 }, 4, 10)) do
+				assert.is_true(vim.fn.strdisplaywidth(line.text) <= 4)
+			end
+		end)
+	end)
+
 	describe("refresh", function()
 		it("shows the loading lines again and fetches again on R", function()
 			dashboard.open()
@@ -1038,6 +1247,7 @@ describe("dashboard", function()
 				separator("View").label,
 				"Fold the repo group",
 				"Fold the section",
+				"Fold the column",
 				"Toggle the preview",
 			}, labels(menus[1].items))
 			local checkout = vim.iter(menus[1].items):find(function(item)
@@ -1376,7 +1586,7 @@ describe("dashboard", function()
 
 	describe("layout", function()
 		it("narrows the floats when a PR buffer opens beside the dashboard", function()
-			require("prs.config").setup({ dashboard = { stack_below = 40 } })
+			require("prs.config").setup({ dashboard = { stack_below = 40, columns = { min_width = 10 } } })
 			dashboard.open()
 			answer_all()
 			local before = vim.api.nvim_win_get_width(state().wins.to_act)
@@ -2771,7 +2981,30 @@ describe("dashboard", function()
 			end
 			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
 			assert.is_nil(state().wins.drafts)
-			assert.is_truthy(collapsed_text("drafts"):find("▸ Drafts (4)", 1, true))
+		end)
+
+		it("hides the sections off view behind a +N hidden line, and moves to them", function()
+			helpers.setup({ dashboard = { stack_below = 200 } })
+			vim.o.lines = 30
+			load_crowded()
+			local text = {}
+			for id, label in pairs(state().labels) do
+				if vim.startswith(id, "hidden:") then
+					table.insert(text, vim.api.nvim_buf_get_lines(label.buf, 0, -1, false)[1])
+				end
+			end
+			assert.is_true(#text > 0)
+			assert.is_truthy(text[1]:find("hidden", 1, true))
+			local hidden = vim.tbl_filter(function(id)
+				return state().wins[id] == nil
+			end, { "waiting_review", "ready", "ci_failing", "drafts" })
+			assert.is_true(#hidden > 0)
+			local before = vim.api.nvim_get_current_win()
+			for _ = 1, 10 do
+				press("<C-j>")
+			end
+			assert.is_not.equals(before, vim.api.nvim_get_current_win())
+			assert.is_true(vim.api.nvim_win_is_valid(vim.api.nvim_get_current_win()))
 		end)
 
 		it("shows the dot of what changed in a folded section", function()

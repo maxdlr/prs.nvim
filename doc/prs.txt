@@ -79,6 +79,7 @@ The plugin sets no global keymap.
         scope = { orgs = {}, repos = {} },
         sections = {},
         stack_below = 120,
+        columns = { min_width = 50, folded_width = 6 },
         seen = true,
         copy_format = "url",
         refresh = 5,
@@ -131,20 +132,35 @@ dashboard.sections  Sections of your own, each one GitHub search. Replaced,
                     for older configs). `description` (optional) is
                     drawn under the title, cut to the width. `query` is
                     sent as it is: `is:pr` and the scope are NOT added,
-                    so write the whole search. `column` is "mine" or
-                    "others" (default "others"), `group` is "act", "wait"
-                    or "rest" (default "rest"). An invalid entry is
-                    reported and dropped. Any number of entries.
+                    so write the whole search. `column` is "mine",
+                    "others" (default "others") or any other non-empty
+                    text: a column of your own, titled with that exact
+                    text, shared by the sections of the same name. The
+                    columns go mine, others, then yours in the order they
+                    first appear here. `group` is "act", "wait" or
+                    "rest" (default "rest"), and orders the sections
+                    inside each column. An invalid entry is reported and
+                    dropped. Any number of entries.
                     See |prs-dashboard|. Example:
 >lua
                     { name = "Team", group = "wait",
                       description = "PRs of the team, not assigned to me",
                       query = "is:pr is:open repo:o/r -assignee:@me" }
 <
-dashboard.stack_below  Width of the dashboard window under which the two
-                    columns become one (My PRs, then Others' PRs).
+dashboard.stack_below  Width of the dashboard window under which the
+                    columns become one (My PRs, Others' PRs, then yours).
                     Default 120. It stays one column up to two more
-                    columns, so the layout does not flicker.
+                    columns, so the layout does not flicker. It also
+                    counts with `dashboard.columns.min_width`: the
+                    columns stack under the larger of the two widths.
+dashboard.columns   `{ min_width = 50, folded_width = 6 }`. The open
+                    columns share the width equally. `min_width`: least
+                    width of an open column; with N open columns the
+                    dashboard stacks under `min_width * N` (plus the
+                    strips of the folded columns). `folded_width`: width
+                    of the strip of a folded column. Both are whole
+                    numbers (from 10 and from 3); another value is
+                    reported and the default is used.
 dashboard.seen      `false`: no dot on the PRs that changed since you last
                     previewed or opened them, and no file written. The
                     file is `stdpath("state")/prs/dashboard_seen.json`.
@@ -475,24 +491,36 @@ last one still loads, is dropped.
 
 The header shows the scope at the left (the orgs and repos of
 `dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
-Under `dashboard.stack_below` columns, the two columns become one: My PRs
-first, then Others' PRs, each section as wide as the window. <C-j> and <C-k>
-follow the order on screen.
+Under `dashboard.stack_below` columns (or `dashboard.columns.min_width` per
+open column), the columns become one: My PRs, Others' PRs, then the columns of
+your own, each section as wide as the window. <C-j> and <C-k> follow the order
+on screen.
+
+`=` folds the column under the cursor (action `fold_column`, also in the menu
+under View). Side by side, it becomes a strip `dashboard.columns.folded_width`
+wide, and the other columns share its width. The strip shows a fold marker, the
+number of PRs, then when not zero `●n` (changed), `↩n` (comments waiting on
+you), the failing CI count and the approved count, and the name of the column
+one character a line while there is room. Stacked, the sections of the column
+go to one line each. The cursor goes to the nearest open column. The last open
+column does not fold. Moving into a folded column (<C-h> <C-l> <C-j> <C-k>)
+opens it again. Folds are not saved: everything is open at each launch.
 
 Nothing scrolls. When the sections do not all fit in the height of a column,
-the preview shrinks first, down to `dashboard.preview.min_height` rows. Then
-the sections not focused (the one the cursor is in is) fold into one line,
+the preview shrinks first, down to `dashboard.preview.min_height` rows. Then,
+in each column, the focused section (the one the cursor is in) opens in full,
+never cropped, and every other section is one line,
 `▸ Title (count)`, followed by `●n` (PRs that changed since you saw them)
-and `↩n` (comments waiting on you) when there are some. The focused section
-opens and takes the room left, and the other sections that fit open too.
-<C-h> <C-j> <C-k> <C-l> go to a folded section, which opens at once while the
-one you leave folds; each column keeps its own last section open. When
-everything fits, nothing folds. Under the least a column needs, the group
-titles go, then the last sections: make the window taller. A focused section
-taller than the window loses its repo headers, rules and description first;
-only then does it scroll, with `+N more` under the last row.
-With `dashboard.preview.hide_when_small`, the preview goes when the sections
-still do not fit.
+and `↩n` (comments waiting on you) when there are some; they stay on one line
+even when room is left. When the focused section and the lines do not fit, the
+group titles go, then the lines furthest from the focused section hide, each
+run of them behind a faint `+N hidden` line. <C-h> <C-j> <C-k> <C-l> go to a
+folded or hidden section, which opens at once while the one you leave folds;
+each column keeps its own last section open. A focused section taller than
+the column takes the whole column and ends with `+N more`: the hidden
+sections then have no line, but the keys still reach them. When everything
+fits, nothing folds. With `dashboard.preview.hide_when_small`, the preview
+goes when the sections still do not fit.
 
 Keys, local to the dashboard:
 
@@ -504,8 +532,9 @@ Keys, local to the dashboard:
                   Review    comments, re-request a review (your PRs, from
                             who already reviewed), check the branch out.
                   Airtable  open the record (when the PR links one).
-                  View      fold the repo group, fold the section, the
-                            description of a section, the preview.
+                  View      fold the repo group, fold the section, fold
+                            the column, the description of a section,
+                            the preview.
   K             Comments of the PR, in a float (see below).
   gb            Open the PR buffer in a split to the right of the
                 dashboard window, like `gb` in a PR buffer.
@@ -515,6 +544,8 @@ Keys, local to the dashboard:
   za            Fold or unfold the repo group under the cursor; on a
                 folded section, unfold it.
   go            Open the PR in the browser.
+  =             Fold the column under the cursor to a strip (see
+                above). Moving into a folded column opens it.
   P             Show or hide the preview, at any size. It stays so while
                 the dashboard lives.
   <C-h> <C-j> <C-k> <C-l>   Move between sections.
@@ -559,11 +590,12 @@ does not show it, the URL of the comment opens. q and <Esc> close the
 float. Every float of the dashboard (help, description, comments, the menu)
 gives back the window, the cursor and the mode it took over.
 
-Only `yy`, `gb`, `K`, `za` and `P` are default keys. The other actions of the
-menu have none: bind them with `dashboard.keys` (actions: view, split,
+Only `yy`, `gb`, `K`, `za`, `=` and `P` are default keys. The other actions
+of the menu have none: bind them with `dashboard.keys` (actions: view, split,
 browser, url, copy_section, checkout, rerequest, comments, description,
-fold_repo, fold_section, preview, airtable, airtable_copy; `yy`, `gb`, `K`,
-`za` and `P` run url, split, comments, fold_repo and preview) or map the
+fold_repo, fold_section, fold_column, preview, airtable, airtable_copy;
+`yy`, `gb`, `K`, `za`, `=` and `P` run url, split, comments, fold_repo,
+fold_column and preview) or map the
 `<Plug>(prs-dashboard-{action})` mappings, which act on the PR (or the
 section) under the cursor of a dashboard section (`preview` acts on the
 dashboard):

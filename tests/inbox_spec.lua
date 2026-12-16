@@ -645,6 +645,68 @@ describe("config dashboard.sections", function()
 		assert.equals("What for", built[1].description)
 	end)
 
+	it("accepts any non-empty column name, and rejects empty or non-string ones", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				sections = {
+					{ name = "A", query = "q", column = "bumps & ff cleans" },
+					{ name = "B", query = "q", column = 5 },
+					{ name = "C", query = "q", column = "   " },
+					{ name = "D", query = "q", column = "mine" },
+				},
+			},
+		})
+		restore()
+		assert.equals(2, #notified)
+		assert.same({ "bumps & ff cleans", "mine" }, vim.tbl_map(function(section)
+			return section.column
+		end, config.options.dashboard.sections))
+	end)
+
+	it("orders custom columns after mine and others, in config order, groups inside each", function()
+		config.setup({
+			dashboard = {
+				sections = {
+					{ name = "Z1", query = "q", column = "zed" },
+					{ name = "B1", query = "q", column = "bumps", group = "wait" },
+					{ name = "Z2", query = "q", column = "zed", group = "act" },
+					{ name = "B2", query = "q", column = "bumps", group = "act" },
+					{ name = "M", query = "q", column = "mine", group = "act" },
+				},
+			},
+		})
+		local order = vim.tbl_map(function(section)
+			return section.column .. ":" .. section.id
+		end, vim.tbl_filter(function(section)
+			return section.query
+		end, inbox.sections()))
+		assert.same({ "mine:custom_5", "zed:custom_3", "zed:custom_1", "bumps:custom_4", "bumps:custom_2" }, order)
+		local columns, last = {}, nil
+		for _, section in ipairs(inbox.sections()) do
+			if section.column ~= last then
+				table.insert(columns, section.column)
+				last = section.column
+			end
+		end
+		assert.same({ "mine", "others", "zed", "bumps" }, columns)
+	end)
+
+	it("validates dashboard.columns, and falls back to the defaults", function()
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { columns = { min_width = "wide", folded_width = 1 } } })
+		restore()
+		assert.equals(2, #notified)
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+		config.setup({ dashboard = { columns = { min_width = 60, folded_width = 8 } } })
+		assert.same({ min_width = 60, folded_width = 8 }, config.options.dashboard.columns)
+		local _, restore_again = helpers.capture_notifications()
+		config.setup({ dashboard = { columns = "no" } })
+		restore_again()
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+	end)
+
 	it("warns about and drops an invalid entry, keeps the valid ones", function()
 		local notified, restore = helpers.capture_notifications()
 		config.setup({
@@ -652,7 +714,7 @@ describe("config dashboard.sections", function()
 				sections = {
 					{ title = "", query = "is:pr" },
 					{ title = "T", query = "  " },
-					{ title = "T", query = "is:pr", column = "middle" },
+					{ title = "T", query = "is:pr", column = "" },
 					{ title = "T", query = "is:pr", group = "later" },
 					"nope",
 					{ title = "Good", query = "is:pr", column = "mine", group = "act" },

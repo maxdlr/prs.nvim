@@ -36,7 +36,7 @@ local notify = require("prs.notify").notify
 ---@field title string? Same as `name`, kept for older configs: used when there is no `name`
 ---@field description string? What the section is for: a line under its title, cut to the width; the whole text is in the PR menu
 ---@field query string A raw GitHub search, used as it is: neither `is:pr` nor the scope is added
----@field column 'mine'|'others'? default `others`
+---@field column string? `mine`, `others` (default), or the title of a column of your own: sections of one name share it
 ---@field group 'act'|'wait'|'rest'? default `rest`
 
 ---@class PrsDashboardIcons
@@ -51,6 +51,10 @@ local notify = require("prs.notify").notify
 ---@field min_height integer Rows the preview shrinks to, before a section is folded into one line
 ---@field hide_when_small boolean The preview goes when the sections still do not fit with it at `min_height`
 
+---@class PrsDashboardColumns
+---@field min_width integer Least width of an open column: under it the columns stack
+---@field folded_width integer Width of a folded column
+
 ---@class PrsDashboardConfig
 ---@field seen boolean Mark the PRs that changed since they were last previewed or opened
 ---@field copy_format 'url'|'markdown'|'title_url' What yy, visual y and the section copy put in the register
@@ -61,7 +65,8 @@ local notify = require("prs.notify").notify
 ---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
 ---@field scope PrsDashboardScope Where the dashboard looks
 ---@field sections PrsDashboardSectionConfig[] Sections of your own, after the built-in ones of their group
----@field stack_below integer Host width under which the two columns become one, My PRs first
+---@field stack_below integer Host width under which the columns become one, My PRs first
+---@field columns PrsDashboardColumns Width of the columns
 ---@field preview PrsDashboardPreview The preview under the sections
 
 ---@class PrsConfig
@@ -106,6 +111,7 @@ M.DASHBOARD_ACTIONS = {
 	"description",
 	"fold_repo",
 	"fold_section",
+	"fold_column",
 	"preview",
 	"airtable",
 	"airtable_copy",
@@ -127,6 +133,8 @@ M.DASHBOARD_BUILTINS = {
 	"mentioned",
 }
 M.DASHBOARD_COLUMNS = { "mine", "others" }
+M.DASHBOARD_COLUMNS_MIN_WIDTH = 10
+M.DASHBOARD_FOLDED_WIDTH_MIN = 3
 M.DASHBOARD_GROUPS = { "act", "wait", "rest" }
 
 ---@type PrsConfig
@@ -162,6 +170,7 @@ local defaults = {
 		scope = { orgs = {}, repos = {} },
 		sections = {},
 		stack_below = 120,
+		columns = { min_width = 50, folded_width = 6 },
 		seen = true,
 		copy_format = "url",
 		refresh = 5,
@@ -250,8 +259,8 @@ local function validate(options)
 			problem = "`description` must be a string"
 		elseif not filled(section.query) then
 			problem = "needs a `query`"
-		elseif column ~= nil and not vim.tbl_contains(M.DASHBOARD_COLUMNS, column) then
-			problem = string.format("column must be one of %s", table.concat(M.DASHBOARD_COLUMNS, ", "))
+		elseif column ~= nil and not filled(column) then
+			problem = "`column` must be a non-empty string"
 		elseif group ~= nil and not vim.tbl_contains(M.DASHBOARD_GROUPS, group) then
 			problem = string.format("group must be one of %s", table.concat(M.DASHBOARD_GROUPS, ", "))
 		end
@@ -335,6 +344,30 @@ local function validate(options)
 		)
 		options.dashboard.stack_below = 120
 	end
+
+	local widths = type(dashboard.columns) == "table" and dashboard.columns or {}
+	if dashboard.columns ~= nil and type(dashboard.columns) ~= "table" then
+		notify("Config Error", "dashboard.columns: not a table, using the defaults", vim.log.levels.WARN)
+	end
+	local function width_of(field, least)
+		local value = widths[field]
+		local default = defaults.dashboard.columns[field]
+		if value == nil then
+			return default
+		elseif type(value) ~= "number" or value < least or value ~= math.floor(value) then
+			notify(
+				"Config Error",
+				string.format("dashboard.columns.%s: %s is not a width from %d, using %d", field, tostring(value), least, default),
+				vim.log.levels.WARN
+			)
+			return default
+		end
+		return value
+	end
+	dashboard.columns = {
+		min_width = width_of("min_width", M.DASHBOARD_COLUMNS_MIN_WIDTH),
+		folded_width = width_of("folded_width", M.DASHBOARD_FOLDED_WIDTH_MIN),
+	}
 end
 
 ---@param opts PrsConfig?

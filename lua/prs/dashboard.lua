@@ -39,7 +39,8 @@ local AGE_WIDTH = 4
 local HINT = "R refresh · ? help "
 local AGE_STEP = "newer than a week"
 
----@type table<PrsInboxColumn, string>
+---The title of the built-in columns; a column of your own is titled with its name.
+---@type table<string, string>
 local COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
 ---@type table<PrsInboxGroup, string>
 local GROUP_TITLES = { act = "To do", wait = "Waiting", rest = "The rest" }
@@ -96,7 +97,7 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field previews table<string, PrsPullRequest>
 ---@field restore { url: string, section: string }? the row to go back to after a refresh
 ---@field preview_force boolean? `true`: the preview shows at any size, `false`: it is hidden (`P`); nil: it follows the room
----@field folds { sections: table<string, boolean>, repos: table<string, boolean> } what is folded: a section id, or a section id and a repo
+---@field folds { sections: table<string, boolean>, repos: table<string, boolean>, columns: table<string, boolean> } what is folded: a section id, a section id and a repo, or a column name; never saved
 ---@field badges table<string, integer> comments waiting on me, by PR url
 ---@field discussions table<string, { updated_at: string, discussion: PrsDiscussion }> what `K` fetched, by PR, until the PR changes or `R`
 ---@field pending table<string, boolean> the requests of the last refresh not answered yet
@@ -942,7 +943,7 @@ local function place_labels(view, labels)
 		local text, hl = " " .. label.text, "PrsDashboardColumn"
 		if label.kind == "collapsed" then
 			text, hl = label.text .. (label.note or ""), "PrsDashboardGroup"
-		elseif label.kind == "empty" then
+		elseif label.kind == "empty" or label.kind == "hidden" then
 			hl = "PrsDashboardGroup"
 		elseif label.kind == "group" then
 			text = text .. " " .. string.rep("─", math.max(0, label.width - vim.fn.strdisplaywidth(text) - 1))
@@ -956,7 +957,59 @@ local function place_labels(view, labels)
 		end
 	end
 	for _, id in ipairs(vim.tbl_keys(view.labels)) do
-		if not keep[id] then
+		if not keep[id] and not vim.startswith(id, "strip:") then
+			remove_label(view, id)
+		end
+	end
+end
+
+---The strips of the folded columns: floats on the rows of the columns that nobody can enter.
+---They live in `view.labels`, under `strip:<name>`.
+---@param view PrsDashboardView
+---@param strips PrsStrip[]
+---@param stats_of fun(name: string): PrsColumnStats
+local function place_strips(view, strips, stats_of)
+	local keep = {}
+	for _, strip in ipairs(strips) do
+		local id = "strip:" .. strip.name
+		keep[id] = true
+		local open_config = {
+			relative = "win",
+			win = view.host_win,
+			row = strip.row,
+			col = strip.col,
+			width = math.max(1, strip.width),
+			height = math.max(1, strip.height),
+			zindex = M.ZINDEX,
+		}
+		local entry = view.labels[id]
+		if not (entry and vim.api.nvim_win_is_valid(entry.win)) then
+			remove_label(view, id)
+			local buf = scratch()
+			local win = vim.api.nvim_open_win(
+				buf,
+				false,
+				vim.tbl_extend("force", open_config, { style = "minimal", focusable = false })
+			)
+			window_options(win, { winhighlight = "NormalFloat:Normal" })
+			entry = { win = win, buf = buf }
+			view.labels[id] = entry
+		else
+			vim.api.nvim_win_set_config(entry.win, open_config)
+		end
+		local lines = M.strip_lines(strip.name, stats_of(strip.name), strip.width, strip.height)
+		set_lines(entry.buf, vim.tbl_map(function(line)
+			return line.text
+		end, lines))
+		vim.api.nvim_buf_clear_namespace(entry.buf, NS, 0, -1)
+		for row, line in ipairs(lines) do
+			if line.text ~= "" then
+				vim.api.nvim_buf_set_extmark(entry.buf, NS, row - 1, 0, { end_col = #line.text, hl_group = line.hl })
+			end
+		end
+	end
+	for _, id in ipairs(vim.tbl_keys(view.labels)) do
+		if vim.startswith(id, "strip:") and not keep[id] then
 			remove_label(view, id)
 		end
 	end
@@ -1106,6 +1159,106 @@ local function collapsed_line(id)
 	return text, #parts > 0 and ("  " .. table.concat(parts, " ")) or nil
 end
 
+---@class PrsColumnStats
+---@field count integer PRs of the column, each once
+---@field new integer changed since last seen
+---@field badge integer comments waiting on me
+---@field failing integer CI failing
+---@field approved integer
+
+---@param name string
+---@param sections PrsInboxSection[]
+---@return PrsColumnStats
+local function column_stats(name, sections)
+	local stats, counted = { count = 0, new = 0, badge = 0, failing = 0, approved = 0 }, {}
+	local track = config.options.dashboard.seen
+	for _, section in ipairs(sections) do
+		if section.column == name and section_status(section.id) == "ok" then
+			for _, pr in ipairs(section_prs(section.id)) do
+				if not counted[pr.url] then
+					counted[pr.url] = true
+					stats.count = stats.count + 1
+					stats.new = stats.new + ((track and seen.is_unseen(pr)) and 1 or 0)
+					stats.badge = stats.badge + badge_of(pr)
+					stats.failing = stats.failing + (pr.ci == "failure" and 1 or 0)
+					stats.approved = stats.approved + (review_key(pr) == "approved" and 1 or 0)
+				end
+			end
+		end
+	end
+	return stats
+end
+
+---What a folded column shows, a line each: a fold marker, the number of PRs, the cues that are not
+---zero, then the name one character a line while there is room.
+---@param name string
+---@param stats PrsColumnStats
+---@param width integer
+---@param height integer
+---@return { text: string, hl: string }[]
+function M.strip_lines(name, stats, width, height)
+	local lines = {}
+	local function add(text, hl)
+		table.insert(lines, { text = " " .. fit(text, math.max(1, width - 1)), hl = hl })
+	end
+	add(config.options.dashboard.ascii and ">" or "▸", "PrsDashboardGroup")
+	add(tostring(stats.count), "PrsDashboardColumn")
+	if stats.new > 0 then
+		add(icon("new") .. stats.new, "PrsDashboardNew")
+	end
+	if stats.badge > 0 then
+		add(icon("badge") .. stats.badge, "DiagnosticInfo")
+	end
+	if stats.failing > 0 then
+		add(icon("ci", "failure") .. stats.failing, style.CHECKS.failure.hl)
+	end
+	if stats.approved > 0 then
+		add(icon("review", "approved") .. stats.approved, REVIEW_HL.approved)
+	end
+	local room = height - #lines - 1
+	if room > 0 then
+		table.insert(lines, { text = "", hl = "PrsDashboardGroup" })
+		local chars = {}
+		for i = 0, vim.fn.strchars(name) - 1 do
+			local char = vim.fn.strcharpart(name, i, 1)
+			if vim.trim(char) ~= "" then
+				table.insert(chars, char)
+			end
+		end
+		for i = 1, math.min(room, #chars) do
+			local last = i == room and #chars > room
+			add(last and "…" or chars[i], "PrsDashboardColumn")
+		end
+	end
+	while #lines > height do
+		table.remove(lines)
+	end
+	return lines
+end
+
+---The columns of the sections, in order: `mine`, `others`, then the others by first appearance.
+---@param sections PrsInboxSection[]
+---@return string[]
+local function column_order(sections)
+	local present, order = {}, {}
+	for _, section in ipairs(sections) do
+		present[section.column] = true
+	end
+	for _, name in ipairs({ "mine", "others" }) do
+		if present[name] then
+			table.insert(order, name)
+			present[name] = nil
+		end
+	end
+	for _, section in ipairs(sections) do
+		if present[section.column] then
+			table.insert(order, section.column)
+			present[section.column] = nil
+		end
+	end
+	return order
+end
+
 ---The sections that open first when a column cannot hold them all: the one the cursor is in (or is
 ---going to), else the last one visited, and the last one of each column.
 ---@param view PrsDashboardView
@@ -1122,13 +1275,65 @@ local function focus_of(view, sections)
 		view.column_focus[column[first]] = first
 	end
 	local focus = { first }
-	for _, name in ipairs({ "mine", "others" }) do
+	for _, name in ipairs(column_order(sections)) do
 		local id = view.column_focus[name]
 		if id and id ~= first then
 			table.insert(focus, id)
 		end
 	end
 	return focus
+end
+
+---@return string[] the folded columns, sorted
+local function folded_names()
+	local names = vim.tbl_keys(model.folds.columns)
+	table.sort(names)
+	return names
+end
+
+---Where the focus goes when the section it was in is gone because its column folded: a section of
+---the nearest open column (the one before first), the last one the cursor was in if it is open.
+---@param view PrsDashboardView
+---@param sections PrsInboxSection[]
+---@param geometry PrsGeometry
+---@param placed table<string, boolean> the sections that have a float
+---@param current integer the window that lost its section
+---@return string?
+local function nearest_open_section(view, sections, geometry, placed, current)
+	local own, column_of = nil, {}
+	for _, section in ipairs(sections) do
+		column_of[section.id] = section.column
+		if view.wins[section.id] == current then
+			own = section.column
+		end
+	end
+	local at
+	for i, column in ipairs(geometry.columns) do
+		if column.name == own then
+			at = i
+		end
+	end
+	local function open_in(name)
+		local remembered = view.column_focus[name]
+		if remembered and placed[remembered] and column_of[remembered] == name then
+			return remembered
+		end
+		for _, section in ipairs(sections) do
+			if section.column == name and placed[section.id] then
+				return section.id
+			end
+		end
+	end
+	for distance = 0, #geometry.columns do
+		for _, i in ipairs({ (at or 0) - distance, (at or 0) + distance }) do
+			local column = geometry.columns[i]
+			local id = column and not column.folded and open_in(column.name)
+			if id then
+				return id
+			end
+		end
+	end
+	return geometry.sections[1] and geometry.sections[1].id
 end
 
 ---Lays the floats of one rendering out again from the data and the host window's size.
@@ -1143,25 +1348,32 @@ local function render_view(view, force)
 	local focus = focus_of(view, sections)
 	local preview = config.options.dashboard.preview
 	local stamp = string.format(
-		"%d:%d:%d:%s:%s:%d:%s",
+		"%d:%d:%d:%s:%s:%d:%s:%s",
 		width,
 		height,
 		model.version,
 		table.concat(focus, ","),
 		tostring(model.preview_force),
 		preview.min_height,
-		tostring(preview.hide_when_small)
+		tostring(preview.hide_when_small),
+		table.concat(folded_names(), ",")
 	)
 	if view.stamp == stamp and not force then
 		return
 	end
 	view.stamp = stamp
 	local current = vim.api.nvim_get_current_win()
-	local columns = { mine = {}, others = {} }
+	local order = column_order(sections)
+	local by_name, columns = {}, {}
+	for _, name in ipairs(order) do
+		by_name[name] = { name = name, slots = {}, folded = model.folds.columns[name] or nil }
+		table.insert(columns, by_name[name])
+	end
 	local last_group = {}
-	local counted = { mine = 0, others = 0 }
+	local counted = {}
 	for _, section in ipairs(sections) do
-		local column = columns[section.column]
+		local column = by_name[section.column].slots
+		counted[section.column] = counted[section.column] or 0
 		local status = section_status(section.id)
 		if status == "ok" and #section_prs(section.id) == 0 then
 			table.insert(column, { id = section.id, wanted = 1, empty = string.format("%s (0)", section.title) })
@@ -1172,7 +1384,7 @@ local function render_view(view, force)
 			end
 			local slot = { id = section.id, wanted = rows + 2 }
 			slot.collapsed_text, slot.collapsed_note = collapsed_line(section.id)
-			slot.column_title = counted[section.column] == 0 and COLUMN_TITLES[section.column] or nil
+			slot.column_title = counted[section.column] == 0 and (COLUMN_TITLES[section.column] or section.column) or nil
 			counted[section.column] = counted[section.column] + 1
 			if last_group[section.column] ~= section.group then
 				slot.group_title = (not section.query) and GROUP_TITLES[section.group] or nil
@@ -1183,6 +1395,8 @@ local function render_view(view, force)
 	end
 	local geometry = layout.compute(width, height, columns, {
 		stack_below = config.options.dashboard.stack_below,
+		min_width = config.options.dashboard.columns.min_width,
+		folded_width = config.options.dashboard.columns.folded_width,
 		stacked = view.stacked,
 		focus = focus,
 		preview = {
@@ -1202,7 +1416,10 @@ local function render_view(view, force)
 		place_section(view, rect.id, rect)
 	end
 	view.rects = geometry.sections
-	view.nav = vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed)
+	view.nav = vim.list_extend(
+		vim.list_extend(vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed), geometry.hidden),
+		geometry.strips
+	)
 	local want = view.want_focus and section_win(view, view.want_focus)
 	view.want_focus = nil
 	for _, section in ipairs(sections) do
@@ -1212,8 +1429,11 @@ local function render_view(view, force)
 	end
 	if want then
 		vim.api.nvim_set_current_win(want)
-	elseif focus_lost and geometry.sections[1] then
-		vim.api.nvim_set_current_win(view.wins[geometry.sections[1].id])
+	elseif focus_lost then
+		local id = nearest_open_section(view, sections, geometry, placed, current)
+		if id then
+			vim.api.nvim_set_current_win(view.wins[id])
+		end
 	end
 	for _, section in ipairs(sections) do
 		if not placed[section.id] and view.wins[section.id] then
@@ -1221,6 +1441,9 @@ local function render_view(view, force)
 		end
 	end
 	place_labels(view, geometry.labels)
+	place_strips(view, geometry.strips, function(name)
+		return column_stats(name, sections)
+	end)
 	if geometry.preview then
 		place_preview(view, geometry.preview)
 	else
@@ -1377,6 +1600,32 @@ local function window_move(direction)
 	vim.cmd.wincmd(direction)
 end
 
+---Moving into a folded column opens it: forgets its fold and says which section to enter.
+---@param target string a section id, or `column:<name>` for a strip
+---@return string? id the section to focus, nil when the target is not in a folded column
+local function unfold_target(target)
+	local sections = inbox.sections()
+	local name = target:match("^column:(.+)$")
+	local strip = name ~= nil
+	for _, section in ipairs(sections) do
+		if section.id == target then
+			name = section.column
+		end
+	end
+	if not (name and model.folds.columns[name]) then
+		return nil
+	end
+	model.folds.columns[name] = nil
+	if not strip then
+		return target
+	end
+	for _, section in ipairs(sections) do
+		if section.column == name then
+			return section.id
+		end
+	end
+end
+
 ---Between sections; past the edge of the dashboard, on to the window beside it.
 ---@param direction PrsDirection
 function M.move(direction)
@@ -1385,6 +1634,14 @@ function M.move(direction)
 		return
 	end
 	local target = layout.neighbor(#view.nav > 0 and view.nav or view.rects, id, direction)
+	local folded = target and unfold_target(target)
+	if folded then
+		view.want_focus = folded
+		model.version = model.version + 1
+		render_view(view, true)
+		view.want_focus = nil
+		return
+	end
 	if target and section_win(view, target) then
 		vim.api.nvim_set_current_win(view.wins[target])
 		return
@@ -1579,6 +1836,36 @@ end
 local function fold_section(id)
 	model.folds.sections[id] = not model.folds.sections[id] or nil
 	redraw_fold(id)
+end
+
+---Folds the column of a section to a strip (side by side) or to one line a section (stacked), or
+---opens it again. The last open column does not fold.
+---@param id string a section of the column
+local function fold_column(id)
+	local sections = inbox.sections()
+	local name
+	for _, section in ipairs(sections) do
+		if section.id == id then
+			name = section.column
+		end
+	end
+	if not name then
+		return
+	end
+	local folds = model.folds.columns
+	if not folds[name] then
+		local open = 0
+		for _, other in ipairs(column_order(sections)) do
+			open = open + (folds[other] and 0 or 1)
+		end
+		if open <= 1 then
+			notify.notify("Last Column", "the last open column does not fold", vim.log.levels.INFO)
+			return
+		end
+	end
+	folds[name] = not folds[name] or nil
+	model.version = model.version + 1
+	render()
 end
 
 ---The repo group under the cursor; on a folded section, unfolds the section.
@@ -1792,6 +2079,16 @@ M.ACTIONS.fold_section = {
 	end,
 }
 
+M.ACTIONS.fold_column = {
+	icon = style.ICONS.columns,
+	label = "Fold the column",
+	color = "muted",
+	section = true,
+	run = function(_, _, id)
+		fold_column(id)
+	end,
+}
+
 ---The comments of a PR in a float: a loading line first, then the lists. <CR> on an entry goes to
 ---that comment in the PR buffer (the PR buffer's own cursor jump), or opens its URL when the buffer
 ---does not show it.
@@ -1850,7 +2147,7 @@ M.MENU = {
 	{ name = "Copy", ids = { "url", "copy_section", "airtable_copy" } },
 	{ name = "Review", ids = { "comments", "rerequest", "checkout" } },
 	{ name = "Airtable", ids = { "airtable" } },
-	{ name = "View", ids = { "fold_repo", "fold_section", "description", "preview" } },
+	{ name = "View", ids = { "fold_repo", "fold_section", "fold_column", "description", "preview" } },
 }
 
 ---@param pr PrsInboxPr
@@ -1956,6 +2253,7 @@ local HELP = {
 	" yy              copy the PR (see dashboard.copy_format)",
 	" y (visual)      copy the selected PRs, one a line",
 	" za              fold the repo group, or unfold the section",
+	" =               fold the column, or open it by moving into it",
 	" P               show or hide the preview",
 	" go              open the PR in the browser",
 	" <C-h/j/k/l>     move between sections",
@@ -1999,6 +2297,9 @@ function set_section_keymaps(buf)
 	map("za", function()
 		M.run("fold_repo")
 	end, "Fold the repo group")
+	map("=", function()
+		M.run("fold_column")
+	end, "Fold the column")
 	map("P", function()
 		M.run("preview")
 	end, "Toggle the preview")
@@ -2440,7 +2741,7 @@ local function create_model()
 		sections = inbox.classify({}, ""),
 		generation = 0,
 		previews = {},
-		folds = { sections = {}, repos = {} },
+		folds = { sections = {}, repos = {}, columns = {} },
 		seen_fresh = seen.is_fresh(),
 		badges = {},
 		discussions = {},
