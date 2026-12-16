@@ -294,6 +294,111 @@ describe("PR buffer", function()
 		end)
 	end)
 
+	describe("on a short reference", function()
+		local fetched, original
+
+		before_each(function()
+			fetched = {}
+			original = pr_api.fetch
+			pr_api.fetch = function(repo, number, callback)
+				table.insert(fetched, repo .. "#" .. number)
+				return original(repo, number, callback)
+			end
+		end)
+
+		after_each(function()
+			pr_api.fetch = original
+		end)
+
+		local function keys(str)
+			vim.api.nvim_feedkeys(str, "xt", false)
+		end
+
+		---@param token string the text of the body to put the cursor on, at `offset` bytes in
+		---@param offset integer?
+		local function on(token, offset)
+			local body = "Part of #9, then other/lib#4 and acme/api#3, see https://github.com/owner/repo/pull/8 ok"
+			local session = open(helpers.pr({ body = body }))
+			local lines = vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)
+			local row = helpers.find_row(lines, token)
+			local col = lines[row + 1]:find(token, 1, true) - 1 + (offset or 0)
+			vim.api.nvim_win_set_cursor(0, { row + 1, col })
+			fetched = {}
+		end
+
+		it("gb opens #9 as a PR of the repo of the buffer, in a split", function()
+			on("#9")
+			local from = vim.api.nvim_get_current_win()
+			keys("gb")
+			helpers.wait_for(function()
+				return #fetched == 1
+			end)
+			assert.same({ "owner/repo#9" }, fetched)
+			assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+			assert.is_true(vim.fn.win_screenpos(0)[2] > vim.fn.win_screenpos(from)[2])
+		end)
+
+		it("gb opens other/lib#4 of another repo, from any byte of it", function()
+			on("other/lib#4", 8)
+			keys("gb")
+			helpers.wait_for(function()
+				return #fetched == 1
+			end)
+			assert.same({ "other/lib#4" }, fetched)
+		end)
+
+		it("gb opens acme/api#3, written in full", function()
+			on("acme/api#3")
+			keys("gb")
+			helpers.wait_for(function()
+				return #fetched == 1
+			end)
+			assert.same({ "acme/api#3" }, fetched)
+		end)
+
+		it("gb still opens a URL, and gB opens #9 in the same window", function()
+			on("pull/8")
+			keys("gb")
+			helpers.wait_for(function()
+				return #fetched == 1
+			end)
+			assert.same({ "owner/repo#8" }, fetched)
+			vim.cmd("silent! only")
+			on("#9")
+			local from = vim.api.nvim_get_current_win()
+			keys("gB")
+			helpers.wait_for(function()
+				return #fetched == 1
+			end)
+			assert.same({ "owner/repo#9" }, fetched)
+			assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
+			assert.equals(from, vim.api.nvim_get_current_win())
+		end)
+
+		it("says so between two references", function()
+			on("then", 1)
+			keys("gb")
+			assert.same({}, fetched)
+			assert.equals("no PR link under cursor", notified[#notified].message)
+		end)
+	end)
+
+	describe("the linked PRs", function()
+		local function labels(session)
+			return vim.tbl_map(function(item)
+				return item.label
+			end, require("prs.actions").items(session))
+		end
+
+		it("are offered in the menu when the description names some", function()
+			assert.is_true(vim.tbl_contains(labels(open(helpers.pr({ body = "after #4" }))), "Open linked PRs"))
+		end)
+
+		it("are not offered when it names none", function()
+			assert.is_false(vim.tbl_contains(labels(open(helpers.pr({ body = "nothing" }))), "Open linked PRs"))
+		end)
+	end)
+
 	it("keeps the cursor on the comment it was on when a refresh adds lines above it", function()
 		local session = open()
 		local lines = vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)

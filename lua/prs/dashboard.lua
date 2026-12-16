@@ -7,8 +7,12 @@ local honcho = require("honcho")
 local hover = require("prs.hover")
 local inbox = require("prs.inbox")
 local layout = require("prs.dashboard_layout")
+local linked = require("prs.linked")
+local links = require("prs.links")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
+local queue = require("prs.queue")
+local ratelimit = require("prs.ratelimit")
 local seen = require("prs.seen")
 local style = require("prs.style")
 local ui = require("prs.ui")
@@ -23,10 +27,8 @@ M.ZINDEX = 20
 M.PREVIEW_DELAY_MS = 150
 ---Time between two looks at the age of the data.
 M.TICK_MS = 30000
----Age of the data past which getting the focus back refreshes it.
-M.FOCUS_REFRESH_SECONDS = 60
----A refresh asked again this soon, while the last one still loads, is dropped.
-M.REFRESH_DEBOUNCE_MS = 1000
+---A refresh asked while the last one still loads is dropped, until the last one is this old.
+M.REFRESH_DEBOUNCE_MS = 60000
 
 local NS = vim.api.nvim_create_namespace("prs_dashboard")
 local PREVIEW_NS = vim.api.nvim_create_namespace("prs_dashboard_preview")
@@ -99,6 +101,7 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field preview_force boolean? `true`: the preview shows at any size, `false`: it is hidden (`P`); nil: it follows the room
 ---@field folds { sections: table<string, boolean>, repos: table<string, boolean>, columns: table<string, boolean> } what is folded: a section id, a section id and a repo, or a column name; never saved
 ---@field badges table<string, integer> comments waiting on me, by PR url
+---@field links { version: integer, index: PrsLinkIndex }? the links of the PRs held, for the `version` of the data
 ---@field discussions table<string, { updated_at: string, discussion: PrsDiscussion }> what `K` fetched, by PR, until the PR changes or `R`
 ---@field pending table<string, boolean> the requests of the last refresh not answered yet
 ---@field silent boolean? the last refresh keeps what is shown
@@ -158,6 +161,7 @@ local UNICODE_ICONS = {
 	badge = "↩",
 	warn = "⚠",
 	airtable = "▦",
+	linked = "⇄",
 }
 local ASCII_ICONS = {
 	ci = { success = "+", failure = "x", pending = "~" },
@@ -166,11 +170,12 @@ local ASCII_ICONS = {
 	badge = "!",
 	warn = "!",
 	airtable = "@",
+	linked = "&",
 }
 local REVIEW_HL = { approved = "DiagnosticOk", changes = "DiagnosticError", required = "DiagnosticWarn" }
 
 ---The icon of a row: the one of `dashboard.icons`, else the default (ASCII with `dashboard.ascii`).
----@param group 'ci'|'review'|'new'|'badge'|'warn'|'airtable'
+---@param group 'ci'|'review'|'new'|'badge'|'warn'|'airtable'|'linked'
 ---@param key string? the state, for `ci` and `review`
 ---@return string
 local function icon(group, key)
@@ -219,6 +224,7 @@ end
 ---@field blocked boolean? a child: its parent is still open
 ---@field warn boolean? approved while its parent is not
 ---@field airtable boolean? the description links an Airtable record; nil: no column (no airtable.nvim)
+---@field linked boolean? a PR is linked with this one; nil: no column (no row of the section has one)
 
 ---The title (the repo is in the header above its PRs, the number in the preview), the author of
 ---a PR of someone else and its place in a stack, then the dot of a change, the CI state, the
@@ -249,6 +255,10 @@ function M.format_row(pr, width, now, opts)
 	if opts.airtable ~= nil then
 		local mark = opts.airtable and icon("airtable") or ""
 		table.insert(right_parts, 6, { pad_right(mark, vim.fn.strdisplaywidth(icon("airtable"))), "PrsDashboardAirtable" })
+	end
+	if opts.linked ~= nil then
+		local mark = opts.linked and icon("linked") or ""
+		table.insert(right_parts, #right_parts, { pad_right(mark, vim.fn.strdisplaywidth(icon("linked"))), "PrsDashboardLinked" })
 	end
 	local right, right_spans = "", {}
 	for _, part in ipairs(right_parts) do
@@ -517,6 +527,7 @@ local function define_highlights()
 	vim.api.nvim_set_hl(0, "PrsDashboardWarn", { link = "DiagnosticWarn", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardNew", { link = "DiagnosticInfo", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardAirtable", { link = "Special", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardLinked", { link = "Identifier", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorder", { link = "Title", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorderActive", { link = "FloatBorder", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
@@ -625,6 +636,26 @@ local function known_prs()
 	return all
 end
 
+---The PRs the dashboard holds, for the PR buffers that look for the ones linked with theirs.
+---@return PrsInboxPr[] none while the dashboard is not open
+function M.known()
+	return is_open() and known_prs() or {}
+end
+
+---@return PrsLinkIndex
+local function link_index()
+	if not model.links or model.links.version ~= model.version then
+		model.links = { version = model.version, index = links.index(known_prs()) }
+	end
+	return model.links.index
+end
+
+---@param pr PrsInboxPr
+---@return PrsLink[]
+local function links_of(pr)
+	return links.of(link_index(), pr)
+end
+
 ---@param id string
 ---@param repo string
 ---@return string
@@ -717,6 +748,13 @@ local function section_content(id, inner, height)
 	local track = config.options.dashboard.seen
 	local has_airtable = airtable.api() ~= nil
 	local lines, rows = {}, {}
+	local marked, any_linked = {}, false
+	for i, pr in ipairs(ordered) do
+		if not (entries[i].folded or entries[i].context) then
+			marked[i] = vim.iter(links_of(pr)):any(links.is_sure)
+			any_linked = any_linked or marked[i]
+		end
+	end
 	for i, pr in ipairs(ordered) do
 		local entry = entries[i]
 		if entry.folded then
@@ -734,6 +772,7 @@ local function section_content(id, inner, height)
 				blocked = entry.parent ~= nil,
 				warn = entry.parent ~= nil and inbox.decision(pr) == "APPROVED" and inbox.decision(entry.parent) ~= "APPROVED",
 				airtable = has_airtable and #airtable.links(pr.body) > 0 or nil,
+				linked = any_linked and (marked[i] or false) or nil,
 			})
 		end
 		lines[i] = rows[i].text
@@ -1095,7 +1134,9 @@ function update_preview(view)
 	end
 	set_preview(view, { "Loading " .. key .. "…" })
 	local generation = model.generation
-	pr_api.fetch(pr.repo, pr.number, function(full, err)
+	queue.extra(function(cb)
+		pr_api.fetch(pr.repo, pr.number, cb)
+	end, function(full, err)
 		if
 			not model
 			or model.views[view.host_win] ~= view
@@ -1111,6 +1152,8 @@ function update_preview(view)
 		end
 		model.previews[key] = full
 		set_preview(view, hover.preview_layout(full))
+	end, function()
+		return model ~= nil and model.generation == generation and view.preview_key == key
 	end)
 end
 
@@ -1137,6 +1180,9 @@ local function render_header()
 	local chunks = { { status .. " · ", "Title" } }
 	if model.updated_at then
 		table.insert(chunks, { "updated " .. M.ago_text(os.time() - model.updated_at) .. " · ", "Comment" })
+	end
+	if ratelimit.active() then
+		table.insert(chunks, { ratelimit.text() .. " · ", "Comment" })
 	end
 	table.insert(chunks, { HINT, "Comment" })
 	set_lines(model.buf, { left })
@@ -1567,11 +1613,16 @@ function M.refresh(opts)
 	if not is_open() then
 		return
 	end
-	local silent = type(opts) == "table" and opts.silent == true
 	local now = vim.uv.now()
 	if next(model.pending) ~= nil and model.refreshed_at and now - model.refreshed_at < M.REFRESH_DEBOUNCE_MS then
 		return
 	end
+	if model.cancel then
+		model.cancel()
+		model.cancel = nil
+	end
+	---A forced try while rate limited must not wipe what is shown if it fails.
+	local silent = (type(opts) == "table" and opts.silent == true) or ratelimit.active()
 	model.refreshed_at = now
 	model.generation = model.generation + 1
 	local generation = model.generation
@@ -1593,9 +1644,15 @@ function M.refresh(opts)
 		end
 		render()
 	end
-	inbox.fetch(function(request, sources, viewer, err)
+	model.cancel = inbox.fetch(function(request, sources, viewer, err)
 		on_request(request, generation, sources, viewer, err)
 	end)
+end
+
+---Automatic refreshes (timer, focus) wait while rate limited; `R` does not.
+---@return boolean
+local function can_auto_refresh()
+	return model ~= nil and next(model.pending) == nil and not ratelimit.paused()
 end
 
 ---Runs `fn` as if from the host window: window commands, jumps and splits then act on the
@@ -1730,6 +1787,25 @@ local function rerequest(pr, login)
 		end
 		notify.notify("Review", string.format("re-requested from @%s on %s", login, pr_key(pr)), vim.log.levels.INFO)
 	end)
+end
+
+---@param pr PrsInboxPr
+---@return 'hidden'|'disabled'|'ok'
+local function approve_state(pr)
+	local review
+	for _, r in ipairs(pr.reviews or {}) do
+		if r.login and is_me(r.login) then
+			review = r
+		end
+	end
+	return pr_api.approve_state({
+		viewer = model and model.viewer,
+		author = pr.author,
+		state = "OPEN",
+		is_draft = pr.is_draft,
+		head_oid = pr.head_oid,
+		review = review,
+	})
 end
 
 ---@param text string
@@ -1919,6 +1995,59 @@ local function fold_repo(view, id)
 	end
 end
 
+---Puts the cursor on the row of a PR the dashboard holds, opening what hides it: the folded column,
+---section and repo group, and the section an accordion keeps on one line. The first section that
+---holds it, in the order of the dashboard, wins.
+---@param view PrsDashboardView
+---@param target PrsInboxPr
+---@return boolean found false when no section shows the PR (or has room for it)
+local function reveal(view, target)
+	local id, column
+	for _, section in ipairs(inbox.sections()) do
+		if not id and section_status(section.id) == "ok" then
+			for _, pr in ipairs(section_prs(section.id)) do
+				if pr.url == target.url then
+					id, column = section.id, section.column
+					break
+				end
+			end
+		end
+	end
+	if not id then
+		return false
+	end
+	local folds, repo_key = model.folds, repo_fold_key(id, target.repo)
+	if folds.sections[id] or folds.repos[repo_key] or folds.columns[column] then
+		folds.sections[id], folds.repos[repo_key], folds.columns[column] = nil, nil, nil
+		model.version = model.version + 1
+	end
+	view.want_focus = id
+	render_view(view, true)
+	view.want_focus = nil
+	local win = section_win(view, id)
+	if not win then
+		return false
+	end
+	for row, pr in ipairs(view.shown[id] or {}) do
+		if pr.url == target.url and not pr.context then
+			vim.api.nvim_set_current_win(win)
+			vim.api.nvim_win_set_cursor(win, { row, 0 })
+			return true
+		end
+	end
+	return false
+end
+
+---The row of a linked PR when the dashboard shows it, else its PR buffer in a split to the right.
+---@param view PrsDashboardView
+---@param link PrsLink
+local function go_to(view, link)
+	if link.pr and reveal(view, link.pr) then
+		return
+	end
+	require("prs.view").open(link.repo, link.number, { win = view.host_win, split = true })
+end
+
 ---Shows or hides the preview of this dashboard, whatever the size of the window.
 ---@param view PrsDashboardView
 local function toggle_preview(view)
@@ -1933,6 +2062,7 @@ end
 ---@field color string
 ---@field desc (fun(pr: PrsInboxPr): string?)|string?
 ---@field enabled (fun(pr: PrsInboxPr): boolean)?
+---@field disabled (fun(pr: PrsInboxPr): string?)? the reason the row is shown but can't run
 ---@field section boolean? acts on the section under the cursor, with or without a PR on the row
 ---@field global boolean? acts on the dashboard: no PR or section needed under the cursor
 ---@field run fun(pr: PrsInboxPr?, view: PrsDashboardView, section: string?)
@@ -2032,6 +2162,30 @@ M.ACTIONS = {
 			end
 		end,
 	},
+	approve = {
+		icon = style.ICONS.approve,
+		label = "Approve",
+		color = "success",
+		enabled = function(pr)
+			return approve_state(pr) ~= "hidden"
+		end,
+		disabled = function(pr)
+			return approve_state(pr) == "disabled" and pr_api.APPROVED_REASON or nil
+		end,
+		run = function(pr)
+			if approve_state(pr) ~= "ok" then
+				notify.notify("Approve", pr_api.APPROVED_REASON, vim.log.levels.INFO)
+				return
+			end
+			require("prs.actions").approve({ repo = pr.repo, number = pr.number, title = pr.title }, function()
+				local session = require("prs.view").session_of(pr.repo, pr.number)
+				if session then
+					require("prs.view").refresh(session, { quiet = true })
+				end
+				M.refresh({ silent = true })
+			end)
+		end,
+	},
 	comments = {
 		icon = style.ICONS.reply,
 		label = "Comments",
@@ -2084,6 +2238,52 @@ M.ACTIONS.airtable_copy = {
 	end,
 	run = function(pr)
 		airtable.copy_for_airtable(pr.url)
+	end,
+}
+---@param pr PrsInboxPr
+---@return string
+local function links_desc(pr)
+	local count = #links_of(pr)
+	return count == 1 and "1 link" or string.format("%d links", count)
+end
+
+M.ACTIONS.linked = {
+	icon = style.ICONS.link,
+	label = "Open linked PRs",
+	color = "accent",
+	desc = links_desc,
+	enabled = function(pr)
+		return #links_of(pr) > 0
+	end,
+	run = function(pr, view)
+		linked.choose(links_of(pr), {
+			repo = pr.repo,
+			title = "Linked with " .. pr_key(pr),
+			on_pick = function(link)
+				if link.pr then
+					mark_seen(link.pr)
+				end
+				require("prs.view").open(link.repo, link.number, { win = view.host_win, split = true })
+			end,
+		})
+	end,
+}
+M.ACTIONS.goto_linked = {
+	icon = style.ICONS.pr,
+	label = "Go to a linked PR",
+	color = "accent",
+	desc = "its row, or a split when it is not here",
+	enabled = function(pr)
+		return #links_of(pr) > 0
+	end,
+	run = function(pr, view)
+		linked.choose(links_of(pr), {
+			repo = pr.repo,
+			title = "Linked with " .. pr_key(pr),
+			on_pick = function(link)
+				go_to(view, link)
+			end,
+		})
 	end,
 }
 M.ACTIONS.fold_repo = {
@@ -2160,7 +2360,9 @@ function M.comments(pr, view)
 		return show(cached.discussion)
 	end
 	local generation = model and model.generation
-	discussion.fetch(pr.repo, pr.number, function(found, err)
+	queue.extra(function(cb)
+		discussion.fetch(pr.repo, pr.number, cb)
+	end, function(found, err)
 		if not err and found and model and model.generation == generation then
 			model.discussions[key] = { updated_at = pr.updated_at, discussion = found }
 		end
@@ -2178,9 +2380,9 @@ end
 ---The sections of the <CR> menu, in order: a section with no action to offer is left out.
 ---@type { name: string, ids: string[] }[]
 M.MENU = {
-	{ name = "Open", ids = { "view", "split", "browser" } },
+	{ name = "Open", ids = { "view", "split", "browser", "linked", "goto_linked" } },
 	{ name = "Copy", ids = { "url", "copy_section", "airtable_copy" } },
-	{ name = "Review", ids = { "comments", "rerequest", "checkout" } },
+	{ name = "Review", ids = { "comments", "rerequest", "approve", "checkout" } },
 	{ name = "Airtable", ids = { "airtable" } },
 	{ name = "View", ids = { "fold_repo", "fold_section", "fold_column", "description", "preview" } },
 }
@@ -2201,6 +2403,7 @@ function M.items(pr, view)
 					label = action.label,
 					color = action.color,
 					desc = type(action.desc) == "function" and action.desc(pr) or action.desc --[[@as string?]],
+					disabled = action.disabled and action.disabled(pr) or nil,
 					action = function()
 						action.run(pr, view, section)
 					end,
@@ -2329,6 +2532,7 @@ local HELP = {
 	" =               fold the column; on a folded one, unfold it",
 	" P               show or hide the preview",
 	" go              open the PR in the browser",
+	" gp              go to a PR linked with this one",
 	" <C-h/j/k/l>     move between sections",
 	" R               refresh",
 	" q               close the dashboard",
@@ -2387,6 +2591,9 @@ function set_section_keymaps(buf)
 	map("go", function()
 		M.run("browser")
 	end, "Open the PR in the browser")
+	map("gp", function()
+		M.run("goto_linked")
+	end, "Go to a PR linked with this one")
 	map("yy", function()
 		M.run("url")
 	end, "Copy the PR URL")
@@ -2516,7 +2723,7 @@ function M._tick()
 	end
 	render_header()
 	local minutes = config.options.dashboard.refresh
-	if minutes > 0 and next(model.pending) == nil and os.time() - (model.updated_at or 0) >= minutes * 60 then
+	if minutes > 0 and can_auto_refresh() and os.time() - (model.updated_at or 0) >= minutes * 60 then
 		M.refresh({ silent = true })
 	end
 end
@@ -2629,6 +2836,9 @@ local function destroy_model(delete)
 		destroy_view(dying.views[host])
 	end
 	stop_timer()
+	if dying.cancel then
+		dying.cancel()
+	end
 	pcall(vim.api.nvim_del_augroup_by_name, GROUP)
 	---@diagnostic disable-next-line: cast-local-type
 	model = nil
@@ -2725,11 +2935,38 @@ end
 ---@type integer?
 local left
 
+---@param win integer?
+---@return boolean
+local function in_dashboard(win)
+	if not model or not win or not vim.api.nvim_win_is_valid(win) then
+		return false
+	end
+	if model.views[win] and vim.api.nvim_win_get_buf(win) == model.buf then
+		return true
+	end
+	return strip_of_win(win) ~= nil or view_of_win(win) ~= nil
+end
+
+---Refreshes quietly when the data is older than `dashboard.focus_refresh` minutes.
+local function refresh_if_stale()
+	local minutes = config.options.dashboard.focus_refresh
+	if minutes <= 0 or not model or not next(model.views) or not can_auto_refresh() then
+		return
+	end
+	if model.updated_at and os.time() - model.updated_at < minutes * 60 then
+		return
+	end
+	M.refresh({ silent = true })
+end
+
 local function on_win_enter()
 	if not model then
 		return
 	end
 	local win = vim.api.nvim_get_current_win()
+	if not in_dashboard(left) and in_dashboard(win) then
+		vim.schedule(refresh_if_stale)
+	end
 	local host_view = model.views[win]
 	if host_view and not host_view.hosting and vim.api.nvim_win_get_buf(win) == model.buf then
 		if focus_section(host_view) then
@@ -2809,9 +3046,8 @@ local function set_autocmds()
 	vim.api.nvim_create_autocmd("FocusGained", {
 		group = group,
 		callback = function()
-			local fresh = model and model.updated_at and os.time() - model.updated_at < M.FOCUS_REFRESH_SECONDS
-			if model and next(model.views) and not fresh and next(model.pending) == nil and config.options.dashboard.refresh > 0 then
-				M.refresh({ silent = true })
+			if in_dashboard(vim.api.nvim_get_current_win()) then
+				refresh_if_stale()
 			end
 		end,
 	})
@@ -2916,6 +3152,8 @@ end
 function M._reset()
 	destroy_model(true)
 	inbox._reset()
+	queue.extras:clear()
+	ratelimit._reset()
 end
 
 return M

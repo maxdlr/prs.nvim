@@ -46,6 +46,7 @@ local notify = require("prs.notify").notify
 ---@field badge string? the count of comments waiting on me
 ---@field warn string? a child PR approved before its parent
 ---@field airtable string? a PR whose description links an Airtable record
+---@field linked string? a PR linked with another PR of the dashboard, or by its description
 
 ---@class PrsDashboardPreview
 ---@field min_height integer Rows the preview shrinks to, before a section is folded into one line
@@ -59,6 +60,7 @@ local notify = require("prs.notify").notify
 ---@field seen boolean Mark the PRs that changed since they were last previewed or opened
 ---@field copy_format 'url'|'markdown'|'title_url' What yy, visual y and the section copy put in the register
 ---@field refresh integer Minutes between two automatic refreshes while the dashboard shows; 0 = never
+---@field focus_refresh integer Minutes of age of the data past which the cursor entering the dashboard refreshes it; 0 = never
 ---@field icons PrsDashboardIcons Icons of the rows, over the defaults
 ---@field ascii boolean ASCII default icons instead of the Unicode ones
 ---@field disable string[] Ids of built-in sections to leave out (`config.DASHBOARD_BUILTINS`)
@@ -107,6 +109,7 @@ M.DASHBOARD_ACTIONS = {
 	"copy_section",
 	"checkout",
 	"rerequest",
+	"approve",
 	"comments",
 	"description",
 	"fold_repo",
@@ -115,6 +118,8 @@ M.DASHBOARD_ACTIONS = {
 	"preview",
 	"airtable",
 	"airtable_copy",
+	"linked",
+	"goto_linked",
 }
 
 ---Fewest rows `dashboard.preview.min_height` can be.
@@ -174,6 +179,7 @@ local defaults = {
 		seen = true,
 		copy_format = "url",
 		refresh = 5,
+		focus_refresh = 5,
 		icons = {},
 		ascii = false,
 		disable = {},
@@ -290,6 +296,10 @@ local function validate(options)
 	if type(dashboard.refresh) ~= "number" or dashboard.refresh < 0 then
 		notify("Config Error", string.format("dashboard.refresh: %s is not a number of minutes, using 5", tostring(dashboard.refresh)), vim.log.levels.WARN)
 		dashboard.refresh = 5
+	end
+	if type(dashboard.focus_refresh) ~= "number" or dashboard.focus_refresh < 0 then
+		notify("Config Error", string.format("dashboard.focus_refresh: %s is not a number of minutes, using 5", tostring(dashboard.focus_refresh)), vim.log.levels.WARN)
+		dashboard.focus_refresh = 5
 	end
 	if type(dashboard.icons) ~= "table" then
 		dashboard.icons = {}

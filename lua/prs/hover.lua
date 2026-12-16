@@ -1,3 +1,4 @@
+local links = require("prs.links")
 local notify = require("prs.notify")
 local pr_api = require("prs.pr")
 local render = require("prs.render")
@@ -93,6 +94,17 @@ function M.pr_under_cursor()
 	if url then
 		return M.parse_url(url)
 	end
+end
+
+---The short reference under the cursor: `#12` (in a PR buffer, of its repo) or `owner/repo#12`.
+---It may name an issue: the fetch tells.
+---@return string? repo
+---@return integer? number
+function M.ref_under_cursor()
+	local session = require("prs.view").session()
+	local _, col = unpack(vim.api.nvim_win_get_cursor(0))
+	local repo, number = links.ref_at(vim.api.nvim_get_current_line(), col, session and session.repo)
+	return repo, number
 end
 
 ---Fetches the PR, unless seen in the last minute, and shows it under the cursor. A second

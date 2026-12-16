@@ -16,6 +16,7 @@ CONTENTS                                                       *prs-contents*
  11. Health .............................. |prs-health|
  12. The dashboard ....................... |prs-dashboard|
  13. Airtable ............................ |prs-airtable|
+ 14. Linked PRs .......................... |prs-linked|
 
 ================================================================================
 1. INTRODUCTION                                              *prs-introduction*
@@ -83,6 +84,7 @@ The plugin sets no global keymap.
         seen = true,
         copy_format = "url",
         refresh = 5,
+        focus_refresh = 5,
         icons = {},
         ascii = false,
         disable = {},
@@ -171,16 +173,22 @@ dashboard.copy_format  What `yy`, visual `y` and "Copy the section as a
                     (`title -- url`). Another value is reported and "url"
                     is used.
 dashboard.refresh   Minutes between two refreshes while a window shows the
-                    dashboard (default 5). `0`: never by itself, nor on
-                    FocusGained.
+                    dashboard (default 5). `0`: no timer.
+dashboard.focus_refresh
+                    Minutes of age of the data past which the cursor
+                    entering the dashboard from another window, or
+                    FocusGained while the cursor is in it, refreshes it
+                    (default 5). `0`: never. A negative or non-number value
+                    is reported and 5 is used.
 dashboard.icons     Icons of the rows, over the defaults: `ci` (`success`,
                     `failure`, `pending`), `review` (`approved`,
                     `changes`, `required`), `new` (the dot), `badge` (the
-                    comments waiting on you), `warn` and `airtable` (a
-                    description with an Airtable record link). Example:
+                    comments waiting on you), `warn`, `airtable` (a
+                    description with an Airtable record link) and `linked`
+                    (a PR linked with the row, |prs-linked|). Example:
                     `{ ci = { failure = "F" }, badge = "💬" }`.
 dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
-                    `!`, `@`) for fonts without the Unicode ones.
+                    `!`, `@`, `&`) for fonts without the Unicode ones.
 dashboard.disable   Built-in sections to leave out, by id: to_act,
                     waiting_review, ready, ci_failing, drafts, to_review,
                     back_to_me, waiting_reply, waiting_author, mentioned.
@@ -260,6 +268,16 @@ re-request a review, diff, checks, checkout, draft or ready, merge, close,
 assignees, reviewers, labels, base branch, open in the browser, copy the
 URL, the Airtable actions (|prs-airtable|), refresh.
 
+"Approve" is in that menu on an open, non-draft PR of someone else. It asks
+first ("Approve <title>?", the cursor on Cancel), then sends a plain approval
+(no comment) to GitHub in the background, tells you, and reloads the buffer
+and the dashboard. When you already approved and no commit came after, the
+row is greyed out with the reason "already approved". It has no default key:
+map `<Plug>(prs-approve)`, which acts on the PR buffer you are in:
+>lua
+    vim.keymap.set("n", "<leader>pA", "<Plug>(prs-approve)")
+<
+
 Files opened from the PR buffer (`gf`, the diff picker, an applied
 suggestion) open beside it: in a window of the tab already showing a file,
 else in a split on its right.
@@ -287,8 +305,9 @@ All buffer-local to the PR buffer:
   ]t, [t    Next, previous review thread.
   gf        On a thread: open its file at its line. Elsewhere: the usual `gf`.
   go        Open the URL under the cursor.
-  gb        Open the linked PR in a split to the right.
-  gB        Open the linked PR in this window.
+  gb        Open the linked PR in a split to the right: on a PR URL, on
+            `owner/repo#12`, or on `#12` (of the repo of the PR).
+  gB        Open the linked PR in this window, the same way.
   K         Preview the linked PR in a float. Elsewhere: the usual `K`.
   o, O      Refused on a single-line field.
   :w        Save now.
@@ -310,10 +329,18 @@ require("prs").view({number}, {repo})
 
                                                           *prs.open_link()*
 require("prs").open_link({opts})
-    Open the PR linked under the cursor in a PR buffer. `opts.split = true`
-    uses a vertical split on the right. Returns `false` when the cursor is
-    not on a PR link. Safe in an `expr` mapping, so it can back a mapping in
-    any buffer.
+    Open the PR linked under the cursor in a PR buffer: a PR URL,
+    `owner/repo#12`, or `#12` in a PR buffer. `opts.split = true` uses a
+    vertical split on the right. Returns `false` when the cursor is not on a
+    PR link. Safe in an `expr` mapping, so it can back a mapping in any
+    buffer. A `#12` that names an issue shows GitHub's error.
+
+                                                           *prs.parse_ref()*
+require("prs").parse_ref({text}, {default_repo})
+    Read one reference written whole: a PR URL, `owner/repo#12`, or `#12`
+    when {default_repo} (`owner/name`) is given. Returns the repo, the
+    number, and `true` when it is a PR URL (a short form may name an issue),
+    or nothing. Pure: no fetch, safe for other plugins.
 
                                                                *prs.list()*
 require("prs").list({name})
@@ -385,6 +412,8 @@ Colors are turned into highlight groups on use, and recreated after
                     `DiagnosticWarn`.
   PrsDashboardAirtable  The mark of a PR whose description links an
                     Airtable record (`▦`): links to `Special`.
+  PrsDashboardLinked  The mark of a PR with a linked PR (`⇄`): links to
+                    `Identifier`.
 
 Other colors are existing groups, such as `Normal`.
 
@@ -484,11 +513,24 @@ the cursor into one line, `▸ repo (count)`, and `za` again unfolds it.
 it unfolds it. Folds last as long as the dashboard buffer.
 
 While a window shows the dashboard, the data is refreshed every
-`dashboard.refresh` minutes, and on FocusGained when it is more than a minute
-old, without the loading lines (a failed request keeps what was shown). The
-header says `updated 2m ago`. The timer stops as soon as no window shows the
-buffer, and goes with it. A refresh asked again within a second, while the
-last one still loads, is dropped.
+`dashboard.refresh` minutes, and when the cursor enters it (from another
+window, or with FocusGained) while it is more than
+`dashboard.focus_refresh` minutes old, without the loading lines (a failed
+request keeps what was shown). The header says `updated 2m ago`. The timer
+stops as soon as no window shows the buffer, and goes with it.
+
+The requests of a refresh are sent one after the other, each section filling
+when its request lands. The fetches of one PR (preview, comments `K`,
+approval) go through a queue of two at most. A refresh asked while the last
+one still loads is dropped (until that one is a minute old).
+
+When GitHub answers with a rate limit (primary or secondary: `RATE_LIMIT`,
+"API rate limit", "secondary rate limit", HTTP 429), the queue stops, the
+automatic and FocusGained refreshes pause, one warning is shown, and the
+header says `rate limited, retry at 14:05` (the time GitHub gave when `gh`
+printed it, else a back-off of 1, 2, 5, then 15 minutes). The data shown is
+kept. `R` still tries at once; if it fails the back-off grows. The first
+successful `gh` call clears the state.
 
 The header shows the scope at the left (the orgs and repos of
 `dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
@@ -535,10 +577,12 @@ Keys, local to the dashboard:
   <CR>          Menu of the PR, in sections (one with nothing to offer is
                 left out), the last item used first:
                   Open      PR buffer (beside the dashboard), split,
-                            browser.
+                            browser, the linked PRs, go to a linked PR
+                            (|prs-linked|).
                   Copy      URL, the section as a list, for Airtable.
                   Review    comments, re-request a review (your PRs, from
-                            who already reviewed), check the branch out.
+                            who already reviewed), approve (PRs of others,
+                            after a confirmation), check the branch out.
                   Airtable  open the record (when the PR links one).
                   View      fold the repo group, fold the section, fold
                             the column, the description of a section,
@@ -546,6 +590,7 @@ Keys, local to the dashboard:
   K             Comments of the PR, in a float (see below).
   gb            Open the PR buffer in a split to the right of the
                 dashboard window, like `gb` in a PR buffer.
+  gp            Go to a PR linked with this one (|prs-linked|).
   yy            Copy the PR to the + and unnamed registers, as
                 `dashboard.copy_format` says.
   y             In Visual mode: the PRs of the selected rows, one a line.
@@ -598,12 +643,13 @@ does not show it, the URL of the comment opens. q and <Esc> close the
 float. Every float of the dashboard (help, description, comments, the menu)
 gives back the window, the cursor and the mode it took over.
 
-Only `yy`, `gb`, `K`, `za`, `=` and `P` are default keys. The other actions
-of the menu have none: bind them with `dashboard.keys` (actions: view, split,
-browser, url, copy_section, checkout, rerequest, comments, description,
-fold_repo, fold_section, fold_column, preview, airtable, airtable_copy;
-`yy`, `gb`, `K`, `za`, `=` and `P` run url, split, comments, fold_repo,
-fold_column and preview) or map the
+Only `yy`, `gb`, `gp`, `K`, `za`, `=` and `P` are default keys. The other
+actions of the menu have none: bind them with `dashboard.keys` (actions:
+view, split, browser, url, copy_section, checkout, rerequest, approve,
+comments, description, fold_repo, fold_section, fold_column, preview,
+airtable, airtable_copy, linked, goto_linked;
+`yy`, `gb`, `gp`, `K`, `za`, `=` and `P` run url, split, goto_linked,
+comments, fold_repo, fold_column and preview) or map the
 `<Plug>(prs-dashboard-{action})` mappings, which act on the PR (or the
 section) under the cursor of a dashboard section (`preview` acts on the
 dashboard):
@@ -637,6 +683,53 @@ buffer under the cursor:
 >lua
     vim.keymap.set("n", "<leader>pa", "<Plug>(prs-airtable-open)")
     vim.keymap.set("n", "<leader>pA", "<Plug>(prs-airtable-copy)")
+<
+================================================================================
+14. LINKED PRS                                                  *prs-linked*
+
+A PR is linked with another when its description names it, when the other's
+description names it, or when they are stacked (the base branch of one is
+the head branch of the other, in one repo). The description is read for:
+  - a PR URL (`https://github.com/owner/repo/pull/12`, with a path, a query
+    or a fragment after the number, or `github.com/...` without the scheme),
+  - `owner/repo#12`,
+  - `#12`, a PR of the repo of the PR itself.
+Fenced code blocks, inline code and HTML comments are left out; a PR is not
+linked with itself, and each is listed once. `#12` and `owner/repo#12` may
+name an issue: they stay candidates until GitHub says what they are.
+
+  Open linked PRs   In the <CR> menu of the PR buffer and of the dashboard
+                (Open section), when the PR has a link. One link opens that
+                PR in a split to the right. Several are listed in a menu,
+                the PRs that name this one marked `links here`, the stack
+                `stack parent` and `stack child`, with their titles: those
+                of the dashboard at once, the others fetched in one
+                request (up to 25 links), which also drops the issues.
+                The chosen one opens in a split. The menu gives back the
+                window, the cursor and the mode when dismissed. When the
+                cursor left the window while GitHub was asked, nothing
+                shows.
+  Go to a linked PR   In the dashboard (default key `gp`). When the PR is in
+                the dashboard, the cursor goes to its row, opening what
+                hides it: a folded repo group, section or column, or the
+                section an accordion keeps on one line. Otherwise it opens
+                in a split to the right of the dashboard window. Several
+                links are listed in the same menu first.
+
+The dashboard marks the rows with a PR linked with `⇄` (`dashboard.icons.
+linked`, `&` with `dashboard.ascii`, `PrsDashboardLinked`), in the sections
+where a row has one. It counts the PRs it is sure of: a PR URL, a stack, a PR
+the dashboard holds. A `#12` it cannot place is not counted, as it may be an
+issue. The links are read from the descriptions the search already brings,
+and each description is parsed once per session; the PRs that name another
+one are found in the dashboard's data, with no request. In a PR buffer they
+come from the dashboard when it is open.
+
+Bind the actions with `dashboard.keys` (`linked`, `goto_linked`) or the
+mappings; `<Plug>(prs-linked)` acts on the dashboard row or the PR buffer
+under the cursor:
+>lua
+    vim.keymap.set("n", "<leader>pl", "<Plug>(prs-linked)")
 <
 
 vim:tw=78:ts=8:ft=help:norl:

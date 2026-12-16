@@ -40,6 +40,10 @@ local M = {}
 ---@field state string a key of style.REVIEWS
 ---@field team boolean?
 
+---@class PrsMyReview
+---@field state string APPROVED, CHANGES_REQUESTED or DISMISSED
+---@field oid string? commit the review was made on
+
 ---@class PrsCheck
 ---@field name string
 ---@field state 'success'|'failure'|'pending'|'skipped'
@@ -60,6 +64,8 @@ local M = {}
 ---@field base string
 ---@field head string
 ---@field head_oid string
+---@field viewer string? login of the viewer
+---@field my_review PrsMyReview? the viewer's latest verdict
 ---@field created_at string
 ---@field updated_at string
 ---@field additions integer
@@ -76,6 +82,7 @@ local M = {}
 
 local QUERY = [[
 query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id number title body url state isDraft createdAt updatedAt
@@ -89,7 +96,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } ... on Bot { login } } }
       }
       latestReviews(first: 50) { nodes { author { login } state } }
-      reviews(first: 100) { nodes { id viewerDidAuthor author { login } state body submittedAt url } }
+      reviews(first: 100) { nodes { id viewerDidAuthor author { login } state body submittedAt url commit { oid } } }
       comments(first: 100) { nodes { id viewerDidAuthor author { login } body createdAt url } }
       commits(last: 1) {
         nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
@@ -278,10 +285,24 @@ local function normalize_threads(raw)
 	return threads
 end
 
+---The viewer's latest verdict: a plain comment doesn't change an approval.
+---@return PrsMyReview?
+local function normalize_my_review(raw)
+	local latest
+	for _, r in ipairs(nodes(raw.reviews)) do
+		local verdict = r.state == "APPROVED" or r.state == "CHANGES_REQUESTED" or r.state == "DISMISSED"
+		if r.viewerDidAuthor == true and verdict and (not latest or (r.submittedAt or "") >= (latest.submittedAt or "")) then
+			latest = r
+		end
+	end
+	return latest and { state = latest.state, oid = latest.commit and latest.commit.oid } or nil
+end
+
 ---@param raw table GraphQL pullRequest node
 ---@param repo string
+---@param viewer string? login of the viewer
 ---@return PrsPullRequest
-function M.normalize(raw, repo)
+function M.normalize(raw, repo, viewer)
 	local commit = nodes(raw.commits)[1]
 	local rollup = commit and commit.commit and commit.commit.statusCheckRollup
 	return {
@@ -297,6 +318,8 @@ function M.normalize(raw, repo)
 		base = raw.baseRefName,
 		head = raw.headRefName,
 		head_oid = raw.headRefOid,
+		viewer = viewer,
+		my_review = normalize_my_review(raw),
 		created_at = raw.createdAt,
 		updated_at = raw.updatedAt,
 		additions = raw.additions or 0,
@@ -385,7 +408,7 @@ function M.fetch(repo, number, callback)
 			callback(nil, { category = "Not Found", message = string.format("no PR #%s in %s", number, repo) })
 			return
 		end
-		callback(M.normalize(raw, repo), nil)
+		callback(M.normalize(raw, repo, data.viewer and data.viewer.login), nil)
 	end)
 end
 
@@ -574,6 +597,101 @@ function M.edit_comment(comment, body, callback)
 			return
 		end
 		callback(true, nil)
+	end)
+end
+
+---@class PrsApproveInfo
+---@field viewer string?
+---@field author string
+---@field state string?
+---@field is_draft boolean
+---@field head_oid string?
+---@field review { state: string, oid: string? }? the viewer's latest verdict
+
+---Whether "Approve" is offered: not on your own PR, nor a closed or draft one. Approving
+---again is pointless until a commit comes after the approval; when the review doesn't say
+---which commit it was on, its state alone decides.
+---@param info PrsApproveInfo
+---@return 'hidden'|'disabled'|'ok'
+function M.approve_state(info)
+	local viewer = info.viewer
+	if not viewer or viewer == "" or viewer:lower() == info.author:lower() then
+		return "hidden"
+	end
+	if info.state ~= "OPEN" or info.is_draft then
+		return "hidden"
+	end
+	local review = info.review
+	if review and review.state == "APPROVED" then
+		local stale = review.oid and info.head_oid and info.head_oid ~= "" and review.oid ~= info.head_oid
+		if not stale then
+			return "disabled"
+		end
+	end
+	return "ok"
+end
+
+M.APPROVED_REASON = "already approved"
+
+local NODE_ID = [[
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } }
+}
+]]
+
+---@param callback fun(id: string?, err: PrsError?)
+function M.node_id(repo, number, callback)
+	local owner, name = gh.split_repo(repo)
+	gh.graphql(NODE_ID, { owner = owner, name = name, number = tonumber(number) }, function(data, err)
+		if err then
+			callback(nil, err)
+			return
+		end
+		local node = data and data.repository and data.repository.pullRequest
+		if not (node and node.id) then
+			callback(nil, { category = "Not Found", message = string.format("no PR #%s in %s", number, repo) })
+			return
+		end
+		callback(node.id, nil)
+	end)
+end
+
+local APPROVE = [[
+mutation($id: ID!) {
+  addPullRequestReview(input: { pullRequestId: $id, event: APPROVE }) { pullRequestReview { id state } }
+}
+]]
+
+---Approves without a body. Fetches the node id first when it isn't known.
+---@param id string? GraphQL node id of the PR
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.approve(repo, number, id, callback)
+	local function send(node_id)
+		gh.graphql(APPROVE, { id = node_id }, function(data, err)
+			if err then
+				callback(false, err)
+				return
+			end
+			local payload = data and data.addPullRequestReview
+			if not (payload and payload.pullRequestReview) then
+				callback(false, { category = "Response Error", message = "unexpected response to the approval" })
+				return
+			end
+			callback(true, nil)
+		end)
+	end
+	if id and id ~= "" then
+		send(id)
+		return
+	end
+	require("prs.queue").extra(function(cb)
+		M.node_id(repo, number, cb)
+	end, function(node_id, err)
+		if err or not node_id then
+			callback(false, err)
+			return
+		end
+		send(node_id)
 	end)
 end
 

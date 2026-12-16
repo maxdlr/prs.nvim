@@ -137,6 +137,49 @@ describe("gh", function()
 		assert.equals("GraphQL Error", err.category)
 		assert.equals("Could not resolve", err.message)
 	end)
+
+	describe("with partial", function()
+		---@param stdout string
+		---@param opts table?
+		---@return table? data
+		---@return PrsError? err
+		local function ask(stdout, opts)
+			calls, restore = helpers.stub_system(function()
+				return { stdout = stdout }
+			end)
+			local got, failed, done
+			gh.graphql("q", {}, function(data, e)
+				got, failed, done = data, e, true
+			end, opts)
+			helpers.wait_for(function()
+				return done
+			end)
+			return got, failed
+		end
+
+		local NOT_FOUND = '{"type":"NOT_FOUND","message":"Could not resolve to an issue"}'
+
+		it("keeps the data when every error is NOT_FOUND", function()
+			local data, err = ask('{"data":{"a1":null,"a2":{"x":1}},"errors":[' .. NOT_FOUND .. "]}", { partial = true })
+			assert.is_nil(err)
+			assert.same({ x = 1 }, data.a2)
+		end)
+
+		it("still fails on another error, and without data", function()
+			local _, err = ask(
+				'{"data":{"a1":null},"errors":[' .. NOT_FOUND .. ',{"type":"FORBIDDEN","message":"no"}]}',
+				{ partial = true }
+			)
+			assert.is_not_nil(err)
+			_, err = ask('{"data":null,"errors":[' .. NOT_FOUND .. "]}", { partial = true })
+			assert.is_not_nil(err)
+		end)
+
+		it("is off by default", function()
+			local _, err = ask('{"data":{"a1":null},"errors":[' .. NOT_FOUND .. "]}")
+			assert.is_not_nil(err)
+		end)
+	end)
 end)
 
 describe("context", function()

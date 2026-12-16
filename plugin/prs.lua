@@ -41,11 +41,19 @@ for _, action in ipairs(require("prs.config").DASHBOARD_ACTIONS) do
 	end, { desc = "PR dashboard: " .. action })
 end
 
+vim.keymap.set("n", "<Plug>(prs-approve)", function()
+	require("prs.actions").approve_current()
+end, { desc = "PR: approve the PR of this buffer" })
+
 for _, what in ipairs({ "open", "copy" }) do
 	vim.keymap.set("n", "<Plug>(prs-airtable-" .. what .. ")", function()
 		require("prs.airtable").at_cursor(what)
 	end, { desc = "PR: Airtable " .. what })
 end
+
+vim.keymap.set("n", "<Plug>(prs-linked)", function()
+	require("prs.linked").at_cursor()
+end, { desc = "PR: open the linked PRs" })
 
 -- Also what makes session restore reopen PR buffers.
 vim.api.nvim_create_autocmd("BufReadCmd", {

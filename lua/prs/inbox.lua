@@ -17,7 +17,7 @@ local M = {}
 ---@field repo string owner/name
 ---@field number integer
 ---@field title string
----@field body string the description, where the Airtable links are read
+---@field body string the description, where the Airtable links and the linked PRs are read
 ---@field url string
 ---@field author string
 ---@field is_draft boolean
@@ -121,22 +121,29 @@ end
 ---Pages are not followed: past this, the oldest are missing.
 M.LIMIT = 50
 
-local FRAGMENT = [[
+---Only what the dashboard reads. The nested lists cost most (their sizes multiply, per PR): threads
+---and their comments serve the open-thread count and the "waiting on my reply" checks, the
+---plain comments the same; the reviews and requests are a handful of people.
+---shortcut: 50 threads of 5 comments, the last 10 plain comments: past that a PR may look quieter than it is; upgrade by raising `first:`.
+---@return string
+local function fragment()
+	return [[
 fragment PrFields on PullRequest {
   number title body url isDraft createdAt updatedAt reviewDecision mergeable
   headRefName baseRefName headRefOid
   author { login }
   repository { nameWithOwner }
-  reviewThreads(first: 100) {
-    nodes { isResolved comments(first: 10) { nodes { id author { login } replyTo { id } } } }
+  reviewThreads(first: 50) {
+    nodes { isResolved comments(first: 5) { nodes { id author { login } replyTo { id } } } }
   }
-  comments(last: 20) { nodes { id author { login } } }
+  comments(last: 10) { nodes { id author { login } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-  latestOpinionatedReviews(first: 20) { nodes { author { login } state commit { oid } } }
-  latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
-  reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+  latestOpinionatedReviews(first: 10) { nodes { author { login } state commit { oid } } }
+  latestReviews(first: 10) { nodes { author { login } state commit { oid } } }
+  reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
 }
 ]]
+end
 
 ---@param scope PrsDashboardScope?
 ---@return string Search qualifiers that limit the PRs to the scope: `org:a org:b repo:o/r`, which GitHub ORs
@@ -171,17 +178,17 @@ end
 function M.queries(scope)
 	local where = M.scope_terms(scope)
 	return {
-		mine = string.format("query { viewer { login } %s }\n%s", search("mine", "author:@me", where), FRAGMENT),
+		mine = string.format("query { viewer { login } %s }\n%s", search("mine", "author:@me", where), fragment()),
 		others = string.format(
 			"query { viewer { login } %s %s }\n%s",
 			search("requested", "review-requested:@me", where),
 			search("reviewed", "reviewed-by:@me -author:@me", where),
-			FRAGMENT
+			fragment()
 		),
 		mentions = string.format(
 			"query { viewer { login } %s }\n%s",
 			search("mentions", "mentions:@me -author:@me", where),
-			FRAGMENT
+			fragment()
 		),
 	}
 end
@@ -194,7 +201,7 @@ function M.custom_query(id)
 		"query($q: String!) { viewer { login } %s: search(query: $q, type: ISSUE, first: %d) { nodes { ...PrFields } } }\n%s",
 		id,
 		M.LIMIT,
-		FRAGMENT
+		fragment()
 	)
 end
 
@@ -491,29 +498,67 @@ end
 ---@type table<string, string[]>
 local ALIASES = { mine = { "mine" }, others = { "requested", "reviewed" }, mentions = { "mentions" } }
 
----Starts the requests (three, and one per custom section), each calling back once, in any order.
----@param on_request fun(request: string, sources: PrsInboxSources?, viewer: string?, err: PrsError?)
-function M.fetch(on_request)
-	for request, query in pairs(M.queries(require("prs.config").options.dashboard.scope)) do
-		gh.graphql(query, {}, function(data, err)
-			if err then
-				on_request(request, nil, nil, err)
-				return
-			end
-			on_request(request, sources_of(data or {}, ALIASES[request]), viewer_of(data), nil)
-		end)
+---@class PrsInboxJob
+---@field request string
+---@field query string
+---@field variables table<string, string>
+---@field aliases string[]
+
+---@return PrsInboxJob[] in the order they are sent: the three built-in ones, then the custom sections
+local function jobs()
+	local queries = M.queries(require("prs.config").options.dashboard.scope)
+	local list = {}
+	for _, request in ipairs({ "mine", "others", "mentions" }) do
+		table.insert(list, { request = request, query = queries[request], variables = {}, aliases = ALIASES[request] })
 	end
 	for _, section in ipairs(M.sections()) do
 		if section.query then
-			local id = section.id
-			gh.graphql(M.custom_query(id), { q = section.query }, function(data, err)
-				if err then
-					on_request(id, nil, nil, err)
-					return
-				end
-				on_request(id, sources_of(data or {}, { id }), viewer_of(data), nil)
-			end)
+			table.insert(list, {
+				request = section.id,
+				query = M.custom_query(section.id),
+				variables = { q = section.query },
+				aliases = { section.id },
+			})
 		end
+	end
+	return list
+end
+
+---Starts the requests (three, and one per custom section), one after the other, each calling back
+---once as soon as it lands. On a rate limit the rest is not sent: each of them calls back with a
+---`skipped` error.
+---@param on_request fun(request: string, sources: PrsInboxSources?, viewer: string?, err: PrsError?)
+---@return fun() cancel drops the requests not sent yet
+function M.fetch(on_request)
+	local ratelimit = require("prs.ratelimit")
+	local queue = require("prs.queue").new(1)
+	local sent, cancelled = {}, false
+	local all = jobs()
+	for _, job in ipairs(all) do
+		queue:push(function(done)
+			sent[job.request] = true
+			gh.graphql(job.query, job.variables, function(data, err)
+				if not err then
+					on_request(job.request, sources_of(data or {}, job.aliases), viewer_of(data), nil)
+					return done()
+				end
+				on_request(job.request, nil, nil, err)
+				if not cancelled and ratelimit.detect(err) then
+					queue:clear()
+					for _, other in ipairs(all) do
+						if not sent[other.request] then
+							sent[other.request] = true
+							on_request(other.request, nil, nil, ratelimit.skipped())
+						end
+					end
+				end
+				done()
+			end)
+		end)
+	end
+	return function()
+		cancelled = true
+		queue:clear()
 	end
 end
 

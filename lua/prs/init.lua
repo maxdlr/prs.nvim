@@ -50,12 +50,16 @@ function M.view(number, repo)
 	end)
 end
 
----Opens the PR linked under the cursor in a PR buffer. Safe in an `expr` mapping, so
----it can back mappings in any buffer.
+---Opens the PR linked under the cursor in a PR buffer: a URL, `owner/repo#12`, or `#12` in a PR
+---buffer. Safe in an `expr` mapping, so it can back mappings in any buffer.
 ---@param opts { split: boolean? }? split: in a vertical split right of the current window
 ---@return boolean false when the cursor isn't on a PR link
 function M.open_link(opts)
-	local repo, number = require("prs.hover").pr_under_cursor()
+	local hover = require("prs.hover")
+	local repo, number = hover.pr_under_cursor()
+	if not repo then
+		repo, number = hover.ref_under_cursor()
+	end
 	if not repo then
 		return false
 	end
@@ -64,6 +68,17 @@ function M.open_link(opts)
 		require("prs.view").open(repo, number, { win = win, split = (opts or {}).split })
 	end)
 	return true
+end
+
+---Reads one PR reference written whole: a PR URL, `owner/repo#12`, or `#12` with `default_repo`.
+---Pure, for other plugins. A `#12` may name an issue: `certain` is false then.
+---@param text string?
+---@param default_repo string? owner/name, what `#12` means
+---@return string? repo owner/name
+---@return integer? number
+---@return boolean? certain true for a PR URL
+function M.parse_ref(text, default_repo)
+	return require("prs.links").parse_ref(text, default_repo)
 end
 
 ---@param name string? a `lists` entry name, defaults to the first

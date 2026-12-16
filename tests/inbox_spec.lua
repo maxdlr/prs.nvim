@@ -74,10 +74,21 @@ local function others_section(raw, source)
 end
 
 describe("inbox.normalize", function()
-	it("reads the description, for its Airtable links", function()
+	it("reads the description, for the Airtable links and the linked PRs", function()
 		assert.equals("See x", pr(node({ body = "See x" })).body)
 		assert.equals("", pr(node()).body)
-		assert.is_truthy(inbox.queries({}).mine:find("number title body url", 1, true))
+		for _, has_airtable in ipairs({ true, false }) do
+			local restore = helpers.stub(require("prs.airtable"), {
+				api = function()
+					return has_airtable and {} or nil
+				end,
+			})
+			for _, query in pairs(inbox.queries({})) do
+				assert.is_truthy(query:find("number title body url", 1, true))
+			end
+			assert.is_truthy(inbox.custom_query("custom_1"):find("number title body url", 1, true))
+			restore()
+		end
 	end)
 
 	it("reads the base branch, which the queries ask for", function()
@@ -829,10 +840,115 @@ describe("Waiting on my reply", function()
 
 	it("asks for few comment authors only, to keep the search cheap", function()
 		local query = inbox.queries({}).mine
-		assert.is_truthy(query:find("comments(first: 10) { nodes { id author { login } replyTo { id } } }", 1, true))
-		assert.is_truthy(query:find("comments(last: 20) { nodes { id author { login } } }", 1, true))
+		assert.is_truthy(query:find("reviewThreads(first: 50)", 1, true))
+		assert.is_truthy(query:find("comments(first: 5) { nodes { id author { login } replyTo { id } } }", 1, true))
+		assert.is_truthy(query:find("comments(last: 10) { nodes { id author { login } } }", 1, true))
 		local _, bodies = query:gsub("body", "")
 		assert.equals(1, bodies)
 	end)
 end)
 
+
+describe("inbox.fetch queue", function()
+	local gh = require("prs.gh")
+	local ratelimit = require("prs.ratelimit")
+	local sent, restore
+
+	before_each(function()
+		helpers.setup()
+		ratelimit._reset()
+		sent = {}
+		restore = helpers.stub(gh, {
+			graphql = function(query, _, cb)
+				table.insert(sent, { query = query, cb = cb })
+			end,
+		})
+	end)
+
+	after_each(function()
+		restore()
+		ratelimit._reset()
+		require("prs.config").setup({})
+	end)
+
+	local function ok(alias)
+		return { viewer = { login = ME }, [alias] = { nodes = {} }, requested = { nodes = {} }, reviewed = { nodes = {} } }
+	end
+
+	it("sends the requests one after the other, each one filling as it lands", function()
+		local landed = {}
+		inbox.fetch(function(request, sources, _, err)
+			table.insert(landed, request)
+			assert.is_nil(err)
+			assert.is_table(sources)
+		end)
+		assert.equals(1, #sent)
+		assert.is_truthy(sent[1].query:find("mine: search", 1, true))
+		sent[1].cb(ok("mine"), nil)
+		assert.same({ "mine" }, landed)
+		assert.equals(2, #sent)
+		assert.is_truthy(sent[2].query:find("requested: search", 1, true))
+		sent[2].cb(ok("mine"), nil)
+		assert.equals(3, #sent)
+		assert.is_truthy(sent[3].query:find("mentions: search", 1, true))
+		sent[3].cb(ok("mentions"), nil)
+		assert.same({ "mine", "others", "mentions" }, landed)
+		assert.equals(3, #sent)
+	end)
+
+	it("sends the custom sections after the built-in ones", function()
+		require("prs.config").setup({
+			dashboard = { sections = { { title = "Team", query = "is:pr x", column = "others", group = "wait" } } },
+		})
+		inbox.fetch(function() end)
+		for i = 1, 3 do
+			sent[i].cb(ok("mine"), nil)
+		end
+		assert.equals(4, #sent)
+		assert.is_truthy(sent[4].query:find("custom_1: search", 1, true))
+	end)
+
+	it("goes on after a plain failure", function()
+		local got = {}
+		inbox.fetch(function(request, _, _, err)
+			got[request] = err
+		end)
+		sent[1].cb(nil, { category = "gh", message = "boom" })
+		assert.equals("boom", got.mine.message)
+		assert.equals(2, #sent)
+	end)
+
+	for name, message in pairs({
+		primary = "gh: API rate limit already exceeded for user ID 1.",
+		secondary = "You have exceeded a secondary rate limit.",
+		http = "Too Many Requests (HTTP 429)",
+	}) do
+		it("stops on a " .. name .. " rate limit: the rest is not sent, and says so", function()
+			local got = {}
+			inbox.fetch(function(request, _, _, err)
+				table.insert(got, { request = request, err = err })
+			end)
+			sent[1].cb(nil, { category = "gh", message = message })
+			assert.equals(1, #sent)
+			assert.same({ "mine", "others", "mentions" }, vim.tbl_map(function(entry)
+				return entry.request
+			end, got))
+			assert.is_nil(got[1].err.skipped)
+			assert.is_true(got[2].err.skipped)
+			assert.is_true(got[3].err.skipped)
+		end)
+	end
+
+	it("recognises the GraphQL RATE_LIMIT type", function()
+		inbox.fetch(function() end)
+		sent[1].cb(nil, { category = "GraphQL Error", message = "slow down", type = "RATE_LIMIT" })
+		assert.equals(1, #sent)
+	end)
+
+	it("drops the requests not sent yet when cancelled", function()
+		local cancel = inbox.fetch(function() end)
+		cancel()
+		sent[1].cb(ok("mine"), nil)
+		assert.equals(1, #sent)
+	end)
+end)

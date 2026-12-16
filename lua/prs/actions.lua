@@ -395,6 +395,79 @@ local function comment_items(session, comment)
 	return items
 end
 
+local APPROVE_TITLE_MAX = 40
+
+---Asks, then approves on GitHub without a body: nothing is sent before the confirmation.
+---@param target { repo: string, number: integer, id: string?, title: string }
+---@param on_done fun() after GitHub took the approval
+function M.approve(target, on_done)
+	local title = require("prs.emoji").replace(target.title)
+	if vim.fn.strchars(title) > APPROVE_TITLE_MAX then
+		title = vim.fn.strcharpart(title, 0, APPROVE_TITLE_MAX - 1) .. "…"
+	end
+	honcho.confirm({
+		title = string.format("Approve %s?", title),
+		label = "Approve",
+		icon = style.ICONS.approve,
+		color = "success",
+		on_confirm = function()
+			local toast = { id = "prs_approve" }
+			notify.notify("Approve", string.format("approving #%d…", target.number), vim.log.levels.INFO, toast)
+			pr_api.approve(target.repo, target.number, target.id, function(ok, err)
+				if not ok then
+					err = err or { category = "Approve", message = "failed" }
+					notify.notify(err.category, err.message, vim.log.levels.ERROR, toast)
+					return
+				end
+				notify.notify("Approve", "Approved", vim.log.levels.INFO, toast)
+				on_done()
+			end)
+		end,
+	})
+end
+
+---After an approval: the PR buffer reloads, and the dashboard too when it is open.
+---@param session PrsSession
+local function approved(session)
+	view().refresh(session, { quiet = true })
+	local dashboard = package.loaded["prs.dashboard"]
+	if dashboard then
+		dashboard.refresh({ silent = true })
+	end
+end
+
+---@param session PrsSession
+---@return 'hidden'|'disabled'|'ok'
+local function approve_state(session)
+	local pr = session.pr
+	return pr_api.approve_state({
+		viewer = pr.viewer,
+		author = pr.author,
+		state = pr.state,
+		is_draft = pr.is_draft,
+		head_oid = pr.head_oid,
+		review = pr.my_review,
+	})
+end
+
+---For `<Plug>(prs-approve)`: the PR of the current PR buffer.
+function M.approve_current()
+	local session = view().session()
+	if not session then
+		notify.notify("No PR", "not in a PR buffer", vim.log.levels.INFO)
+		return
+	end
+	local state = approve_state(session)
+	if state ~= "ok" then
+		local why = state == "disabled" and pr_api.APPROVED_REASON or "not a PR you can approve"
+		notify.notify("Approve", why, vim.log.levels.INFO)
+		return
+	end
+	M.approve(session.pr, function()
+		approved(session)
+	end)
+end
+
 ---@param session PrsSession
 ---@param reviewer PrsReviewer
 function M.rerequest_review(session, reviewer)
@@ -422,6 +495,26 @@ local function reviewer_items(session, reviewer)
 	}
 end
 
+---@param session PrsSession
+---@return HonchoItem? nil when the viewer can't approve this PR
+local function approve_item(session)
+	local state = approve_state(session)
+	if state == "hidden" then
+		return nil
+	end
+	return {
+		icon = style.ICONS.approve,
+		label = "Approve",
+		color = "success",
+		disabled = state == "disabled" and pr_api.APPROVED_REASON or nil,
+		action = function()
+			M.approve(session.pr, function()
+				approved(session)
+			end)
+		end,
+	}
+end
+
 ---The PR's own actions, by id; the draft, merge and close ones only on an open PR.
 ---@param session PrsSession
 ---@return table<string, HonchoItem>
@@ -446,6 +539,7 @@ local function pr_actions(session)
 				require("prs.checks").open(session)
 			end,
 		},
+		approve = approve_item(session),
 		checkout = {
 			icon = style.ICONS.branch,
 			label = "Checkout branch",
@@ -553,8 +647,29 @@ local function pr_actions(session)
 				view().refresh(session)
 			end,
 		},
+		linked = M.linked_item(session),
 		airtable = M.airtable_open_item(pr.body),
 		airtable_copy = M.airtable_copy_item(pr.url),
+	}
+end
+
+---"Open linked PRs", when the description names PRs, the stack has some, or the dashboard holds
+---PRs that name this one.
+---@param session PrsSession
+---@return HonchoItem?
+function M.linked_item(session)
+	local list = require("prs.linked").of_session(session)
+	if #list == 0 then
+		return nil
+	end
+	return {
+		icon = style.ICONS.link,
+		label = "Open linked PRs",
+		color = style.MENU.navigate,
+		desc = #list == 1 and "1 link" or string.format("%d links", #list),
+		action = function()
+			require("prs.linked").open_session(session)
+		end,
 	}
 end
 
@@ -599,7 +714,7 @@ end
 
 ---Where each PR action sits by default.
 local GROUPS = {
-	{ name = "pr", ids = { "diff", "checks", "checkout" } },
+	{ name = "pr", ids = { "diff", "checks", "approve", "checkout", "linked" } },
 	{ name = "edit", ids = { "draft", "merge", "close", "assignees", "reviewers", "labels", "base", "title", "description" } },
 	{ name = "more", ids = { "browser", "copy_url", "airtable", "airtable_copy", "refresh" } },
 }
@@ -608,10 +723,10 @@ local GROUPS = {
 ---metadata row: they move to the top.
 local PINNED = {
 	title = { "title" },
-	body = { "description", "airtable" },
+	body = { "description", "linked", "airtable" },
 	state = { "base", "checkout", "diff" },
 	assignees = { "assignees" },
-	reviewers = { "reviewers" },
+	reviewers = { "approve", "reviewers" },
 	labels = { "labels" },
 	checks = { "checks", "merge" },
 	url = { "browser", "copy_url" },

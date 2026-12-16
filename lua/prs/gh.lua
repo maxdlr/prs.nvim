@@ -7,6 +7,8 @@ local M = {}
 ---@class PrsError
 ---@field category string
 ---@field message string
+---@field type string? GraphQL error type, e.g. `RATE_LIMIT`
+---@field skipped boolean? never sent: the queue stopped on a rate limit
 
 -- Replaced in specs to stub every gh/git call.
 M.system = vim.system
@@ -44,7 +46,11 @@ function M.exec(cmd, opts, callback)
 	if callback then
 		local ok, err = pcall(M.system, cmd, system_opts, function(result)
 			vim.schedule(function()
-				callback(handle(result, cmd))
+				local stdout, err = handle(result, cmd)
+				if cmd[1] == "gh" then
+					require("prs.ratelimit").observe(err)
+				end
+				callback(stdout, err)
 			end)
 		end)
 		-- vim.system throws before spawning when the executable is missing.
@@ -129,9 +135,23 @@ function M.api_lines(path, jq, callback)
 end
 
 ---Strings are sent with -f, numbers and booleans with -F, which types them.
+---@param errors table[]
+---@return boolean
+local function all_not_found(errors)
+	for _, failure in ipairs(errors) do
+		if failure.type ~= "NOT_FOUND" then
+			return false
+		end
+	end
+	return true
+end
+
+---`opts.partial`: a request made of many lookups still answers when some of them are NOT_FOUND
+---(a number that is no PR, a repo one cannot see): their nodes are null in the data.
 ---@param variables table<string, string|number|boolean>
 ---@param callback fun(data: table?, err: PrsError?)
-function M.graphql(query, variables, callback)
+---@param opts { partial: boolean? }?
+function M.graphql(query, variables, callback, opts)
 	local args = { "api", "graphql", "-f", "query=" .. query }
 	for name, value in pairs(variables) do
 		local flag = type(value) == "string" and "-f" or "-F"
@@ -146,8 +166,15 @@ function M.graphql(query, variables, callback)
 			callback(nil, { category = "Response Error", message = "unexpected GraphQL response" })
 			return
 		end
-		if decoded.errors and decoded.errors[1] then
-			callback(nil, { category = "GraphQL Error", message = decoded.errors[1].message or "unknown error" })
+		local partial = opts and opts.partial and decoded.data and decoded.errors and all_not_found(decoded.errors)
+		if decoded.errors and decoded.errors[1] and not partial then
+			local failure = {
+				category = "GraphQL Error",
+				message = decoded.errors[1].message or "unknown error",
+				type = decoded.errors[1].type,
+			}
+			require("prs.ratelimit").observe(failure)
+			callback(nil, failure)
 			return
 		end
 		callback(decoded.data, nil)

@@ -1590,6 +1590,140 @@ describe("dashboard", function()
 			assert.same({ "acme/api", 11, "alice" }, requested)
 		end)
 
+		describe("approve", function()
+			local sent, restore_gh
+
+			---@param overrides table?
+			---@return PrsInboxPr
+			local function load_other(overrides)
+				dashboard.open()
+				answer("mine", { mine = {} })
+				answer("others", {
+					requested = { numbered(20, vim.tbl_extend("force", { author = "alice" }, overrides or {})) },
+					reviewed = {},
+				})
+				answer("mentions", { mentions = {} })
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				return assert(dashboard.pr_at_cursor())
+			end
+
+			---@return table?
+			local function approve_row()
+				local items = dashboard.items(assert(dashboard.pr_at_cursor()), assert(dashboard._view()))
+				local in_review = false
+				for _, item in ipairs(items) do
+					if item.label == require("honcho").separator("Review").label then
+						in_review = true
+					elseif item.label == require("honcho").separator("Airtable").label then
+						in_review = false
+					elseif item.label == "Approve" then
+						return vim.tbl_extend("force", item, { in_review = in_review })
+					end
+				end
+			end
+
+			before_each(function()
+				sent = {}
+				restore_gh = helpers.stub(require("prs.gh"), {
+					graphql = function(query, variables, cb)
+						table.insert(sent, { query = query, variables = variables })
+						if query:find("addPullRequestReview", 1, true) then
+							cb({ addPullRequestReview = { pullRequestReview = { id = "R" } } }, nil)
+						else
+							cb({ repository = { pullRequest = { id = "PR_20" } } }, nil)
+						end
+					end,
+				})
+			end)
+
+			after_each(function()
+				helpers.close_pickers()
+				restore_gh()
+			end)
+
+			it("is a dashboard action, bindable and mapped", function()
+				assert.is_true(vim.tbl_contains(require("prs.config").DASHBOARD_ACTIONS, "approve"))
+				vim.g.loaded_prs = nil
+				vim.cmd("runtime plugin/prs.lua")
+				assert.is_truthy(vim.fn.maparg("<Plug>(prs-dashboard-approve)", "n") ~= "")
+			end)
+
+			it("is in the Review section of the menu for the PR of someone else", function()
+				load_other()
+				local row = assert(approve_row())
+				assert.is_true(row.in_review)
+				assert.equals("success", row.color)
+				assert.is_nil(row.disabled)
+			end)
+
+			it("is hidden on my PR", function()
+				dashboard.open()
+				answer("mine", { mine = { numbered(30, { author = ME }) } })
+				answer("others", { requested = {}, reviewed = {} })
+				answer("mentions", { mentions = {} })
+				for _, win in pairs(state().wins) do
+					vim.api.nvim_set_current_win(win)
+					if dashboard.pr_at_cursor() then
+						break
+					end
+				end
+				assert.equals(30, dashboard.pr_at_cursor().number)
+				assert.is_nil(approve_row())
+			end)
+
+			it("is disabled once approved on the current commit, and back after a new one", function()
+				load_other({ reviews = { { login = ME, state = "APPROVED", oid = "head2" } } })
+				assert.equals("already approved", assert(approve_row()).disabled)
+			end)
+
+			it("is offered again when a commit came after the approval", function()
+				load_other({ reviews = { { login = ME, state = "APPROVED", oid = "old" } } })
+				assert.is_nil(assert(approve_row()).disabled)
+			end)
+
+			it("sends nothing when the confirm is cancelled, and gives the focus back", function()
+				load_other()
+				local win = vim.api.nvim_get_current_win()
+				dashboard.run("approve")
+				local confirm = assert(helpers.picker())
+				assert.equals("Cancel", confirm:current().entry.label)
+				confirm:close()
+				vim.wait(100)
+				assert.equals(0, #sent)
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+			end)
+
+			it("approves after the confirm, refreshes the dashboard, and gives the focus back", function()
+				load_other()
+				local win = vim.api.nvim_get_current_win()
+				local before = #fetches
+				dashboard.run("approve")
+				local confirm = assert(helpers.picker())
+				helpers.pick_item(confirm, function(item)
+					return item.entry and item.entry.label
+				end, "Approve")
+				helpers.picker_action(confirm, "confirm")
+				vim.wait(100)
+				assert.equals(2, #sent)
+				assert.same({ owner = "acme", name = "api", number = 20 }, sent[1].variables)
+				assert.matches("event: APPROVE", sent[2].query)
+				assert.same({ id = "PR_20" }, sent[2].variables)
+				assert.is_true(#fetches > before)
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+			end)
+
+			it("sends nothing when run on a PR already approved", function()
+				load_other({ reviews = { { login = ME, state = "APPROVED", oid = "head2" } } })
+				dashboard.run("approve")
+				assert.is_nil(helpers.picker())
+				assert.equals(0, #sent)
+			end)
+		end)
+
 		it("asks which reviewer when there are several", function()
 			local choices
 			local restore = helpers.stub(require("honcho"), {
@@ -2541,6 +2675,13 @@ describe("dashboard", function()
 				end,
 			})
 			load_mine({ waiting(11) })
+			local function free_previews()
+				for _, fetch in ipairs(preview_fetches) do
+					fetch.cb(nil, { category = "gh", message = "skip" })
+				end
+				preview_fetches = {}
+			end
+			free_previews()
 			for _ = 1, 2 do
 				press("K")
 				helpers.wait_for(function()
@@ -2553,6 +2694,7 @@ describe("dashboard", function()
 			answer("mine", { mine = { waiting(11, { updated_at = "2026-12-09T00:00:00Z" }) } })
 			answer("others", { requested = {}, reviewed = {} })
 			answer("mentions", { mentions = {} })
+			free_previews()
 			press("K")
 			helpers.wait_for(function()
 				return calls == 2
@@ -2996,6 +3138,473 @@ describe("dashboard", function()
 		end)
 	end)
 
+	describe("linked PRs", function()
+		local LINK_11 = "https://github.com/acme/api/pull/11"
+		local opened, restore_view, restore_gh, graphql
+
+		---@return string[] the labels of the <CR> menu of the row under the cursor
+		local function menu_labels()
+			local items = dashboard.items(assert(dashboard.pr_at_cursor()), assert(dashboard._view()))
+			return vim.tbl_map(function(item)
+				return item.label
+			end, items)
+		end
+
+		---@return { win: integer, cursor: integer[], mode: string }
+		local function focus()
+			return { win = vim.api.nvim_get_current_win(), cursor = vim.api.nvim_win_get_cursor(0), mode = vim.api.nvim_get_mode().mode }
+		end
+
+		---@return string the title of the PR under the cursor
+		local function row_title()
+			return assert(dashboard.pr_at_cursor()).title
+		end
+
+		---@param label string
+		local function pick(label)
+			local picker = assert(helpers.picker())
+			assert(helpers.pick_item(picker, function(item)
+				return item.entry and item.entry.label
+			end, label))
+			helpers.picker_action(picker, "confirm")
+			vim.wait(100)
+		end
+
+		before_each(function()
+			require("prs.links")._reset()
+			require("prs.linked")._reset()
+			require("prs.queue").extras:clear()
+			opened, graphql = {}, {}
+			restore_view = helpers.stub(require("prs.view"), {
+				open = function(repo, number, opts)
+					table.insert(opened, { repo = repo, number = number, opts = opts })
+				end,
+			})
+			restore_gh = helpers.stub(require("prs.gh"), {
+				graphql = function(query, variables, cb)
+					table.insert(graphql, { query = query, variables = variables })
+					local data = {}
+					for i = 1, #vim.tbl_keys(variables) / 3 do
+						data["a" .. i] = { issueOrPullRequest = { __typename = "PullRequest", title = "Remote " .. variables["n" .. i] } }
+					end
+					cb(data, nil)
+				end,
+			})
+		end)
+
+		after_each(function()
+			helpers.close_pickers()
+			restore_view()
+			restore_gh()
+		end)
+
+		describe("badge", function()
+			it("marks the rows with a PR linked, in its own color, and nothing else", function()
+				load_mine({ waiting(11, { body = "after " .. LINK_11:gsub("11$", "12") }), waiting(12), waiting(13, { body = "Closes #99" }) })
+				local lines = section_lines("waiting_review")
+				assert.is_truthy(lines[1]:find("⇄", 1, true))
+				assert.is_truthy(lines[2]:find("⇄", 1, true))
+				assert.is_nil(lines[3]:find("⇄", 1, true))
+				assert.equals(2, highlighted("waiting_review", "PrsDashboardLinked"))
+				assert.equals(vim.fn.strdisplaywidth(lines[1]), vim.fn.strdisplaywidth(lines[3]))
+			end)
+
+			it("counts #12 once the dashboard holds PR 12, and a stack both ways", function()
+				load_mine({
+					waiting(11, { body = "see #12" }),
+					waiting(12),
+					waiting(14, { head = "child", base = "parent" }),
+					waiting(15, { head = "parent", base = "main" }),
+					waiting(16),
+				})
+				local lines = section_lines("waiting_review")
+				local marked = {}
+				for _, line in ipairs(lines) do
+					local title = line:match("PR (%d+)")
+					marked[title] = line:find("⇄", 1, true) ~= nil
+				end
+				assert.same({ ["11"] = true, ["12"] = true, ["14"] = true, ["15"] = true, ["16"] = false }, marked)
+			end)
+
+			it("shows no column in a section where no row has a link", function()
+				load_mine({ waiting(11), waiting(12) })
+				assert.is_nil(section_lines("waiting_review")[1]:find("⇄", 1, true))
+				assert.equals(0, highlighted("waiting_review", "PrsDashboardLinked"))
+			end)
+
+			it("takes its icon from dashboard.icons, and falls back to ASCII", function()
+				helpers.setup({ dashboard = { icons = { linked = "LK" } } })
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				assert.is_truthy(section_lines("waiting_review")[1]:find("LK", 1, true))
+				dashboard._reset()
+				helpers.setup({ dashboard = { ascii = true } })
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				assert.is_truthy(section_lines("waiting_review")[1]:find("&", 1, true))
+				assert.is_nil(section_lines("waiting_review")[1]:find("⇄", 1, true))
+			end)
+
+			it("defines its highlight group for the user to override", function()
+				local hl = vim.api.nvim_get_hl(0, { name = "PrsDashboardLinked", link = true })
+				assert.equals("Identifier", hl.link)
+			end)
+		end)
+
+		describe("the <CR> menu", function()
+			it("offers both actions in Open on a row with a link, and neither without", function()
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12, { body = "nothing" }), waiting(13) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				assert.is_true(vim.tbl_contains(menu_labels(), "Open linked PRs"))
+				assert.is_true(vim.tbl_contains(menu_labels(), "Go to a linked PR"))
+				vim.api.nvim_win_set_cursor(0, { 3, 0 })
+				assert.is_false(vim.tbl_contains(menu_labels(), "Open linked PRs"))
+				assert.is_false(vim.tbl_contains(menu_labels(), "Go to a linked PR"))
+			end)
+
+			it("counts the links in the description of the action", function()
+				load_mine({ waiting(11, { body = "see #12 and #13" }), waiting(12), waiting(13) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local items = dashboard.items(assert(dashboard.pr_at_cursor()), assert(dashboard._view()))
+				local item = assert(vim.iter(items):find(function(i)
+					return i.label == "Open linked PRs"
+				end))
+				assert.equals("2 links", item.desc)
+			end)
+
+			it("sits in the Open section, after the browser", function()
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local labels = menu_labels()
+				local open = vim.fn.index(labels, require("honcho").separator("Open").label)
+				local browser = vim.fn.index(labels, "Open in browser")
+				local linked = vim.fn.index(labels, "Open linked PRs")
+				local copy = vim.fn.index(labels, require("honcho").separator("Copy").label)
+				assert.is_true(open < browser and browser < linked and linked < copy)
+			end)
+		end)
+
+		describe("Open linked PRs", function()
+			it("opens the only link in a split to the right, without asking GitHub", function()
+				load_mine({ waiting(11, { body = "see " .. LINK_11:gsub("11$", "12") }), waiting(12) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				dashboard.run("linked")
+				assert.same({ { repo = "acme/api", number = 12, opts = { win = state().host_win, split = true } } }, opened)
+				assert.equals(0, #graphql)
+			end)
+
+			it("asks one batched request about the #n the dashboard does not hold, and opens a PR", function()
+				load_mine({ waiting(11, { body = "see #98" }) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				dashboard.run("linked")
+				assert.equals(1, #graphql)
+				assert.same({ o1 = "acme", r1 = "api", n1 = 98 }, graphql[1].variables)
+				assert.equals(98, opened[1].number)
+			end)
+
+			it("lists several, the PRs that link here too, and opens the chosen one", function()
+				load_mine({
+					waiting(11, { body = "see #12" }),
+					waiting(12),
+					waiting(13, { body = "after #11" }),
+				})
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				dashboard.run("linked")
+				local picker = assert(helpers.picker())
+				local descs = {}
+				for _, item in ipairs(picker:items()) do
+					descs[item.entry.label] = item.entry.desc
+				end
+				assert.is_nil(descs["#12  PR 12"])
+				assert.equals("links here", descs["#13  PR 13"])
+				pick("#13  PR 13")
+				assert.equals(13, opened[1].number)
+				assert.is_true(opened[1].opts.split)
+			end)
+
+			it("gives the window, the cursor and the mode back after a cancel and after a confirm", function()
+				load_mine({ waiting(11, { body = "see #12 #13" }), waiting(12), waiting(13) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local before = focus()
+				dashboard.run("linked")
+				assert(helpers.picker()):close()
+				vim.wait(100)
+				assert.same(before, focus())
+				assert.same({}, opened)
+				dashboard.run("linked")
+				pick("#12  PR 12")
+				assert.same(before, focus())
+				assert.equals(12, opened[1].number)
+			end)
+
+			it("says so when the only #n is an issue", function()
+				restore_gh()
+				restore_gh = helpers.stub(require("prs.gh"), {
+					graphql = function(_, _, cb)
+						cb({ a1 = { issueOrPullRequest = { __typename = "Issue" } } }, nil)
+					end,
+				})
+				local notes, restore_notes = helpers.capture_notifications()
+				load_mine({ waiting(11, { body = "Closes #98" }) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				dashboard.run("linked")
+				restore_notes()
+				assert.same({}, opened)
+				assert.equals("no PR is linked with this one", notes[#notes].message)
+			end)
+		end)
+
+		describe("gp", function()
+			it("is a default key of the sections, not of the strips", function()
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				assert.equals(1, vim.fn.maparg("gp", "n", false, true).buffer or 0)
+				assert.equals(1, #vim.tbl_filter(function(m)
+					return m.lhs == "gp"
+				end, vim.api.nvim_buf_get_keymap(state().bufs.waiting_review, "n")))
+			end)
+
+			it("jumps to the row of the linked PR in the same section", function()
+				load_mine({ waiting(11, { body = "see #13" }), waiting(12), waiting(13) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gp")
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+				assert.equals("PR 13", row_title())
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+				assert.same({}, opened)
+			end)
+
+			it("jumps to the section that holds it", function()
+				dashboard.open()
+				answer("mine", {
+					mine = {
+						numbered(10, { review_decision = "CHANGES_REQUESTED", body = "see #11" }),
+						waiting(11),
+					},
+				})
+				answer("others", { requested = {}, reviewed = {} })
+				answer("mentions", { mentions = {} })
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				press("gp")
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+				assert.equals("PR 11", row_title())
+				assert.same({}, opened)
+			end)
+
+			it("unfolds the repo group, the section and the column that hide it", function()
+				helpers.setup({ dashboard = { keys = { fold_section = "gz", fold_column = "gc" } } })
+				dashboard._reset()
+				dashboard.open()
+				answer("mine", { mine = { waiting(11), waiting(12) } })
+				answer("others", {
+					requested = { numbered(20, { author = "alice", body = "see " .. LINK_11 }) },
+					reviewed = {},
+				})
+				answer("mentions", { mentions = {} })
+				local function from_others()
+					vim.api.nvim_set_current_win(state().wins.to_review)
+					vim.api.nvim_win_set_cursor(0, { 1, 0 })
+				end
+
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("za")
+				assert.equals(1, #section_lines("waiting_review"))
+				from_others()
+				press("gp")
+				assert.equals("PR 11", row_title())
+				assert.equals(2, #section_lines("waiting_review"))
+
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gz")
+				assert.same({ "▸ Waiting review (2)" }, section_lines("waiting_review"))
+				from_others()
+				press("gp")
+				assert.equals("PR 11", row_title())
+				assert.equals(2, #section_lines("waiting_review"))
+
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gc")
+				assert.is_nil(state().wins.waiting_review)
+				from_others()
+				press("gp")
+				assert.is_not_nil(state().wins.waiting_review)
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+				assert.equals("PR 11", row_title())
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+			end)
+
+			it("opens a section the accordion keeps on one line", function()
+				vim.o.lines = 26
+				dashboard.open()
+				local mine = { numbered(100, { review_decision = "CHANGES_REQUESTED", body = "see #204" }) }
+				for i = 101, 103 do
+					table.insert(mine, numbered(i, { review_decision = "CHANGES_REQUESTED" }))
+				end
+				for i = 201, 204 do
+					table.insert(mine, numbered(i))
+				end
+				for i = 301, 304 do
+					table.insert(mine, numbered(i, { is_draft = true }))
+				end
+				answer("mine", { mine = mine })
+				answer("others", { requested = {}, reviewed = {} })
+				answer("mentions", { mentions = {} })
+				assert.is_true(state().accordion)
+				assert.is_nil(state().wins.waiting_review)
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				vim.api.nvim_win_set_cursor(0, { 1, 0 })
+				press("gp")
+				assert.is_not_nil(state().wins.waiting_review)
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+				assert.equals("PR 204", row_title())
+				assert.is_nil(state().wins.to_act)
+			end)
+
+			it("opens a PR the dashboard does not show in a split, without asking GitHub", function()
+				load_mine({ waiting(11, { body = "see https://github.com/acme/web/pull/7" }) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gp")
+				assert.same({ { repo = "acme/web", number = 7, opts = { win = state().host_win, split = true } } }, opened)
+				assert.equals(0, #graphql)
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+			end)
+
+			it("opens a #n the dashboard does not hold in a split, once GitHub says it is a PR", function()
+				load_mine({ waiting(11, { body = "see #98" }) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gp")
+				assert.equals(1, #graphql)
+				assert.same({ { repo = "acme/api", number = 98, opts = { win = state().host_win, split = true } } }, opened)
+			end)
+
+			it("lists several first, jumps to the chosen one, and gives the focus back on cancel", function()
+				load_mine({
+					waiting(11, { body = "see #12 and #13 and https://github.com/acme/web/pull/7" }),
+					waiting(12),
+					waiting(13),
+				})
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local before = focus()
+				press("gp")
+				local picker = assert(helpers.picker())
+				picker:close()
+				vim.wait(100)
+				assert.same(before, focus())
+				assert.same({}, opened)
+				press("gp")
+				pick("#13  PR 13")
+				assert.equals("PR 13", row_title())
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+				vim.api.nvim_win_set_cursor(0, { 1, 0 })
+				press("gp")
+				assert.equals(1, #graphql)
+				pick("acme/web#7  Remote 7")
+				assert.equals(7, opened[1].number)
+				assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+			end)
+
+			it("follows a stack, up and down", function()
+				load_mine({
+					waiting(11, { head = "a", base = "main" }),
+					waiting(12, { head = "b", base = "a" }),
+				})
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				local at = row_title()
+				press("gp")
+				assert.is_not.equals(at, row_title())
+				press("gp")
+				assert.equals(at, row_title())
+			end)
+
+			it("follows a PR that links here", function()
+				load_mine({ waiting(11), waiting(12, { body = "stacked on #11" }) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				assert.equals("PR 11", row_title())
+				press("gp")
+				assert.equals("PR 12", row_title())
+			end)
+
+			it("says so on a row with no link", function()
+				local notes, restore_notes = helpers.capture_notifications()
+				load_mine({ waiting(11) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				press("gp")
+				restore_notes()
+				assert.equals("no PR is linked with this one", notes[#notes].message)
+				assert.same({}, opened)
+			end)
+
+			it("is in the help", function()
+				dashboard.open()
+				answer_all()
+				dashboard.help()
+				local float = vim.api.nvim_get_current_buf()
+				local text = table.concat(vim.api.nvim_buf_get_lines(float, 0, -1, false), "\n")
+				assert.is_truthy(text:find("gp  ", 1, true))
+				vim.cmd("close")
+			end)
+		end)
+
+		describe("binding", function()
+			it("binds both actions through dashboard.keys", function()
+				helpers.setup({ dashboard = { keys = { linked = "gl", goto_linked = "gj" } } })
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				assert.equals(1, vim.fn.maparg("gl", "n", false, true).buffer)
+				press("gl")
+				assert.equals(12, opened[1].number)
+				press("gj")
+				assert.equals("PR 12", row_title())
+			end)
+
+			it("has a <Plug> mapping for both, and one for the PR buffer", function()
+				vim.g.loaded_prs = nil
+				vim.cmd("runtime plugin/prs.lua")
+				for _, plug in ipairs({ "<Plug>(prs-dashboard-linked)", "<Plug>(prs-dashboard-goto_linked)", "<Plug>(prs-linked)" }) do
+					assert.is_truthy(vim.fn.maparg(plug, "n") ~= "", plug)
+				end
+			end)
+
+			it("lets <Plug>(prs-linked) act on the dashboard row, else on the PR buffer", function()
+				load_mine({ waiting(11, { body = "see #12" }), waiting(12) })
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				require("prs.linked").at_cursor()
+				assert.equals(12, opened[1].number)
+				local restore = helpers.stub(require("prs.view"), {
+					session = function()
+						return { repo = "acme/api", pr = helpers.pr({ repo = "acme/api", number = 40, body = "see https://github.com/acme/api/pull/41" }) }
+					end,
+				})
+				dashboard._reset()
+				require("prs.linked").at_cursor()
+				restore()
+				assert.equals(41, opened[2].number)
+			end)
+		end)
+
+		describe("from the PR buffer", function()
+			it("lists the PRs of the dashboard that link here, and the stack", function()
+				load_mine({ waiting(12, { body = "stacked on #11" }), waiting(14, { head = "child", base = "feature" }) })
+				local pr = helpers.pr({ repo = "acme/api", number = 11, head = "feature", base = "main", body = "" })
+				local list = require("prs.linked").of_session({ repo = "acme/api", pr = pr })
+				local seen = {}
+				for _, link in ipairs(list) do
+					seen[link.number] = table.concat(link.notes, ",")
+				end
+				assert.same({ [12] = "links here", [14] = "stack child" }, seen)
+				assert.equals("PR 12", vim.iter(list):find(function(l)
+					return l.number == 12
+				end).title)
+			end)
+
+			it("only reads the description when the dashboard is closed", function()
+				local pr = helpers.pr({ repo = "acme/api", number = 11, body = "see #3" })
+				local list = require("prs.linked").of_session({ repo = "acme/api", pr = pr })
+				assert.same({ 3 }, vim.tbl_map(function(l)
+					return l.number
+				end, list))
+			end)
+		end)
+	end)
+
 	describe("accordion", function()
 		---@param first integer
 		---@param count integer
@@ -3365,24 +3974,101 @@ describe("dashboard", function()
 			assert.is_true(os.time() - state().updated_at < 5)
 		end)
 
-		it("does not refresh a young dashboard, nor with dashboard.refresh = 0", function()
+		it("validates dashboard.focus_refresh: 5 by default, a bad value is reported and 5 is used", function()
+			local config = require("prs.config")
+			assert.equals(5, config.options.dashboard.focus_refresh)
+			assert.equals(5, config.options.dashboard.refresh)
+			local notes, restore_notes = helpers.capture_notifications()
+			for _, bad in ipairs({ -1, "soon" }) do
+				helpers.setup({ dashboard = { focus_refresh = bad } })
+				assert.equals(5, config.options.dashboard.focus_refresh)
+			end
+			restore_notes()
+			assert.equals(2, #notes)
+			helpers.setup({ dashboard = { focus_refresh = 0 } })
+			assert.equals(0, config.options.dashboard.focus_refresh)
+		end)
+
+		it("does not refresh a young dashboard, and the timer stays off with dashboard.refresh = 0", function()
 			load_mine({ waiting(11) })
 			dashboard._tick()
+			vim.api.nvim_exec_autocmds("FocusGained", {})
 			assert.equals(1, #fetches)
 			helpers.setup({ dashboard = { refresh = 0 } })
 			dashboard._state().updated_at = os.time() - 3600
 			dashboard._tick()
-			vim.api.nvim_exec_autocmds("FocusGained", {})
 			assert.equals(1, #fetches)
 		end)
 
-		it("refreshes on FocusGained when the data is more than a minute old", function()
+		it("still refreshes a stale dashboard on FocusGained with dashboard.refresh = 0", function()
 			load_mine({ waiting(11) })
+			helpers.setup({ dashboard = { refresh = 0 } })
+			dashboard._state().updated_at = os.time() - 3600
+			vim.api.nvim_exec_autocmds("FocusGained", {})
+			assert.equals(2, #fetches)
+		end)
+
+		it("does not refresh on FocusGained when the cursor is outside the dashboard", function()
+			load_mine({ waiting(11) })
+			dashboard._state().updated_at = os.time() - 3600
+			local host = dashboard._state().views and next(dashboard._state().views)
+			vim.cmd("noautocmd vsplit | noautocmd enew")
 			vim.api.nvim_exec_autocmds("FocusGained", {})
 			assert.equals(1, #fetches)
+			if host then
+				vim.cmd("noautocmd call win_gotoid(" .. host .. ")")
+			end
+		end)
+
+		it("refreshes when the cursor enters a stale dashboard from another window", function()
+			load_mine({ waiting(11) })
+			local host = next(dashboard._state().views)
+			vim.cmd("vsplit | enew")
+			local other = vim.api.nvim_get_current_win()
+			dashboard._state().updated_at = os.time() - 8 * 60
+			helpers.setup({ dashboard = { focus_refresh = 7 } })
+			vim.api.nvim_set_current_win(host)
+			vim.wait(50)
+			assert.equals(2, #fetches)
+			vim.api.nvim_win_close(other, true)
+		end)
+
+		it("does not refresh when the cursor enters a dashboard refreshed less than focus_refresh ago", function()
+			load_mine({ waiting(11) })
+			local host = next(dashboard._state().views)
+			vim.cmd("vsplit | enew")
+			local other = vim.api.nvim_get_current_win()
+			dashboard._state().updated_at = os.time() - 6 * 60
+			helpers.setup({ dashboard = { focus_refresh = 7 } })
+			vim.api.nvim_set_current_win(host)
+			vim.wait(50)
+			assert.equals(1, #fetches)
+			vim.api.nvim_win_close(other, true)
+		end)
+
+		it("refreshes on FocusGained when the data is older than dashboard.focus_refresh", function()
+			load_mine({ waiting(11) })
+			dashboard._state().updated_at = os.time() - 120
+			vim.api.nvim_exec_autocmds("FocusGained", {})
+			assert.equals(1, #fetches)
+			dashboard._state().updated_at = os.time() - 6 * 60
+			vim.api.nvim_exec_autocmds("FocusGained", {})
+			assert.equals(2, #fetches)
+		end)
+
+		it("follows a custom dashboard.focus_refresh, and 0 turns the focus refresh off", function()
+			helpers.setup({ dashboard = { focus_refresh = 1 } })
+			load_mine({ waiting(11) })
 			dashboard._state().updated_at = os.time() - 120
 			vim.api.nvim_exec_autocmds("FocusGained", {})
 			assert.equals(2, #fetches)
+			answer_all()
+			helpers.setup({ dashboard = { focus_refresh = 0 } })
+			dashboard._state().updated_at = os.time() - 3600
+			vim.api.nvim_exec_autocmds("FocusGained", {})
+			assert.equals(2, #fetches)
+			dashboard._tick()
+			assert.equals(3, #fetches)
 		end)
 
 		it("drops a refresh asked again while the last one still loads", function()
@@ -3403,6 +4089,105 @@ describe("dashboard", function()
 			dashboard._state().updated_at = os.time() - 150
 			dashboard._tick()
 			assert.is_truthy(select(2, header()):find("updated 2m ago", 1, true))
+		end)
+
+		describe("rate limit", function()
+			local ratelimit = require("prs.ratelimit")
+			local limit = { category = "gh api", message = "gh: API rate limit already exceeded for user ID 1." }
+
+			before_each(function()
+				ratelimit._reset()
+				helpers.capture_notifications()
+			end)
+
+			after_each(function()
+				ratelimit._reset()
+			end)
+
+			it("says so in the header, with the retry time, and not once it is cleared", function()
+				load_mine({ waiting(11) })
+				ratelimit.hit(limit)
+				dashboard._tick()
+				local _, text = header()
+				assert.is_truthy(text:find("rate limited, retry at %d%d:%d%d"))
+				ratelimit.observe(nil)
+				dashboard._tick()
+				_, text = header()
+				assert.is_nil(text:find("rate limited", 1, true))
+			end)
+
+			it("pauses the timer refresh and the FocusGained refresh, then resumes", function()
+				load_mine({ waiting(11) })
+				dashboard._state().updated_at = os.time() - 3600
+				ratelimit.hit(limit)
+				dashboard._tick()
+				vim.api.nvim_exec_autocmds("FocusGained", {})
+				assert.equals(1, #fetches)
+				ratelimit._reset()
+				ratelimit.hit(limit, os.time() - 120)
+				dashboard._tick()
+				assert.equals(2, #fetches)
+			end)
+
+			it("keeps what is shown when the rest of a refresh is skipped", function()
+				load_mine({ waiting(11) })
+				dashboard._state().updated_at = os.time() - 3600
+				dashboard._tick()
+				ratelimit.hit(limit)
+				answer("mine", nil, limit)
+				answer("others", nil, ratelimit.skipped())
+				answer("mentions", nil, ratelimit.skipped())
+				assert.is_truthy(section_lines("waiting_review")[1]:find("PR 11", 1, true))
+				assert.is_truthy(select(2, header()):find("rate limited", 1, true))
+			end)
+
+			it("lets R try at once, keeping the data, and the back-off grows if it fails", function()
+				load_mine({ waiting(11) })
+				ratelimit.hit(limit)
+				local first = ratelimit.retry_at()
+				press("R")
+				assert.equals(2, #fetches)
+				assert.is_truthy(section_lines("waiting_review")[1]:find("PR 11", 1, true))
+				ratelimit.hit(limit)
+				answer("mine", nil, limit)
+				assert.is_true(ratelimit.retry_at() >= first + 59)
+				assert.is_truthy(section_lines("waiting_review")[1]:find("PR 11", 1, true))
+			end)
+
+			it("is not stacked: a refresh asked while one loads is dropped, a stale one is cancelled", function()
+				local cancelled = 0
+				helpers.stub(inbox, {
+					fetch = function(on_request)
+						table.insert(fetches, on_request)
+						return function()
+							cancelled = cancelled + 1
+						end
+					end,
+				})
+				dashboard.REFRESH_DEBOUNCE_MS = 60000
+				dashboard.open()
+				press("R")
+				press("R")
+				assert.equals(1, #fetches)
+				dashboard.REFRESH_DEBOUNCE_MS = 0
+				press("R")
+				assert.equals(2, #fetches)
+				assert.equals(1, cancelled)
+			end)
+
+			it("cancels the queue when the dashboard closes", function()
+				local cancelled = 0
+				helpers.stub(inbox, {
+					fetch = function()
+						return function()
+							cancelled = cancelled + 1
+						end
+					end,
+				})
+				dashboard.open()
+				dashboard._reset()
+				assert.equals(1, cancelled)
+			end)
 		end)
 	end)
 

@@ -58,6 +58,14 @@ function M.session(buf)
 	return sessions[buf or vim.api.nvim_get_current_buf()]
 end
 
+---@param repo string owner/name
+---@param number integer
+---@return PrsSession? the open PR buffer of this PR
+function M.session_of(repo, number)
+	local buf = buffers_by_pr[pr_key(repo, number)]
+	return buf and vim.api.nvim_buf_is_valid(buf) and sessions[buf] or nil
+end
+
 ---@param repo string
 ---@param number integer
 ---@return string
