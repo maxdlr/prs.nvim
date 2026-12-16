@@ -727,7 +727,11 @@ name an issue: they stay candidates until GitHub says what they are.
                 |prs-highlights|; `dashboard.icons.state`, `o - M x` with
                 `dashboard.ascii`). After the title, in one column, the CI
                 state and the review decision of the open and draft PRs,
-                with the dashboard's icons, then the notes. The rows are
+                with the dashboard's icons and colors, then the notes,
+                faint. Only the state icon takes the state color: the
+                title keeps the normal one. With a honcho without
+                `desc_chunks`, the whole row takes the state color and the
+                cues have none. The rows are
                 sorted by state (`linked.sort`). The state comes from the
                 dashboard's data, else from the same request, which asks
                 for it, and is kept for the session.
