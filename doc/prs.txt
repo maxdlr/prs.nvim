@@ -90,6 +90,7 @@ The plugin sets no global keymap.
         disable = {},
         preview = { min_height = 8, hide_when_small = false },
       },
+      linked = { sort = "status" },
       limit = 100,
     })
 <
@@ -184,11 +185,14 @@ dashboard.icons     Icons of the rows, over the defaults: `ci` (`success`,
                     `failure`, `pending`), `review` (`approved`,
                     `changes`, `required`), `new` (the dot), `badge` (the
                     comments waiting on you), `warn`, `airtable` (a
-                    description with an Airtable record link) and `linked`
-                    (a PR linked with the row, |prs-linked|). Example:
+                    description with an Airtable record link), `linked`
+                    (a PR linked with the row, |prs-linked|) and `state`
+                    (`open`, `draft`, `merged`, `closed`: the PRs of the
+                    linked menu, |prs-linked|). Example:
                     `{ ci = { failure = "F" }, badge = "💬" }`.
 dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
-                    `!`, `@`, `&`) for fonts without the Unicode ones.
+                    `!`, `@`, `&`, and `o - M x` for the states of the linked
+                    PRs) for fonts without the Unicode ones.
 dashboard.disable   Built-in sections to leave out, by id: to_act,
                     waiting_review, ready, ci_failing, drafts, to_review,
                     back_to_me, waiting_reply, waiting_author, mentioned.
@@ -201,6 +205,11 @@ dashboard.preview   The preview under the sections: `min_height` (default
                     with the preview at `min_height`, it goes and the
                     sections get its room. `P` shows or hides it at any
                     size. See |prs-dashboard|.
+linked.sort         Order of the linked PRs menu: "status" (default) lists
+                    the open PRs, then the drafts, then the merged and the
+                    closed ones, each group in the order found; "none"
+                    keeps the order found. Another value is reported and
+                    "status" is used.
 limit               Maximum PRs fetched per list.
 
                                                               *prs.setup()*
@@ -398,8 +407,10 @@ Colors are turned into highlight groups on use, and recreated after
                     of `Title`, in bold.
   PrsDashboardGroup  The group titles, the `newer than a week` step, the
                     description of a custom section, the `+N more`
-                    footer and a section folded into one line: faint,
-                    like the rule.
+                    footer and the empty sections: faint, like the rule.
+  PrsDashboardFolded  A section folded into one line, so it never looks
+                    like the faint lines around it: links to
+                    `PrsDashboardBorder`, the color of the section titles.
   PrsDashboardRepo  The repo name above its PRs: the color of `Title`, in
                     bold.
   PrsDashboardBorder  Border and title of the sections: links to `Title`.
@@ -414,6 +425,11 @@ Colors are turned into highlight groups on use, and recreated after
                     Airtable record (`▦`): links to `Special`.
   PrsDashboardLinked  The mark of a PR with a linked PR (`⇄`): links to
                     `Identifier`.
+  PrsLinkedOpen     An open PR in the linked PRs menu: links to
+                    `DiagnosticOk`.
+  PrsLinkedDraft    A draft PR there: links to `Comment`.
+  PrsLinkedMerged   A merged PR there: links to `Statement`.
+  PrsLinkedClosed   A closed PR there: links to `DiagnosticError`.
 
 Other colors are existing groups, such as `Normal`.
 
@@ -705,6 +721,16 @@ name an issue: they stay candidates until GitHub says what they are.
                 `stack parent` and `stack child`, with their titles: those
                 of the dashboard at once, the others fetched in one
                 request (up to 25 links), which also drops the issues.
+                Each row shows `owner/repo#12`, then its state in front:
+                open `●`, draft `◌`, merged `◆`, closed `✖` (`PrsLinkedOpen`,
+                `PrsLinkedDraft`, `PrsLinkedMerged`, `PrsLinkedClosed`,
+                |prs-highlights|; `dashboard.icons.state`, `o - M x` with
+                `dashboard.ascii`). After the title, in one column, the CI
+                state and the review decision of the open and draft PRs,
+                with the dashboard's icons, then the notes. The rows are
+                sorted by state (`linked.sort`). The state comes from the
+                dashboard's data, else from the same request, which asks
+                for it, and is kept for the session.
                 The chosen one opens in a split. The menu gives back the
                 window, the cursor and the mode when dismissed. When the
                 cursor left the window while GitHub was asked, nothing

@@ -3311,11 +3311,15 @@ describe("dashboard", function()
 				local picker = assert(helpers.picker())
 				local descs = {}
 				for _, item in ipairs(picker:items()) do
-					descs[item.entry.label] = item.entry.desc
+					descs[item.entry.label] = type(item.entry.desc) == "table"
+						and table.concat(vim.tbl_map(function(chunk)
+							return chunk[1]
+						end, item.entry.desc))
+					or item.entry.desc
 				end
-				assert.is_nil(descs["#12  PR 12"])
-				assert.equals("links here", descs["#13  PR 13"])
-				pick("#13  PR 13")
+				assert.equals(dashboard.icon("review", "required"), descs["acme/api#12  PR 12"])
+				assert.is_truthy(descs["acme/api#13  PR 13"]:match("links here$"))
+				pick("acme/api#13  PR 13")
 				assert.equals(13, opened[1].number)
 				assert.is_true(opened[1].opts.split)
 			end)
@@ -3330,7 +3334,7 @@ describe("dashboard", function()
 				assert.same(before, focus())
 				assert.same({}, opened)
 				dashboard.run("linked")
-				pick("#12  PR 12")
+				pick("acme/api#12  PR 12")
 				assert.same(before, focus())
 				assert.equals(12, opened[1].number)
 			end)
@@ -3489,7 +3493,7 @@ describe("dashboard", function()
 				assert.same(before, focus())
 				assert.same({}, opened)
 				press("gp")
-				pick("#13  PR 13")
+				pick("acme/api#13  PR 13")
 				assert.equals("PR 13", row_title())
 				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
 				assert.equals("n", vim.api.nvim_get_mode().mode)
@@ -3650,6 +3654,19 @@ describe("dashboard", function()
 
 		before_each(function()
 			vim.o.lines = 26
+		end)
+
+		it("draws a folded section in PrsDashboardFolded, not in the faint color of the lines around it", function()
+			load_crowded()
+			local label = assert(state().labels["collapsed:waiting_review"])
+			local marks = vim.api.nvim_buf_get_extmarks(label.buf, -1, 0, -1, { details = true })
+			local groups = vim.tbl_map(function(mark)
+				return mark[4].hl_group
+			end, marks)
+			assert.is_true(vim.tbl_contains(groups, "PrsDashboardFolded"))
+			assert.is_false(vim.tbl_contains(groups, "PrsDashboardGroup"))
+			local folded = vim.api.nvim_get_hl(0, { name = "PrsDashboardFolded" })
+			assert.equals("PrsDashboardBorder", folded.link)
 		end)
 
 		it("folds nothing when every section fits", function()

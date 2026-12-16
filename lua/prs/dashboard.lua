@@ -157,6 +157,7 @@ end
 local UNICODE_ICONS = {
 	ci = { success = style.CHECKS.success.icon, failure = style.CHECKS.failure.icon, pending = style.CHECKS.pending.icon },
 	review = { approved = "✔", changes = "✘", required = "○" },
+	state = { open = "●", draft = "◌", merged = "◆", closed = "✖" },
 	new = "●",
 	badge = "↩",
 	warn = "⚠",
@@ -166,6 +167,7 @@ local UNICODE_ICONS = {
 local ASCII_ICONS = {
 	ci = { success = "+", failure = "x", pending = "~" },
 	review = { approved = "+", changes = "x", required = "?" },
+	state = { open = "o", draft = "-", merged = "M", closed = "x" },
 	new = "*",
 	badge = "!",
 	warn = "!",
@@ -175,8 +177,8 @@ local ASCII_ICONS = {
 local REVIEW_HL = { approved = "DiagnosticOk", changes = "DiagnosticError", required = "DiagnosticWarn" }
 
 ---The icon of a row: the one of `dashboard.icons`, else the default (ASCII with `dashboard.ascii`).
----@param group 'ci'|'review'|'new'|'badge'|'warn'|'airtable'|'linked'
----@param key string? the state, for `ci` and `review`
+---@param group 'ci'|'review'|'state'|'new'|'badge'|'warn'|'airtable'|'linked'
+---@param key string? the state, for `ci`, `review` and `state`
 ---@return string
 local function icon(group, key)
 	local options = config.options.dashboard
@@ -189,7 +191,7 @@ local function icon(group, key)
 	return type(custom) == "string" and custom or base[group]
 end
 
----@param group 'ci'|'review'
+---@param group 'ci'|'review'|'state'
 ---@return integer display cells of the widest icon of the group
 local function icon_width(group)
 	local width = 1
@@ -212,6 +214,11 @@ local function review_key(pr)
 		return "required"
 	end
 end
+
+M.icon = icon
+M.icon_width = icon_width
+M.review_key = review_key
+M.REVIEW_HL = REVIEW_HL
 
 ---@class PrsDashboardRowOptions
 ---@field prefix string? the stack glyphs before the title
@@ -529,6 +536,7 @@ local function define_highlights()
 	vim.api.nvim_set_hl(0, "PrsDashboardAirtable", { link = "Special", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardLinked", { link = "Identifier", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorder", { link = "Title", default = true })
+	vim.api.nvim_set_hl(0, "PrsDashboardFolded", { link = "PrsDashboardBorder", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorderActive", { link = "FloatBorder", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
 end
@@ -1011,7 +1019,7 @@ local function place_labels(view, labels)
 		end
 		local text, hl = " " .. label.text, "PrsDashboardColumn"
 		if label.kind == "collapsed" then
-			text, hl = label.text .. (label.note or ""), "PrsDashboardGroup"
+			text, hl = label.text .. (label.note or ""), "PrsDashboardFolded"
 		elseif label.kind == "empty" or label.kind == "hidden" then
 			hl = "PrsDashboardGroup"
 		elseif label.kind == "group" then
@@ -2257,7 +2265,6 @@ M.ACTIONS.linked = {
 	end,
 	run = function(pr, view)
 		linked.choose(links_of(pr), {
-			repo = pr.repo,
 			title = "Linked with " .. pr_key(pr),
 			on_pick = function(link)
 				if link.pr then
@@ -2278,7 +2285,6 @@ M.ACTIONS.goto_linked = {
 	end,
 	run = function(pr, view)
 		linked.choose(links_of(pr), {
-			repo = pr.repo,
 			title = "Linked with " .. pr_key(pr),
 			on_pick = function(link)
 				go_to(view, link)

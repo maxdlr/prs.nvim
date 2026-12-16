@@ -213,6 +213,7 @@ local CI_STATES = {
 	PENDING = "pending",
 	EXPECTED = "pending",
 }
+M.CI_STATES = CI_STATES
 
 ---@param nodes table?
 ---@return PrsInboxReview[]

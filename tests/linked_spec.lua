@@ -16,16 +16,29 @@ local function link(number, fields)
 	}, fields or {})
 end
 
+---@param desc string|table|nil a description, or its chunks
+---@return string?
+local function desc_text(desc)
+	if type(desc) ~= "table" then
+		return desc
+	end
+	return table.concat(vim.tbl_map(function(chunk)
+		return chunk[1]
+	end, desc))
+end
+
 describe("linked", function()
 	local restores, sent, answers, notified, picked
 
 	---Answers the next request with what GitHub says of `a1`, `a2`...: `pr` (title), `issue` or nil.
-	---@param nodes table<integer, string|false>
+	---@param nodes table<integer, string|table|false> a table is a PullRequest node, with its fields
 	local function answer(nodes)
 		local data = {}
 		for i, node in pairs(nodes) do
 			if node == "issue" then
 				data["a" .. i] = { issueOrPullRequest = { __typename = "Issue" } }
+			elseif type(node) == "table" then
+				data["a" .. i] = { issueOrPullRequest = vim.tbl_extend("force", { __typename = "PullRequest" }, node) }
 			elseif node then
 				data["a" .. i] = { issueOrPullRequest = { __typename = "PullRequest", title = node } }
 			end
@@ -237,16 +250,16 @@ describe("linked", function()
 			}, choice)
 			local picker = assert(helpers.picker())
 			local shown = labels(picker)
-			assert.is_true(vim.tbl_contains(shown, "#2  Second"))
-			assert.is_true(vim.tbl_contains(shown, "#3  Third"))
+			assert.is_true(vim.tbl_contains(shown, "acme/api#2  Second"))
+			assert.is_true(vim.tbl_contains(shown, "acme/api#3  Third"))
 			assert.is_true(vim.tbl_contains(shown, "acme/web#4  Other repo"))
 			assert.is_false(vim.tbl_contains(shown, "#1"))
 			local descs = {}
 			for _, item in ipairs(picker:items()) do
-				descs[item.entry.label] = item.entry.desc
+				descs[item.entry.label] = desc_text(item.entry.desc)
 			end
-			assert.equals("links here", descs["#2  Second"])
-			assert.equals("stack parent, links here", descs["#3  Third"])
+			assert.equals("links here", descs["acme/api#2  Second"])
+			assert.equals("stack parent, links here", descs["acme/api#3  Third"])
 		end)
 
 		it("opens the chosen one, and gives the window, the cursor and the mode back", function()
@@ -257,7 +270,7 @@ describe("linked", function()
 			local picker = assert(helpers.picker())
 			assert(helpers.pick_item(picker, function(item)
 				return item.entry and item.entry.label
-			end, "#2  B"))
+			end, "acme/api#2  B"))
 			helpers.picker_action(picker, "confirm")
 			vim.wait(100)
 			assert.same({ 2 }, vim.tbl_map(function(l)
@@ -315,6 +328,268 @@ describe("linked", function()
 			assert.equals(0, open_pickers())
 			release()
 			assert.is_truthy(helpers.picker())
+		end)
+	end)
+
+	describe("status", function()
+		local dashboard = require("prs.dashboard")
+
+		---@param number integer
+		---@param fields table? of the dashboard's PR
+		---@return PrsLink
+		local function on_dashboard(number, fields)
+			local pr = vim.tbl_extend("force", { repo = "acme/api", number = number, title = "T" .. number, is_draft = false, reviews = {} }, fields or {})
+			return link(number, { title = pr.title, certain = true, pr = pr, notes = { "links here" } })
+		end
+
+		---@return table<string, HonchoItem> by label
+		local function entries()
+			local by_label = {}
+			for _, item in ipairs(assert(helpers.picker()):items()) do
+				by_label[item.entry.label] = item.entry
+			end
+			return by_label
+		end
+
+		---@return string[] the labels in the order shown
+		local function order()
+			return vim.tbl_map(function(item)
+				return item.entry.label
+			end, assert(helpers.picker()):items())
+		end
+
+		---Four remote PRs, one of each state, listed merged first.
+		local function four_states()
+			answer({
+				{ title = "M", state = "MERGED", merged = true },
+				{ title = "C", state = "CLOSED" },
+				{ title = "D", state = "OPEN", isDraft = true },
+				{ title = "O", state = "OPEN", isDraft = false },
+			})
+			linked.choose({ link(1), link(2), link(3), link(4) }, choice)
+		end
+
+		it("asks the state, the draft flag, the review and the CI of the last commit in the same one request", function()
+			answer({ { title = "A" }, { title = "B" } })
+			linked.choose({ link(1), link(2) }, choice)
+			assert.equals(1, #sent)
+			for _, field in ipairs({ "state", "isDraft", "merged", "reviewDecision", "commits(last: 1)", "statusCheckRollup" }) do
+				assert.is_truthy(sent[1].query:find(field, 1, true), field)
+			end
+		end)
+
+		it("shows each state with its icon and its own highlight", function()
+			four_states()
+			local shown = entries()
+			for label, state in pairs({ ["acme/api#1  M"] = "merged", ["acme/api#2  C"] = "closed", ["acme/api#3  D"] = "draft", ["acme/api#4  O"] = "open" }) do
+				assert.equals(dashboard.icon("state", state), shown[label].icon, label)
+				assert.equals(linked.HIGHLIGHTS[state], shown[label].icon_color, label)
+				assert.is_nil(shown[label].color, label)
+			end
+			local icons, groups = {}, {}
+			for _, state in ipairs({ "open", "draft", "merged", "closed" }) do
+				icons[dashboard.icon("state", state)] = true
+				groups[linked.HIGHLIGHTS[state]] = true
+			end
+			assert.equals(4, vim.tbl_count(icons))
+			assert.equals(4, vim.tbl_count(groups))
+			assert.same("PrsLinkedMerged", linked.HIGHLIGHTS.merged)
+			assert.same("PrsLinkedClosed", linked.HIGHLIGHTS.closed)
+			for _, group in pairs(linked.HIGHLIGHTS) do
+				assert.is_true(vim.tbl_count(vim.api.nvim_get_hl(0, { name = group })) > 0, group)
+			end
+		end)
+
+		it("shows CI and review only on open and draft PRs", function()
+			local rollup = { commits = { nodes = { { commit = { statusCheckRollup = { state = "FAILURE" } } } } }, reviewDecision = "APPROVED" }
+			answer({
+				vim.tbl_extend("force", { title = "M", state = "MERGED" }, rollup),
+				vim.tbl_extend("force", { title = "C", state = "CLOSED" }, rollup),
+				vim.tbl_extend("force", { title = "D", state = "OPEN", isDraft = true }, rollup),
+				vim.tbl_extend("force", { title = "O", state = "OPEN" }, rollup),
+			})
+			linked.choose({ link(1), link(2), link(3), link(4) }, choice)
+			local shown = entries()
+			local ci, review = dashboard.icon("ci", "failure"), dashboard.icon("review", "approved")
+			assert.is_nil(desc_text(shown["acme/api#1  M"].desc))
+			assert.is_nil(desc_text(shown["acme/api#2  C"].desc))
+			for _, label in ipairs({ "acme/api#3  D", "acme/api#4  O" }) do
+				assert.is_truthy(shown[label].desc:find(ci, 1, true), label)
+				assert.is_truthy(shown[label].desc:find(review, 1, true), label)
+			end
+		end)
+
+		it("keeps links here, stack parent and stack child after the cues", function()
+			answer({ { title = "O", state = "OPEN", reviewDecision = "CHANGES_REQUESTED" }, { title = "P", state = "OPEN" } })
+			linked.choose({ link(1, { notes = { "stack parent" } }), link(2, { notes = { "stack child", "links here" } }) }, choice)
+			local shown = entries()
+			assert.equals(dashboard.icon("review", "changes") .. "  stack parent", desc_text(shown["acme/api#1  O"].desc))
+			assert.equals("   stack child, links here", desc_text(shown["acme/api#2  P"].desc))
+		end)
+
+		it("shows the full owner/repo#n on every row, the repo of the PR included", function()
+			four_states()
+			for _, label in ipairs(order()) do
+				assert.is_truthy(label:match("^acme/api#%d+  "), label)
+			end
+		end)
+
+		it("puts open first, then draft, then merged and closed, each group in its own order", function()
+			four_states()
+			assert.same({ "acme/api#4  O", "acme/api#3  D", "acme/api#1  M", "acme/api#2  C" }, order())
+		end)
+
+		it("keeps the order found with linked.sort = none, and validates the option", function()
+			helpers.setup({ linked = { sort = "none" } })
+			four_states()
+			assert.same({ "acme/api#1  M", "acme/api#2  C", "acme/api#3  D", "acme/api#4  O" }, order())
+			helpers.close_pickers()
+			local seen, restore_seen = helpers.capture_notifications()
+			table.insert(restores, restore_seen)
+			helpers.setup({ linked = { sort = "nope" } })
+			assert.equals("status", require("prs.config").options.linked.sort)
+			assert.is_truthy(seen[#seen].message:find("linked.sort", 1, true))
+			helpers.setup({ linked = { sort = 3 } })
+			assert.equals("status", require("prs.config").options.linked.sort)
+			helpers.setup({})
+			assert.equals("status", require("prs.config").options.linked.sort)
+		end)
+
+		it("reads state, CI and review off the dashboard's PR, with no request", function()
+			linked.choose({
+				on_dashboard(1, { ci = "success", review_decision = "APPROVED" }),
+				on_dashboard(2, { is_draft = true, ci = "pending", review_decision = "REVIEW_REQUIRED" }),
+			}, choice)
+			assert.equals(0, #sent)
+			local shown = entries()
+			assert.equals(dashboard.icon("state", "open"), shown["acme/api#1  T1"].icon)
+			assert.equals(dashboard.icon("state", "draft"), shown["acme/api#2  T2"].icon)
+			assert.is_truthy(desc_text(shown["acme/api#1  T1"].desc):find(dashboard.icon("ci", "success"), 1, true))
+			assert.is_truthy(desc_text(shown["acme/api#1  T1"].desc):find(dashboard.icon("review", "approved"), 1, true))
+			assert.is_truthy(desc_text(shown["acme/api#2  T2"].desc):find(dashboard.icon("ci", "pending"), 1, true))
+			assert.is_truthy(desc_text(shown["acme/api#2  T2"].desc):find(dashboard.icon("review", "required"), 1, true))
+		end)
+
+		it("lines the notes up in one column, whatever cues a row has", function()
+			answer({
+				{ title = "A very long title that goes on and on", state = "OPEN", reviewDecision = "APPROVED" },
+				{ title = "B", state = "OPEN", commits = { nodes = { { commit = { statusCheckRollup = { state = "SUCCESS" } } } } } },
+				{ title = "M", state = "MERGED" },
+			})
+			linked.choose({ link(1, { notes = { "links here" } }), link(2, { notes = { "links here" } }), link(3, { notes = { "links here" } }) }, choice)
+			local columns = {}
+			for _, entry in pairs(entries()) do
+				table.insert(columns, vim.fn.strdisplaywidth(desc_text(entry.desc):sub(1, desc_text(entry.desc):find("links here", 1, true) - 1)))
+			end
+			assert.equals(3, #columns)
+			assert.equals(columns[1], columns[2])
+			assert.equals(columns[2], columns[3])
+		end)
+
+		it("uses the ASCII icons with dashboard.ascii", function()
+			helpers.setup({ dashboard = { ascii = true } })
+			answer({
+				{ title = "O", state = "OPEN", reviewDecision = "APPROVED", commits = { nodes = { { commit = { statusCheckRollup = { state = "SUCCESS" } } } } } },
+				{ title = "M", state = "MERGED" },
+				{ title = "X", state = "CLOSED" },
+			})
+			linked.choose({ link(1), link(2), link(3) }, choice)
+			local shown = entries()
+			assert.equals("o", shown["acme/api#1  O"].icon)
+			assert.equals("M", shown["acme/api#2  M"].icon)
+			assert.equals("x", shown["acme/api#3  X"].icon)
+			assert.equals("+ +", desc_text(shown["acme/api#1  O"].desc))
+		end)
+
+		it("takes the icons of dashboard.icons.state", function()
+			helpers.setup({ dashboard = { icons = { state = { merged = "MG" } } } })
+			four_states()
+			assert.equals("MG", entries()["acme/api#1  M"].icon)
+		end)
+
+		it("remembers the status for the session: no second request", function()
+			four_states()
+			helpers.close_pickers()
+			linked.choose({ link(1), link(2), link(3), link(4) }, choice)
+			assert.equals(1, #sent)
+			assert.same({ "acme/api#4  O", "acme/api#3  D", "acme/api#1  M", "acme/api#2  C" }, order())
+		end)
+
+		it("gives the window, the cursor and the mode back after a confirm and after an Esc", function()
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two", "three" })
+			local win = vim.api.nvim_get_current_win()
+			for _, how in ipairs({ "confirm", "cancel" }) do
+				vim.api.nvim_win_set_cursor(win, { 2, 1 })
+				four_states()
+				local picker = assert(helpers.picker())
+				if how == "confirm" then
+					assert(helpers.pick_item(picker, function(item)
+						return item.entry and item.entry.label
+					end, "acme/api#1  M"))
+					helpers.picker_action(picker, "confirm")
+				else
+					picker:close()
+				end
+				vim.wait(100)
+				assert.equals(win, vim.api.nvim_get_current_win(), how)
+				assert.same({ 2, 1 }, vim.api.nvim_win_get_cursor(win), how)
+				assert.equals("n", vim.api.nvim_get_mode().mode, how)
+				answers = {}
+				linked._reset()
+			end
+		end)
+		it("colors the CI, the review and the notes apart, and the state icon alone", function()
+			answer({
+				{
+					title = "O",
+					state = "OPEN",
+					reviewDecision = "CHANGES_REQUESTED",
+					commits = { nodes = { { commit = { statusCheckRollup = { state = "FAILURE" } } } } },
+				},
+				{ title = "P", state = "OPEN", isDraft = true },
+			})
+			linked.choose({ link(1, { notes = { "stack parent" } }), link(2) }, choice)
+			local shown = entries()
+			local first = shown["acme/api#1  O"]
+			assert.equals(linked.HIGHLIGHTS.open, first.icon_color)
+			assert.is_nil(first.color)
+			assert.same({
+				{ dashboard.icon("ci", "failure"), "DiagnosticError" },
+				{ " " },
+				{ dashboard.icon("review", "changes"), dashboard.REVIEW_HL.changes },
+				{ "  stack parent", "Comment" },
+			}, first.desc)
+			assert.is_nil(shown["acme/api#2  P"].desc)
+			assert.equals(linked.HIGHLIGHTS.draft, shown["acme/api#2  P"].icon_color)
+		end)
+
+		describe("without honcho's desc_chunks", function()
+			local restore_has
+
+			before_each(function()
+				restore_has = helpers.stub(require("honcho"), {
+					has = function()
+						return false
+					end,
+				})
+			end)
+
+			after_each(function()
+				restore_has()
+			end)
+
+			it("falls back to a text description and a state-colored row", function()
+				answer({
+					{ title = "M", state = "MERGED" },
+					{ title = "O", state = "OPEN", reviewDecision = "APPROVED" },
+				})
+				linked.choose({ link(1), link(2, { notes = { "links here" } }) }, choice)
+				local shown = entries()
+				assert.equals(linked.HIGHLIGHTS.merged, shown["acme/api#1  M"].color)
+				assert.is_nil(shown["acme/api#1  M"].icon_color)
+				assert.equals(dashboard.icon("review", "approved") .. "  links here", shown["acme/api#2  O"].desc)
+				assert.equals(linked.HIGHLIGHTS.open, shown["acme/api#2  O"].color)
+			end)
 		end)
 	end)
 end)

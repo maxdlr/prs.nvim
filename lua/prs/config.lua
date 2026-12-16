@@ -47,6 +47,10 @@ local notify = require("prs.notify").notify
 ---@field warn string? a child PR approved before its parent
 ---@field airtable string? a PR whose description links an Airtable record
 ---@field linked string? a PR linked with another PR of the dashboard, or by its description
+---@field state table<'open'|'draft'|'merged'|'closed', string>? state of a PR in the linked PRs menu
+
+---@class PrsLinkedConfig
+---@field sort 'status'|'none' `status`: open, then draft, then merged and closed; `none`: as found
 
 ---@class PrsDashboardPreview
 ---@field min_height integer Rows the preview shrinks to, before a section is folded into one line
@@ -80,6 +84,7 @@ local notify = require("prs.notify").notify
 ---@field style PrsStyleConfig
 ---@field threads PrsThreadsConfig
 ---@field dashboard PrsDashboardConfig
+---@field linked PrsLinkedConfig
 ---@field limit integer Max PRs fetched per list
 
 local M = {}
@@ -125,6 +130,7 @@ M.DASHBOARD_ACTIONS = {
 ---Fewest rows `dashboard.preview.min_height` can be.
 M.DASHBOARD_PREVIEW_MIN = 4
 M.DASHBOARD_COPY_FORMATS = { "url", "markdown", "title_url" }
+M.LINKED_SORTS = { "status", "none" }
 M.DASHBOARD_BUILTINS = {
 	"to_act",
 	"waiting_review",
@@ -185,6 +191,7 @@ local defaults = {
 		disable = {},
 		preview = { min_height = 8, hide_when_small = false },
 	},
+	linked = { sort = "status" },
 	limit = 100,
 }
 
@@ -378,6 +385,18 @@ local function validate(options)
 		min_width = width_of("min_width", M.DASHBOARD_COLUMNS_MIN_WIDTH),
 		folded_width = width_of("folded_width", M.DASHBOARD_FOLDED_WIDTH_MIN),
 	}
+
+	local sort = type(options.linked) == "table" and options.linked.sort or nil
+	if options.linked ~= nil and type(options.linked) ~= "table" then
+		notify("Config Error", "linked: not a table, using the defaults", vim.log.levels.WARN)
+	elseif sort ~= nil and not vim.tbl_contains(M.LINKED_SORTS, sort) then
+		notify(
+			"Config Error",
+			string.format("linked.sort: %s is not one of %s, using status", tostring(sort), table.concat(M.LINKED_SORTS, ", ")),
+			vim.log.levels.WARN
+		)
+	end
+	options.linked = { sort = vim.tbl_contains(M.LINKED_SORTS, sort) and sort or "status" }
 end
 
 ---@param opts PrsConfig?

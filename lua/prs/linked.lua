@@ -16,6 +16,9 @@ M.BATCH = 25
 ---@class PrsLinkInfo
 ---@field is_pr boolean
 ---@field title string?
+---@field state 'open'|'draft'|'merged'|'closed'?
+---@field ci PrsInboxCi? the CI state of the last commit
+---@field review_decision string?
 
 ---@type table<string, PrsLinkInfo> by `owner/name#12`, lower case: what GitHub said, kept for the session
 local info = {}
@@ -47,7 +50,7 @@ function M.query(asked)
 		vim.list_extend(declared, { ("$o%d: String!"):format(i), ("$r%d: String!"):format(i), ("$n%d: Int!"):format(i) })
 		table.insert(
 			parts,
-			("a%d: repository(owner: $o%d, name: $r%d) { issueOrPullRequest(number: $n%d) { __typename ... on PullRequest { title } } }"):format(
+			("a%d: repository(owner: $o%d, name: $r%d) { issueOrPullRequest(number: $n%d) { __typename ... on PullRequest { title state isDraft merged reviewDecision commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }"):format(
 				i,
 				i,
 				i,
@@ -57,6 +60,28 @@ function M.query(asked)
 		variables["o" .. i], variables["r" .. i], variables["n" .. i] = owner, name, link.number
 	end
 	return string.format("query(%s) { %s }", table.concat(declared, ", "), table.concat(parts, " ")), variables
+end
+
+---@param node table a PullRequest node of the batched query
+---@return PrsLinkInfo
+local function fetched(node)
+	local state
+	if node.merged == true or node.state == "MERGED" then
+		state = "merged"
+	elseif node.state == "CLOSED" then
+		state = "closed"
+	elseif node.state == "OPEN" then
+		state = node.isDraft == true and "draft" or "open"
+	end
+	local commit = node.commits and node.commits.nodes and node.commits.nodes[1]
+	local rollup = commit and commit.commit and commit.commit.statusCheckRollup
+	return {
+		is_pr = true,
+		title = node.title,
+		state = state,
+		ci = rollup and require("prs.inbox").CI_STATES[rollup.state] or nil,
+		review_decision = node.reviewDecision ~= vim.NIL and node.reviewDecision or nil,
+	}
 end
 
 ---What is known of each link, without a request: the titles GitHub gave, and the ones that are
@@ -97,25 +122,86 @@ function M.resolve(list, callback)
 		for i, link in ipairs(asked) do
 			local node = data["a" .. i] and data["a" .. i].issueOrPullRequest
 			local is_pr = node ~= nil and node.__typename == "PullRequest"
-			info[link.key] = { is_pr = is_pr, title = is_pr and node.title or nil }
+			info[link.key] = is_pr and fetched(node) or { is_pr = false }
 		end
 		callback(apply(list))
 	end)
 end
 
+---@class PrsLinkStatus
+---@field state 'open'|'draft'|'merged'|'closed'
+---@field ci PrsInboxCi? only on an open or a draft PR
+---@field review 'approved'|'changes'|'required'|nil only on an open or a draft PR
+
+---Where a link stands: from the dashboard's PR when it holds it, else from what GitHub said.
 ---@param link PrsLink
----@param repo string? the repo the links are seen from: `#12` rather than `owner/name#12` in it
----@return string
-local function reference(link, repo)
-	if repo and repo:lower() == link.repo:lower() then
-		return "#" .. link.number
+---@return PrsLinkStatus?
+local function status_of(link)
+	local dashboard = require("prs.dashboard")
+	local pr, known = link.pr, info[link.key]
+	if pr then
+		return { state = pr.is_draft and "draft" or "open", ci = pr.ci, review = dashboard.review_key(pr) }
 	end
-	return string.format("%s#%d", link.repo, link.number)
+	if not known or not known.state then
+		return nil
+	end
+	if known.state == "merged" or known.state == "closed" then
+		return { state = known.state }
+	end
+	local review = dashboard.review_key({ review_decision = known.review_decision, reviews = {} })
+	return { state = known.state, ci = known.ci, review = review }
+end
+
+M.HIGHLIGHTS = {
+	open = "PrsLinkedOpen",
+	draft = "PrsLinkedDraft",
+	merged = "PrsLinkedMerged",
+	closed = "PrsLinkedClosed",
+}
+
+local function define_highlights()
+	vim.api.nvim_set_hl(0, "PrsLinkedOpen", { link = "DiagnosticOk", default = true })
+	vim.api.nvim_set_hl(0, "PrsLinkedDraft", { link = "Comment", default = true })
+	vim.api.nvim_set_hl(0, "PrsLinkedMerged", { link = "Statement", default = true })
+	vim.api.nvim_set_hl(0, "PrsLinkedClosed", { link = "DiagnosticError", default = true })
+end
+define_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", {
+	group = vim.api.nvim_create_augroup("PrsLinked", { clear = true }),
+	callback = define_highlights,
+})
+
+local RANK = { open = 1, draft = 2, merged = 3, closed = 3 }
+
+---Open first, then draft, then merged and closed; the order found inside each group. A link GitHub
+---could not describe counts as open: it is not buried.
+---@param rows { link: PrsLink, status: PrsLinkStatus? }[]
+---@return { link: PrsLink, status: PrsLinkStatus? }[]
+local function sorted(rows)
+	local ranked = {}
+	for i, row in ipairs(rows) do
+		ranked[i] = { row = row, rank = row.status and RANK[row.status.state] or 1, at = i }
+	end
+	table.sort(ranked, function(a, b)
+		if a.rank ~= b.rank then
+			return a.rank < b.rank
+		end
+		return a.at < b.at
+	end)
+	return vim.tbl_map(function(entry)
+		return entry.row
+	end, ranked)
+end
+
+---@param text string
+---@param width integer display cells
+---@return string
+local function pad(text, width)
+	return text .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(text)))
 end
 
 ---@class PrsLinkedChoice
 ---@field title string? menu title
----@field repo string? the repo the links are seen from
 ---@field on_pick fun(link: PrsLink)
 
 ---@param final PrsLink[]
@@ -126,17 +212,68 @@ local function present(final, choice)
 	elseif #final == 1 then
 		choice.on_pick(final[1])
 	else
-		local items = vim.tbl_map(function(link)
-			return {
-				icon = style.ICONS.pr,
-				label = reference(link, choice.repo) .. (link.title and ("  " .. link.title) or ""),
-				color = style.MENU.navigate,
-				desc = #link.notes > 0 and table.concat(link.notes, ", ") or nil,
+		local dashboard = require("prs.dashboard")
+		local rows, has_ci, has_review = {}, false, false
+		for _, link in ipairs(final) do
+			local status = status_of(link)
+			has_ci = has_ci or (status ~= nil and status.ci ~= nil)
+			has_review = has_review or (status ~= nil and status.review ~= nil)
+			table.insert(rows, { link = link, status = status })
+		end
+		if require("prs.config").options.linked.sort == "status" then
+			rows = sorted(rows)
+		end
+		local chunked = honcho.has and honcho.has("desc_chunks")
+		local items = vim.tbl_map(function(row)
+			local link, status = row.link, row.status
+			local cues = {}
+			if has_ci then
+				local ci = status and status.ci
+				table.insert(cues, { pad(ci and dashboard.icon("ci", ci) or "", dashboard.icon_width("ci")), ci and style.CHECKS[ci].hl })
+			end
+			if has_review then
+				local review = status and status.review
+				table.insert(cues, {
+					pad(review and dashboard.icon("review", review) or "", dashboard.icon_width("review")),
+					review and dashboard.REVIEW_HL[review],
+				})
+			end
+			local notes = #link.notes > 0 and table.concat(link.notes, ", ") or ""
+			local item = {
+				icon = status and dashboard.icon("state", status.state) or style.ICONS.pr,
+				label = string.format("%s#%d", link.repo, link.number) .. (link.title and ("  " .. link.title) or ""),
 				action = function()
 					choice.on_pick(link)
 				end,
 			}
-		end, final)
+			local color = status and M.HIGHLIGHTS[status.state] or style.MENU.navigate
+			if chunked then
+				item.icon_color = color
+				local desc = {}
+				for i, cue in ipairs(cues) do
+					table.insert(desc, cue)
+					if i < #cues then
+						table.insert(desc, { " " })
+					end
+				end
+				if notes ~= "" then
+					table.insert(desc, { (#cues > 0 and "  " or "") .. notes, "Comment" })
+				end
+				while #desc > 0 and desc[#desc][1]:match("^%s*$") do
+					table.remove(desc)
+				end
+				item.desc = #desc > 0 and desc or nil
+			else
+				item.color = color
+				local parts = vim.tbl_map(function(cue)
+					return cue[1]
+				end, cues)
+				local desc = table.concat(parts, " ") .. (#parts > 0 and notes ~= "" and "  " or "") .. notes
+				desc = desc:gsub("%s+$", "")
+				item.desc = desc ~= "" and desc or nil
+			end
+			return item
+		end, rows)
 		honcho.menu(choice.title or "Linked PRs", items, { border_color = require("prs.config").options.menu.border_color })
 	end
 end
@@ -181,7 +318,6 @@ end
 function M.open_session(session)
 	local win = vim.api.nvim_get_current_win()
 	M.choose(M.of_session(session), {
-		repo = session.repo,
 		on_pick = function(link)
 			M.open(link, win)
 		end,
