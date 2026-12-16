@@ -414,8 +414,8 @@ describe("linked", function()
 			assert.is_nil(desc_text(shown["acme/api#1  M"].desc))
 			assert.is_nil(desc_text(shown["acme/api#2  C"].desc))
 			for _, label in ipairs({ "acme/api#3  D", "acme/api#4  O" }) do
-				assert.is_truthy(shown[label].desc:find(ci, 1, true), label)
-				assert.is_truthy(shown[label].desc:find(review, 1, true), label)
+				assert.is_truthy(desc_text(shown[label].desc):find(ci, 1, true), label)
+				assert.is_truthy(desc_text(shown[label].desc):find(review, 1, true), label)
 			end
 		end)
 
