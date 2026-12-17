@@ -6,7 +6,11 @@ local files = require("prs.files")
 local honcho = require("honcho")
 local hover = require("prs.hover")
 local inbox = require("prs.inbox")
-local layout = require("prs.dashboard_layout")
+local adapter = require("prs.dashboard_adapter")
+local layout = require("prs.dashboard_rows")
+local fit_rules = require("legolar.fit")
+local legolar = require("legolar")
+local legolar_host = require("legolar.host")
 local linked = require("prs.linked")
 local links = require("prs.links")
 local notify = require("prs.notify")
@@ -47,49 +51,15 @@ local COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
 ---@type table<PrsInboxGroup, string>
 local GROUP_TITLES = { act = "To do", wait = "Waiting", rest = "The rest" }
 
----`<C-w>` keys a section float hands to its host window.
-local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
-
----@class PrsDashboardOrigin
----@field win integer
----@field mode string
-
 ---@class PrsDashboardSource
 ---@field status 'loading'|'ok'|'error'
 ---@field err PrsError?
 
----One rendering of the dashboard buffer: the floats drawn over a window that shows it.
----@class PrsDashboardView
----@field host_win integer
----@field host_buf integer
----@field tab integer
----@field wins table<string, integer> section id -> window
----@field bufs table<string, integer>
----@field shown table<string, PrsInboxPr[]> what the lines of each section stand for
----@field placed table<string, string> last geometry and title of each float, to skip no-op moves
----@field labels table<string, { win: integer, buf: integer }> the titles of columns and groups: one-row floats nobody can enter
----@field rects PrsRect[] the sections that are open
----@field nav PrsRect[] the sections that are open or on one line: where `<C-hjkl>` can go
----@field accordion boolean? a section is on one line because there is no room to hold them all open
----@field want_focus string? the section the focus is going to: it opens in the next drawing
----@field column_focus table<string, string> the last section of each column the cursor was in
----@field stacked boolean? the last layout was one column
----@field cursors table<string, integer[]> last cursor of each section
----@field stamp string? host size and data version of the last render
----@field preview_win integer?
----@field preview_buf integer
----@field preview_key string? the PR the preview shows
----@field preview_wait integer
----@field last_section string?
----@field hosting boolean the host window is entered on purpose, not to be sent back to a section
----@field closing boolean
-
----What the buffer is, whichever windows show it.
+---What the buffer is, whichever windows show it. The windows are legolar's: `host.views` has one view
+---for each window that shows the buffer.
 ---@class PrsDashboardState
----@field buf integer
----@field origin PrsDashboardOrigin
----@field views table<integer, PrsDashboardView> by host window
----@field memory { cursors: table<string, integer[]>, last_section: string? } of the last view that went away
+---@field buf integer the host buffer
+---@field host LegolarHost
 ---@field version integer bumped by every change of the data
 ---@field sources table<string, PrsDashboardSource>
 ---@field raw PrsInboxSources
@@ -97,6 +67,10 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@field sections table<string, PrsInboxPr[]>
 ---@field generation integer
 ---@field previews table<string, PrsPullRequest>
+---@field preview_buf integer the buffer of the preview pane
+---@field preview_key string? the PR the preview shows
+---@field preview_wait integer
+---@field plans table<string, { version: integer, plan: table }> the rows of each section, for a version of the data
 ---@field restore { url: string, section: string }? the row to go back to after a refresh
 ---@field preview_force boolean? `true`: the preview shows at any size, `false`: it is hidden (`P`); nil: it follows the room
 ---@field folds { sections: table<string, boolean>, repos: table<string, boolean>, columns: table<string, boolean> } what is folded: a section id, a section id and a repo, or a column name; never saved
@@ -114,12 +88,13 @@ local WINCMD_KEYS = "hjklcqoTsvSnwWptbxrRHJKLz+-<>=_|^"
 ---@type PrsDashboardState?
 local model
 
----Declared here, defined with the windows' bookkeeping below.
-local sync
+
+---Defined with the rows of a section, below.
+local section_plan
 
 ---@return boolean
 local function is_open()
-	return model ~= nil and vim.api.nvim_buf_is_valid(model.buf)
+	return model ~= nil and model.buf ~= nil and vim.api.nvim_buf_is_valid(model.buf)
 end
 
 ---@param text string
@@ -161,6 +136,7 @@ local UNICODE_ICONS = {
 	new = "●",
 	badge = "↩",
 	warn = "⚠",
+	blocked = "⊘",
 	airtable = "▦",
 	linked = "⇄",
 }
@@ -171,13 +147,14 @@ local ASCII_ICONS = {
 	new = "*",
 	badge = "!",
 	warn = "!",
+	blocked = "#",
 	airtable = "@",
 	linked = "&",
 }
 local REVIEW_HL = { approved = "DiagnosticOk", changes = "DiagnosticError", required = "DiagnosticWarn" }
 
 ---The icon of a row: the one of `dashboard.icons`, else the default (ASCII with `dashboard.ascii`).
----@param group 'ci'|'review'|'state'|'new'|'badge'|'warn'|'airtable'|'linked'
+---@param group 'ci'|'review'|'state'|'new'|'badge'|'warn'|'blocked'|'airtable'|'linked'
 ---@param key string? the state, for `ci`, `review` and `state`
 ---@return string
 local function icon(group, key)
@@ -285,7 +262,7 @@ function M.format_row(pr, width, now, opts)
 			table.insert(suffix, { string.format("%d/%d", opts.position, opts.total), "Comment", 4 })
 		end
 		if opts.blocked then
-			table.insert(suffix, { "blocked by parent", "Comment", 1 })
+			table.insert(suffix, { icon("blocked"), "Comment", 1 })
 		end
 		if opts.warn then
 			table.insert(suffix, { icon("warn") .. " approved before its parent", "PrsDashboardWarn", 3 })
@@ -380,127 +357,98 @@ local function set_lines(buf, lines)
 	vim.bo[buf].modified = false
 end
 
----A buffer nobody can type in: Insert mode is left as soon as it starts.
----@param buf integer
-local function read_only(buf)
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].modifiable = false
-	vim.bo[buf].filetype = M.FILETYPE
-	vim.api.nvim_create_autocmd("InsertEnter", {
-		buffer = buf,
-		callback = function()
-			vim.cmd.stopinsert()
-		end,
-	})
-end
-
----@param wipe boolean? the buffer goes away with its last window (the help float)
----@return integer buf
-local function scratch(wipe)
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].bufhidden = wipe and "wipe" or "hide"
-	read_only(buf)
-	return buf
-end
-
----Window-local, whatever the global value is.
----@param win integer
----@param opts table<string, any>
-local function window_options(win, opts)
-	for name, value in pairs(opts) do
-		vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
-	end
-end
-
 ---@param win integer
 ---@return boolean
 local function is_normal(win)
 	return vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_config(win).relative == ""
 end
 
----@param view PrsDashboardView
----@param win integer
----@return string? id
-local function section_of_win(view, win)
-	for id, section_win_id in pairs(view.wins) do
-		if section_win_id == win then
-			return id
+---@param id string
+---@return boolean
+local function is_section(id)
+	for _, section in ipairs(inbox.sections()) do
+		if section.id == id then
+			return true
 		end
 	end
+	return false
 end
 
----The rendering a window belongs to, as its host or as one of its floats.
+---The rendering a window belongs to, as its host window or as one of its floats.
 ---@param win integer
----@return PrsDashboardView? view
+---@return LegolarView? view
 ---@return string? id the section, when the window is one
-local view_of_win
-
----The rendering and the column of a strip of a folded column.
----@param win integer
----@return PrsDashboardView? view
----@return string? name the column
-local function strip_of_win(win)
-	for _, view in pairs(model and model.views or {}) do
-		for id, label in pairs(view.labels) do
-			if label.win == win and vim.startswith(id, "strip:") then
-				return view, id:sub(#"strip:" + 1)
-			end
-		end
-	end
-end
-
-function view_of_win(win)
+local function view_of_win(win)
 	if not model then
 		return nil
 	end
-	if model.views[win] then
-		return model.views[win], nil
+	local host, view, id = legolar_host.find(win)
+	if host ~= model.host then
+		return nil
 	end
-	for _, view in pairs(model.views) do
-		local id = section_of_win(view, win)
-		if id then
-			return view, id
-		end
+	return view, (id and is_section(id)) and id or nil
+end
+
+---The rendering and the column of a strip of a folded column.
+---@param win integer
+---@return LegolarView? view
+---@return string? name the column
+local function strip_of_win(win)
+	if not model then
+		return nil
+	end
+	local host, view, id = legolar_host.find(win)
+	local name = id and id:match("^column:(.+)$")
+	if host == model.host and name then
+		return view, name
 	end
 end
 
 ---The rendering of the current window, else the first one of the current tab.
----@return PrsDashboardView?
+---@return LegolarView?
 local function current_view()
-	local view = view_of_win(vim.api.nvim_get_current_win())
-	if view or not model then
+	if not model then
+		return nil
+	end
+	local host, view = legolar_host.find(vim.api.nvim_get_current_win())
+	if host == model.host and view then
 		return view
 	end
 	local tab = vim.api.nvim_get_current_tabpage()
-	local hosts = vim.tbl_keys(model.views)
-	table.sort(hosts)
-	for _, host in ipairs(hosts) do
-		if model.views[host].tab == tab then
-			return model.views[host]
+	local wins = vim.tbl_keys(model.host.views)
+	table.sort(wins)
+	for _, win in ipairs(wins) do
+		if model.host.views[win].tab == tab then
+			return model.host.views[win]
 		end
 	end
 end
 
----@param view PrsDashboardView
+---The window of a section, or of the strip of a column (`column:<name>`), or of the preview.
+---@param view LegolarView
 ---@param id string
 ---@return integer? win
 local function section_win(view, id)
-	local strip = id:match("^column:(.+)$")
-	if strip then
-		local label = view.labels["strip:" .. strip]
-		return label and vim.api.nvim_win_is_valid(label.win) and label.win or nil
-	end
-	local win = view.wins[id]
-	return win and vim.api.nvim_win_is_valid(win) and win or nil
+	local slot = view.panes[id]
+	return slot and vim.api.nvim_win_is_valid(slot.win) and slot.win or nil
 end
 
----@param view PrsDashboardView
+---What the lines of a section stand for: its PRs, none for a message.
+---@param id string
+---@return PrsInboxPr[]
+local function shown_of(id)
+	if section_status(id) ~= "ok" or model.folds.sections[id] then
+		return {}
+	end
+	return (select(1, section_plan(id)))
+end
+
+---@param view LegolarView
 ---@param id string
 ---@return PrsInboxPr? nil on a context row: it is there to show a stack, not to act on
 local function pr_in_section(view, id)
 	local win = section_win(view, id)
-	local pr = win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]]
+	local pr = win and shown_of(id)[vim.api.nvim_win_get_cursor(win)[1]]
 	return pr and not pr.context and pr or nil
 end
 
@@ -579,33 +527,25 @@ end
 ---@field hidden integer rows the float is too short to show
 ---@field fitting integer rows above the `+N more` footer
 
----@param buf integer
+---What legolar draws of a section: its lines, the highlights of each row, the virtual lines above them, and
+---where the `+N more` marker goes (`shown`, and `cut` rows left out).
 ---@param content PrsDashboardContent
 ---@param width integer
-local function paint(buf, content, width)
-	vim.api.nvim_buf_clear_namespace(buf, NS, 0, -1)
+---@return { lines: string[], spans: table[], above: table<integer, table[]>, shown: integer, cut: integer }
+local function to_render(content, width)
+	local spans, above = {}, {}
 	for i, row in ipairs(content.rows) do
 		for _, span in ipairs(row.spans) do
-			pcall(vim.api.nvim_buf_set_extmark, buf, NS, i - 1, span[1], { end_col = span[2], hl_group = span[3] })
+			spans[#spans + 1] = { row = i - 1, col = span[1], end_col = span[2], hl = span[3] }
 		end
-		local lines = vim.tbl_map(function(line)
-			return virt_line(line, width)
-		end, content.above[i] or {})
-		if #lines > 0 then
-			pcall(vim.api.nvim_buf_set_extmark, buf, NS, i - 1, 0, { virt_lines = lines, virt_lines_above = true })
+		local lines = content.above[i]
+		if lines and #lines > 0 then
+			above[i] = vim.tbl_map(function(line)
+				return virt_line(line, width)
+			end, lines)
 		end
 	end
-	if content.hidden > 0 then
-		local text = string.format(" +%d more", content.hidden)
-		pcall(
-			vim.api.nvim_buf_set_extmark,
-			buf,
-			NS,
-			content.fitting - 1,
-			0,
-			{ virt_lines = { { { text, "PrsDashboardGroup" } } } }
-		)
-	end
+	return { lines = content.lines, spans = spans, above = above, shown = content.fitting, cut = content.hidden }
 end
 
 ---@param message string
@@ -644,6 +584,23 @@ local function known_prs()
 	return all
 end
 
+---The whole stack of a PR among the PRs the dashboard holds, bottom first; the PR alone when
+---it is in no stack.
+---@param pr PrsInboxPr
+---@return PrsInboxPr[]
+function M.stack_of(pr)
+	local entries = layout.stack(known_prs(), known_prs())
+	for i, entry in ipairs(entries) do
+		if pr_key(entry.pr) == pr_key(pr) and entry.total then
+			local first = i - entry.position + 1
+			return vim.tbl_map(function(e)
+				return e.pr
+			end, vim.list_slice(entries, first, first + entry.total - 1))
+		end
+	end
+	return { pr }
+end
+
 ---The PRs the dashboard holds, for the PR buffers that look for the ones linked with theirs.
 ---@return PrsInboxPr[] none while the dashboard is not open
 function M.known()
@@ -678,7 +635,7 @@ end
 ---@return PrsInboxPr[] ordered a parent the section does not hold has `context` set, a placeholder `fold`
 ---@return PrsLineAbove[][] above
 ---@return PrsStackEntry[] entries
-local function section_plan(id, now)
+local function build_plan(id, now)
 	local entries = layout.stack(section_prs(id), known_prs())
 	local counts = {}
 	for _, entry in ipairs(entries) do
@@ -722,6 +679,25 @@ local function section_plan(id, now)
 		table.insert(above[1], 1, { kind = "description", text = (description:gsub("%s+", " ")) })
 	end
 	return ordered, above, entries
+end
+
+---Kept for a version of the data: a section is read for its height, its rows and the row under the cursor.
+---@param id string
+---@param now integer? Unix time, for tests (not kept)
+---@return PrsInboxPr[] ordered
+---@return PrsLineAbove[][] above
+---@return PrsStackEntry[] entries
+function section_plan(id, now)
+	if now then
+		return build_plan(id, now)
+	end
+	local kept = model.plans[id]
+	if not kept or kept.version ~= model.version then
+		local ordered, above, entries = build_plan(id)
+		kept = { version = model.version, plan = { ordered, above, entries } }
+		model.plans[id] = kept
+	end
+	return kept.plan[1], kept.plan[2], kept.plan[3]
 end
 
 ---@param pr PrsInboxPr
@@ -785,8 +761,8 @@ local function section_content(id, inner, height)
 		end
 		lines[i] = rows[i].text
 	end
-	above = layout.strip(above, height)
-	local hidden, fitting = layout.overflow(above, height)
+	above = fit_rules.strip(above, height, { whole = true })
+	local hidden, fitting = fit_rules.overflow(above, height, "line")
 	return { lines = lines, rows = rows, shown = ordered, above = above, hidden = hidden, fitting = fitting }
 end
 
@@ -804,303 +780,31 @@ local function section_title(id)
 	return string.format(" %s (%d) ", title, #section_prs(id))
 end
 
-local BORDER = "FloatBorder:PrsDashboardBorder,FloatTitle:PrsDashboardBorder"
-local BORDER_ACTIVE = "FloatBorder:PrsDashboardBorderActive,FloatTitle:PrsDashboardBorderActive"
-
----The focused section stands out.
-local function highlight_borders()
-	if not model then
-		return
-	end
-	local current = vim.api.nvim_get_current_win()
-	for _, view in pairs(model.views) do
-		for _, win in pairs(view.wins) do
-			if vim.api.nvim_win_is_valid(win) then
-				window_options(win, { winhighlight = win == current and BORDER_ACTIVE or BORDER })
-			end
-		end
-	end
-end
-
----Virtual lines above the first line (its repo header) show only with the window's filler set: without it,
----the float starts on the first PR and the header looks scrolled away. Kept when the whole list fits.
----@param win integer
----@param content PrsDashboardContent
-local function show_top(win, content)
-	local first = content.above[1] and #content.above[1] or 0
-	if first == 0 or content.hidden > 0 or not vim.api.nvim_win_is_valid(win) then
-		return
-	end
-	vim.api.nvim_win_call(win, function()
-		local view = vim.fn.winsaveview()
-		if view.topline ~= 1 or view.topfill ~= first then
-			view.topline, view.topfill = 1, first
-			vim.fn.winrestview(view)
-		end
-	end)
-end
-
----@param view PrsDashboardView
----@param rect PrsRect
----@return table nvim_open_win config of the float whose border box is the rectangle
-local function float_config(view, rect)
-	return {
-		relative = "win",
-		win = view.host_win,
-		row = rect.row,
-		col = rect.col,
-		width = math.max(1, rect.width - 2),
-		height = math.max(1, rect.height - 2),
-		zindex = M.ZINDEX,
-	}
-end
-
 local update_preview
 local set_strip_keymaps
 local set_section_keymaps
 
----@param view PrsDashboardView
-local function schedule_preview(view)
-	view.preview_wait = view.preview_wait + 1
-	local wait = view.preview_wait
+---The preview follows the cursor, after `PREVIEW_DELAY_MS`: scrolling through rows fetches nothing.
+local function schedule_preview()
+	model.preview_wait = model.preview_wait + 1
+	local wait, current = model.preview_wait, model
 	vim.defer_fn(function()
-		if model and model.views[view.host_win] == view and view.preview_wait == wait then
-			update_preview(view)
+		if model == current and model.preview_wait == wait then
+			update_preview()
 		end
 	end, M.PREVIEW_DELAY_MS)
 end
 
----@param view PrsDashboardView
----@param id string
----@param rect PrsRect
-local function place_section(view, id, rect)
-	local open_config = float_config(view, rect)
-	local content = section_content(id, open_config.width, open_config.height)
-	local lines = content.lines
-	local title = section_title(id)
-	local win = section_win(view, id)
-	if not win then
-		local buf = scratch()
-		vim.b[buf].prs_dashboard_section = id
-		set_lines(buf, lines)
-		win = vim.api.nvim_open_win(
-			buf,
-			false,
-			vim.tbl_extend("force", open_config, {
-				style = "minimal",
-				border = "rounded",
-				focusable = false,
-				mouse = true,
-				title = { { title, "FloatTitle" } },
-				title_pos = "left",
-			})
-		)
-		window_options(win, { cursorline = true, wrap = false })
-		view.wins[id], view.bufs[id] = win, buf
-		local saved = view.cursors[id]
-		if saved then
-			pcall(vim.api.nvim_win_set_cursor, win, { math.min(saved[1], #lines), saved[2] })
-		end
-		set_section_keymaps(buf)
-		vim.api.nvim_create_autocmd("CursorMoved", {
-			group = GROUP,
-			buffer = buf,
-			callback = function()
-				view.cursors[id] = vim.api.nvim_win_get_cursor(win)
-				schedule_preview(view)
-			end,
-		})
-	else
-		local key = vim.inspect(open_config) .. title
-		if view.placed[id] ~= key then
-			vim.api.nvim_win_set_config(
-				win,
-				vim.tbl_extend("force", open_config, { title = { { title, "FloatTitle" } }, title_pos = "left" })
-			)
-		end
-	end
-	view.placed[id] = vim.inspect(open_config) .. title
-	set_lines(view.bufs[id], lines)
-	paint(view.bufs[id], content, open_config.width)
-	view.shown[id] = content.shown
-	show_top(win, content)
-end
-
----@param view PrsDashboardView
----@param id string
-local function remove_section(view, id)
-	local win, buf = section_win(view, id), view.bufs[id]
-	if win then
-		view.cursors[id] = vim.api.nvim_win_get_cursor(win)
-	end
-	view.wins[id], view.bufs[id], view.shown[id], view.placed[id] = nil, nil, nil, nil
-	if win then
-		pcall(vim.api.nvim_win_close, win, true)
-	end
-	if buf and vim.api.nvim_buf_is_valid(buf) then
-		pcall(vim.api.nvim_buf_delete, buf, { force = true })
-	end
-end
-
----@param view PrsDashboardView
----@param rect PrsRect
-local function place_preview(view, rect)
-	local open_config = float_config(view, rect)
-	if view.preview_win and vim.api.nvim_win_is_valid(view.preview_win) then
-		vim.api.nvim_win_set_config(view.preview_win, open_config)
-		return
-	end
-	view.preview_win = vim.api.nvim_open_win(
-		view.preview_buf,
-		false,
-		vim.tbl_extend("force", open_config, {
-			style = "minimal",
-			border = "rounded",
-			focusable = false,
-			title = { { " Preview ", "FloatTitle" } },
-			title_pos = "left",
-		})
-	)
-	window_options(view.preview_win, { wrap = true, linebreak = true, conceallevel = 2 })
-end
-
----@param view PrsDashboardView
-local function remove_preview(view)
-	if view.preview_win and vim.api.nvim_win_is_valid(view.preview_win) then
-		pcall(vim.api.nvim_win_close, view.preview_win, true)
-	end
-	view.preview_win = nil
-end
-
----@param view PrsDashboardView
----@param id string
-local function remove_label(view, id)
-	local label = view.labels[id]
-	view.labels[id] = nil
-	if label and vim.api.nvim_win_is_valid(label.win) then
-		pcall(vim.api.nvim_win_close, label.win, true)
-	end
-	if label and vim.api.nvim_buf_is_valid(label.buf) then
-		pcall(vim.api.nvim_buf_delete, label.buf, { force = true })
-	end
-end
-
----The titles of columns and groups: one-row floats that no key or click enters, so the
----cursor only ever walks the PRs. Nothing here takes the focus.
----@param view PrsDashboardView
----@param labels PrsLabel[]
-local function place_labels(view, labels)
-	local keep = {}
-	for _, label in ipairs(labels) do
-		keep[label.id] = true
-		local open_config = {
-			relative = "win",
-			win = view.host_win,
-			row = label.row,
-			col = label.col,
-			width = math.max(1, label.width),
-			height = 1,
-			zindex = M.ZINDEX,
-		}
-		local entry = view.labels[label.id]
-		if not (entry and vim.api.nvim_win_is_valid(entry.win)) then
-			remove_label(view, label.id)
-			local buf = scratch()
-			local win = vim.api.nvim_open_win(
-				buf,
-				false,
-				vim.tbl_extend("force", open_config, { style = "minimal", focusable = false })
-			)
-			window_options(win, { winhighlight = "NormalFloat:Normal" })
-			entry = { win = win, buf = buf }
-			view.labels[label.id] = entry
-		else
-			vim.api.nvim_win_set_config(entry.win, open_config)
-		end
-		local text, hl = " " .. label.text, "PrsDashboardColumn"
-		if label.kind == "collapsed" then
-			text, hl = label.text .. (label.note or ""), "PrsDashboardFolded"
-		elseif label.kind == "empty" or label.kind == "hidden" then
-			hl = "PrsDashboardGroup"
-		elseif label.kind == "group" then
-			text = text .. " " .. string.rep("─", math.max(0, label.width - vim.fn.strdisplaywidth(text) - 1))
-			hl = "PrsDashboardGroup"
-		end
-		set_lines(entry.buf, { text })
-		vim.api.nvim_buf_clear_namespace(entry.buf, NS, 0, -1)
-		vim.api.nvim_buf_set_extmark(entry.buf, NS, 0, 0, { end_col = #text, hl_group = hl })
-		if label.kind == "collapsed" and label.note then
-			vim.api.nvim_buf_set_extmark(entry.buf, NS, 0, #label.text, { end_col = #text, hl_group = "PrsDashboardNew" })
-		end
-	end
-	for _, id in ipairs(vim.tbl_keys(view.labels)) do
-		if not keep[id] and not vim.startswith(id, "strip:") then
-			remove_label(view, id)
-		end
-	end
-end
-
----The strips of the folded columns: floats on the rows of the columns that nobody can enter.
----They live in `view.labels`, under `strip:<name>`.
----@param view PrsDashboardView
----@param strips PrsStrip[]
----@param stats_of fun(name: string): PrsColumnStats
-local function place_strips(view, strips, stats_of)
-	local keep = {}
-	for _, strip in ipairs(strips) do
-		local id = "strip:" .. strip.name
-		keep[id] = true
-		local open_config = {
-			relative = "win",
-			win = view.host_win,
-			row = strip.row,
-			col = strip.col,
-			width = math.max(1, strip.width),
-			height = math.max(1, strip.height),
-			zindex = M.ZINDEX,
-		}
-		local entry = view.labels[id]
-		if not (entry and vim.api.nvim_win_is_valid(entry.win)) then
-			remove_label(view, id)
-			local buf = scratch()
-			local win = vim.api.nvim_open_win(
-				buf,
-				false,
-				vim.tbl_extend("force", open_config, { style = "minimal", focusable = true })
-			)
-			window_options(win, { winhighlight = "NormalFloat:Normal" })
-			set_strip_keymaps(buf)
-			entry = { win = win, buf = buf }
-			view.labels[id] = entry
-		else
-			vim.api.nvim_win_set_config(entry.win, open_config)
-		end
-		local lines = M.strip_lines(strip.name, stats_of(strip.name), strip.width, strip.height)
-		set_lines(entry.buf, vim.tbl_map(function(line)
-			return line.text
-		end, lines))
-		vim.api.nvim_buf_clear_namespace(entry.buf, NS, 0, -1)
-		for row, line in ipairs(lines) do
-			if line.text ~= "" then
-				vim.api.nvim_buf_set_extmark(entry.buf, NS, row - 1, 0, { end_col = #line.text, hl_group = line.hl })
-			end
-		end
-	end
-	for _, id in ipairs(vim.tbl_keys(view.labels)) do
-		if vim.startswith(id, "strip:") and not keep[id] then
-			remove_label(view, id)
-		end
-	end
-end
-
----@param view PrsDashboardView
 ---@param lines string[]
 ---@param extmarks { line: integer, col: integer, opts: table }[]?
-local function set_preview(view, lines, extmarks)
-	set_lines(view.preview_buf, lines)
-	vim.api.nvim_buf_clear_namespace(view.preview_buf, PREVIEW_NS, 0, -1)
-	require("prs.render").apply_extmarks(view.preview_buf, PREVIEW_NS, extmarks or {})
+local function set_preview(lines, extmarks)
+	set_lines(model.preview_buf, lines)
+	vim.api.nvim_buf_clear_namespace(model.preview_buf, PREVIEW_NS, 0, -1)
+	require("prs.render").apply_extmarks(model.preview_buf, PREVIEW_NS, extmarks or {})
 end
+
+---Draws the data again in the windows that show it, from the current version.
+local draw
 
 ---Remembers that the PR was looked at, so its dot goes away.
 ---@param pr PrsInboxPr
@@ -1109,59 +813,54 @@ local function mark_seen(pr)
 		model.version = model.version + 1
 		vim.schedule(function()
 			if model then
-				sync()
+				draw()
 			end
 		end)
 	end
 end
 
 ---Follows the PR under the cursor, of the current section or else the last one visited.
----@param view PrsDashboardView
-function update_preview(view)
-	if not (view.preview_win and vim.api.nvim_win_is_valid(view.preview_win)) then
+function update_preview()
+	local view = current_view()
+	if not (view and section_win(view, "preview")) then
 		return
 	end
 	local current_id = select(2, view_of_win(vim.api.nvim_get_current_win()))
-	local id = (current_id and view.wins[current_id]) and current_id or view.last_section
-	local pr = id and pr_in_section(view, id)
+	local id = (current_id and section_win(view, current_id)) and current_id or view.last
+	local pr = id and is_section(id) and pr_in_section(view, id)
 	if not pr then
-		view.preview_key = nil
-		set_preview(view, { "" })
+		model.preview_key = nil
+		set_preview({ "" })
 		return
 	end
 	local key = pr_key(pr)
-	if view.preview_key == key then
+	if model.preview_key == key then
 		return
 	end
 	mark_seen(pr)
-	view.preview_key = key
+	model.preview_key = key
 	local cached = model.previews[key]
 	if cached then
-		set_preview(view, hover.preview_layout(cached))
+		set_preview(hover.preview_layout(cached))
 		return
 	end
-	set_preview(view, { "Loading " .. key .. "…" })
-	local generation = model.generation
+	set_preview({ "Loading " .. key .. "…" })
+	local generation, current = model.generation, model
 	queue.extra(function(cb)
 		pr_api.fetch(pr.repo, pr.number, cb)
 	end, function(full, err)
-		if
-			not model
-			or model.views[view.host_win] ~= view
-			or model.generation ~= generation
-			or view.preview_key ~= key
-		then
+		if model ~= current or model.generation ~= generation or model.preview_key ~= key then
 			return
 		end
 		if err then
-			view.preview_key = nil
-			set_preview(view, { key .. ": " .. err.message })
+			model.preview_key = nil
+			set_preview({ key .. ": " .. err.message })
 			return
 		end
 		model.previews[key] = full
-		set_preview(view, hover.preview_layout(full))
+		set_preview(hover.preview_layout(full))
 	end, function()
-		return model ~= nil and model.generation == generation and view.preview_key == key
+		return model ~= nil and model == current and model.generation == generation and model.preview_key == key
 	end)
 end
 
@@ -1204,21 +903,6 @@ local function render_header()
 end
 
 ---Moves focus into a section of the rendering: the last one visited, else the first.
----@param view PrsDashboardView
----@param prefer string? section id
----@return boolean moved
-local function focus_section(view, prefer)
-	local first = view.rects[1]
-	for _, id in ipairs({ prefer or false, view.last_section or false, first and first.id or false }) do
-		local win = id and section_win(view, id)
-		if win then
-			vim.api.nvim_set_current_win(win)
-			return true
-		end
-	end
-	return false
-end
-
 ---What a section shows on one line when its column has no room to hold it open.
 ---@param id string
 ---@return string text
@@ -1342,207 +1026,148 @@ local function column_order(sections)
 	return order
 end
 
----The sections that open first when a column cannot hold them all: the one the cursor is in (or is
----going to), else the last one visited, and the last one of each column.
----@param view PrsDashboardView
----@param sections PrsInboxSection[]
----@return string[]
-local function focus_of(view, sections)
-	local column = {}
-	for _, section in ipairs(sections) do
-		column[section.id] = section.column
-	end
-	local win_view, win_id = view_of_win(vim.api.nvim_get_current_win())
-	local first = view.want_focus or (win_view == view and win_id) or view.last_section
-	if first and column[first] then
-		view.column_focus[column[first]] = first
-	end
-	local focus = { first }
-	for _, name in ipairs(column_order(sections)) do
-		local id = view.column_focus[name]
-		if id and id ~= first then
-			table.insert(focus, id)
-		end
-	end
-	return focus
+---The cues of a folded column's strip, a line each.
+---@param column { id: string }
+---@return table[] lines as chunks, with one cell of room after the text
+local function strip_cues(column)
+	local name = column.id:match("^column:(.+)$")
+	local lines = M.strip_lines(name, column_stats(name, inbox.sections()), 1000, 1000)
+	return vim.tbl_map(function(line)
+		return { { line.text, line.hl }, { " " } }
+	end, lines)
 end
 
----@return string[] the folded columns, sorted
-local function folded_names()
-	local names = vim.tbl_keys(model.folds.columns)
-	table.sort(names)
-	return names
+---What legolar draws of a section, for the size its window has.
+---@param ctx { id: string, width: integer, height: integer }
+local function render_section(ctx)
+	if not model then
+		return { lines = { "" } }
+	end
+	return to_render(section_content(ctx.id, ctx.width, ctx.height), ctx.width)
 end
 
----Where the focus goes when the section it was in is gone because its column folded: a section of
----the nearest open column (the one before first), the last one the cursor was in if it is open.
----@param view PrsDashboardView
----@param sections PrsInboxSection[]
----@param geometry PrsGeometry
----@param placed table<string, boolean> the sections that have a float
----@param current integer the window that lost its section
----@return string?
-local function nearest_open_section(view, sections, geometry, placed, current)
-	local own, column_of = nil, {}
-	for _, section in ipairs(sections) do
-		column_of[section.id] = section.column
-		if view.wins[section.id] == current then
-			own = section.column
-		end
-	end
-	local at
-	for i, column in ipairs(geometry.columns) do
-		if column.name == own then
-			at = i
-		end
-	end
-	local function open_in(name)
-		local remembered = view.column_focus[name]
-		if remembered and placed[remembered] and column_of[remembered] == name then
-			return remembered
-		end
-		for _, section in ipairs(sections) do
-			if section.column == name and placed[section.id] then
-				return section.id
+---@param count integer rows cut off
+---@return string
+local function cut_text(count)
+	return string.format(" +%d more", count)
+end
+
+---The properties of every section as legolar draws them, from the data: its title, the rows it
+---wants, the line it shows when its column has no room, and the titles of its column and group.
+---@return table<string, table>
+local function section_props()
+	local props, last_group, counted = {}, {}, {}
+	for _, section in ipairs(inbox.sections()) do
+		local id = section.id
+		counted[section.column] = counted[section.column] or 0
+		local status = section_status(id)
+		if status == "ok" and #section_prs(id) == 0 then
+			props[id] = {
+				title = vim.trim(section_title(id)),
+				height = 1,
+				empty = string.format(" %s (0)", section.title),
+				column_title = false,
+				group_title = false,
+				collapsed_text = false,
+				collapsed_note = false,
+			}
+		else
+			local rows = 1
+			if status == "ok" and not model.folds.sections[id] then
+				rows = fit_rules.screen_rows(select(2, section_plan(id)))
 			end
-		end
-	end
-	for distance = 0, #geometry.columns do
-		for _, i in ipairs({ (at or 0) - distance, (at or 0) + distance }) do
-			local column = geometry.columns[i]
-			local id = column and not column.folded and open_in(column.name)
-			if id then
-				return id
+			local text, note = collapsed_line(id)
+			local column_title = counted[section.column] == 0 and (COLUMN_TITLES[section.column] or section.column)
+			counted[section.column] = counted[section.column] + 1
+			local group_title
+			if last_group[section.column] ~= section.group then
+				group_title = (not section.query) and GROUP_TITLES[section.group] or nil
+				last_group[section.column] = section.group
 			end
+			props[id] = {
+				title = vim.trim(section_title(id)),
+				height = rows,
+				empty = false,
+				column_title = column_title and (" " .. column_title) or false,
+				group_title = group_title and (" " .. group_title) or false,
+				collapsed_text = text,
+				collapsed_note = note and note:sub(2) or false,
+			}
 		end
 	end
-	return geometry.sections[1] and geometry.sections[1].id
+	return props
 end
 
----Lays the floats of one rendering out again from the data and the host window's size.
----@param view PrsDashboardView
----@param force boolean? even when neither the size nor the data changed
-local function render_view(view, force)
-	if not is_open() or not vim.api.nvim_win_is_valid(view.host_win) then
-		return
+---@param buf integer a buffer legolar made
+---@param kind 'pane'|'strip'|'label'
+local function on_buffer(buf, _, _, kind)
+	vim.bo[buf].filetype = M.FILETYPE
+	if kind == "strip" then
+		set_strip_keymaps(buf)
+	elseif kind == "pane" then
+		set_section_keymaps(buf)
+		vim.api.nvim_create_autocmd("CursorMoved", {
+			group = GROUP,
+			buffer = buf,
+			callback = function()
+				if model then
+					schedule_preview()
+				end
+			end,
+		})
 	end
-	local width, height = vim.api.nvim_win_get_width(view.host_win), vim.api.nvim_win_get_height(view.host_win)
+end
+
+---The tree of the dashboard: a column of the data is a column of panes, a section is a pane.
+---@return table
+local function build_tree()
 	local sections = inbox.sections()
-	local focus = focus_of(view, sections)
-	local preview = config.options.dashboard.preview
-	local stamp = string.format(
-		"%d:%d:%d:%s:%s:%d:%s:%s",
-		width,
-		height,
-		model.version,
-		table.concat(focus, ","),
-		tostring(model.preview_force),
-		preview.min_height,
-		tostring(preview.hide_when_small),
-		table.concat(folded_names(), ",")
-	)
-	if view.stamp == stamp and not force then
-		return
-	end
-	view.stamp = stamp
-	local current = vim.api.nvim_get_current_win()
-	local order = column_order(sections)
-	local by_name, columns = {}, {}
-	for _, name in ipairs(order) do
-		local folded = model.folds.columns[name] or nil
+	local props, columns, by_name = section_props(), {}, {}
+	for _, name in ipairs(column_order(sections)) do
 		by_name[name] = {
 			name = name,
-			slots = {},
-			folded = folded,
-			strip_width = folded and M.strip_width(name, column_stats(name, sections)) or nil,
+			panes = {},
+			strip_width = M.strip_width(name, column_stats(name, sections)),
+			strip_lines = strip_cues,
 		}
 		table.insert(columns, by_name[name])
 	end
-	local last_group = {}
-	local counted = {}
 	for _, section in ipairs(sections) do
-		local column = by_name[section.column].slots
-		counted[section.column] = counted[section.column] or 0
-		local status = section_status(section.id)
-		if status == "ok" and #section_prs(section.id) == 0 then
-			table.insert(column, { id = section.id, wanted = 1, empty = string.format("%s (0)", section.title) })
-		else
-			local rows = 1
-			if status == "ok" and not model.folds.sections[section.id] then
-				rows = layout.screen_rows(select(2, section_plan(section.id)))
-			end
-			local slot = { id = section.id, wanted = rows + 2 }
-			slot.collapsed_text, slot.collapsed_note = collapsed_line(section.id)
-			slot.column_title = counted[section.column] == 0 and (COLUMN_TITLES[section.column] or section.column) or nil
-			counted[section.column] = counted[section.column] + 1
-			if last_group[section.column] ~= section.group then
-				slot.group_title = (not section.query) and GROUP_TITLES[section.group] or nil
-				last_group[section.column] = section.group
-			end
-			table.insert(column, slot)
-		end
+		table.insert(
+			by_name[section.column].panes,
+			vim.tbl_extend("force", {
+				id = section.id,
+				render = render_section,
+				cut_text = cut_text,
+				wo = { cursorline = true },
+			}, props[section.id])
+		)
 	end
-	local geometry = layout.compute(width, height, columns, {
-		stack_below = config.options.dashboard.stack_below,
-		min_width = config.options.dashboard.columns.min_width,
-		folded_width = config.options.dashboard.columns.folded_width,
-		stacked = view.stacked,
-		focus = focus,
-		preview = {
-			min_height = preview.min_height,
-			hide_when_small = preview.hide_when_small,
-			force = model.preview_force,
-		},
-	})
-	view.stacked = geometry.stacked
-	view.accordion = geometry.accordion
+	return adapter.tree(columns, model.preview_buf)
+end
 
-	local placed, focus_lost = {}, false
-	for _, rect in ipairs(geometry.sections) do
-		placed[rect.id] = true
+---Gives the panes the data of this version, and the folds of the columns.
+local function apply()
+	local host = model.host
+	for id, props in pairs(section_props()) do
+		host:update(id, props)
 	end
-	for _, rect in ipairs(geometry.sections) do
-		place_section(view, rect.id, rect)
-	end
-	view.rects = geometry.sections
-	view.nav = vim.list_extend(
-		vim.list_extend(vim.list_extend(vim.list_extend({}, geometry.sections), geometry.collapsed), geometry.hidden),
-		geometry.strips
-	)
-	local want = view.want_focus and section_win(view, view.want_focus)
-	view.want_focus = nil
-	for _, section in ipairs(sections) do
-		if not placed[section.id] and view.wins[section.id] then
-			focus_lost = focus_lost or view.wins[section.id] == current
+	for _, name in ipairs(column_order(inbox.sections())) do
+		local id, folded = "column:" .. name, model.folds.columns[name] == true
+		if (host.folds[id] or false) ~= folded then
+			host:fold(id, folded)
 		end
 	end
-	if want then
-		vim.api.nvim_set_current_win(want)
-	elseif focus_lost then
-		local id = nearest_open_section(view, sections, geometry, placed, current)
-		if id then
-			vim.api.nvim_set_current_win(view.wins[id])
-		end
+	host:update("preview", adapter.preview_props(model.preview_force))
+end
+
+function draw()
+	if not model or not model.host then
+		return
 	end
-	for _, section in ipairs(sections) do
-		if not placed[section.id] and view.wins[section.id] then
-			remove_section(view, section.id)
-		end
-	end
-	place_labels(view, geometry.labels)
-	place_strips(view, geometry.strips, function(name)
-		return column_stats(name, sections)
-	end)
-	if not vim.api.nvim_win_is_valid(current) and not want and not focus_lost then
-		focus_section(view)
-	end
-	if geometry.preview then
-		place_preview(view, geometry.preview)
-	else
-		remove_preview(view)
-	end
-	highlight_borders()
-	update_preview(view)
+	apply()
+	model.host:redraw()
+	update_preview()
 end
 
 ---Draws the data again in every rendering.
@@ -1552,11 +1177,7 @@ local function render()
 	end
 	model.version = model.version + 1
 	render_header()
-	for _, view in pairs(model.views) do
-		if view.tab == vim.api.nvim_get_current_tabpage() then
-			render_view(view)
-		end
-	end
+	draw()
 end
 
 ---Back on the row of the PR the cursor was on before a refresh.
@@ -1566,9 +1187,9 @@ local function restore_row()
 		return
 	end
 	model.restore = nil
-	for _, view in pairs(model.views) do
+	for _, view in pairs(model.host.views) do
 		local win = section_win(view, target.section)
-		for row, pr in ipairs(view.shown[target.section] or {}) do
+		for row, pr in ipairs(shown_of(target.section)) do
 			if win and pr.url == target.url then
 				vim.api.nvim_win_set_cursor(win, { row, 0 })
 				break
@@ -1643,9 +1264,7 @@ function M.refresh(opts)
 		local pr, id = M.pr_at_cursor()
 		model.restore = pr and { url = pr.url, section = id } or model.restore
 		model.raw, model.previews, model.discussions = {}, {}, {}
-		for _, view in pairs(model.views) do
-			view.preview_key = nil
-		end
+		model.preview_key = nil
 		model.sections = inbox.classify({}, "")
 		for _, request in ipairs(inbox.requests()) do
 			model.sources[request] = { status = "loading" }
@@ -1663,104 +1282,19 @@ local function can_auto_refresh()
 	return model ~= nil and next(model.pending) == nil and not ratelimit.paused()
 end
 
----Runs `fn` as if from the host window: window commands, jumps and splits then act on the
----host and never on a float. Focus goes back to the section it came from, unless the host
----no longer shows the dashboard.
----@param view PrsDashboardView
----@param fn fun()
-local function in_host(view, fn)
-	local origin = vim.api.nvim_get_current_win()
-	local _, origin_id = view_of_win(origin)
-	if not vim.api.nvim_win_is_valid(view.host_win) then
-		return
-	end
-	view.hosting = true
-	vim.api.nvim_set_current_win(view.host_win)
-	local ok, err = pcall(fn)
-	view.hosting = false
-	if not ok then
-		vim.notify(tostring(err), vim.log.levels.ERROR)
-	end
-	sync()
-	local now = vim.api.nvim_get_current_win()
-	local now_view = model and model.views[now]
-	if now_view and now_view.tab == vim.api.nvim_win_get_tabpage(now) then
-		if not (now_view == view and origin_id and focus_section(view, origin_id)) then
-			focus_section(now_view)
-		end
-	end
-end
-
----The window command of smart-splits when installed, else the native one.
----@param direction PrsDirection
-local function window_move(direction)
-	local names = { h = "left", j = "down", k = "up", l = "right" }
-	local ok, splits = pcall(require, "smart-splits")
-	local go = ok and type(splits) == "table" and splits["move_cursor_" .. names[direction]]
-	if go then
-		return go()
-	end
-	vim.cmd.wincmd(direction)
-end
-
 ---Between sections and the strips of folded columns; past the edge of the dashboard, on to the
 ---window beside it. A strip stays folded: only `=` opens it.
----@param direction PrsDirection
+---@param direction 'h'|'j'|'k'|'l'
 function M.move(direction)
-	local view, id = view_of_win(vim.api.nvim_get_current_win())
-	if not id then
-		local name
-		view, name = strip_of_win(vim.api.nvim_get_current_win())
-		id = name and "column:" .. name
-	end
-	if not view or not id then
-		return
-	end
-	local nav = #view.nav > 0 and view.nav or view.rects
-	local target = layout.neighbor(nav, id, direction)
-	local column_of = {}
-	for _, section in ipairs(inbox.sections()) do
-		column_of[section.id] = section.column
-	end
-	for _ = 1, #nav do
-		local folded = target and column_of[target] and model.folds.columns[column_of[target]]
-		if not (folded and not section_win(view, target)) then
-			break
-		end
-		target = layout.neighbor(nav, target, direction)
-	end
-	local target_win = target and section_win(view, target)
-	if target_win then
-		vim.api.nvim_set_current_win(target_win)
-		if vim.startswith(target, "column:") then
-			vim.api.nvim_win_set_cursor(target_win, { 1, 0 })
-		end
-		return
-	end
-	if target then
-		view.want_focus = target
-		render_view(view, true)
-		view.want_focus = nil
-		return
-	end
-	local origin = vim.api.nvim_get_current_win()
-	view.hosting = true
-	vim.api.nvim_set_current_win(view.host_win)
-	local ok = pcall(window_move, direction)
-	view.hosting = false
-	if not ok or vim.api.nvim_get_current_win() == view.host_win then
-		if vim.api.nvim_win_is_valid(origin) then
-			vim.api.nvim_set_current_win(origin)
-		end
-	end
+	require("legolar.nav").move(direction)
 end
 
----@param view PrsDashboardView
+---@param view LegolarView
 ---@return integer? win a PR buffer already open in the dashboard's tab
 local function view_window(view)
 	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(view.tab)) do
 		if
-			win ~= view.host_win
+			win ~= view.win
 			and vim.api.nvim_win_get_config(win).relative == ""
 			and require("prs.view").session(vim.api.nvim_win_get_buf(win))
 		then
@@ -1839,19 +1373,6 @@ end
 ---@return HonchoFloat
 local function open_float(title, lines, width)
 	return honcho.float(title, lines, { width = width, border_color = config.options.menu.border_color })
-end
-
----The PR buffer of a PR: beside the dashboard, in the window of another PR buffer when there is one.
----@param view PrsDashboardView
----@param pr PrsInboxPr
----@param extra table? more options of `view.open`
-local function open_in_view(view, pr, extra)
-	local win = view_window(view)
-	require("prs.view").open(
-		pr.repo,
-		pr.number,
-		vim.tbl_extend("force", { win = win or view.host_win, split = win == nil }, extra or {})
-	)
 end
 
 ---@type { key: string, title: string }[]
@@ -1934,7 +1455,7 @@ local function redraw_fold(id, repo)
 	if not win then
 		return
 	end
-	for row, pr in ipairs(view.shown[id] or {}) do
+	for row, pr in ipairs(shown_of(id)) do
 		if repo == nil or pr.repo == repo then
 			vim.api.nvim_win_set_cursor(win, { row, 0 })
 			break
@@ -1948,54 +1469,133 @@ local function fold_section(id)
 	redraw_fold(id)
 end
 
----Folds the column of a section to a strip (side by side) or to one line a section (stacked), or
----opens it again. The last open column does not fold.
----An unfolded column takes the focus on its first section.
----@param id string a section of the column, or `column:<name>` for its strip
----@param view PrsDashboardView?
-local function fold_column(id, view)
-	local sections = inbox.sections()
+---The column of a section, or of the strip `column:<name>`.
+---@param id string
+---@param sections PrsInboxSection[]
+---@return string?
+local function column_name(id, sections)
 	local name = id:match("^column:(.+)$")
 	for _, section in ipairs(sections) do
 		if section.id == id then
 			name = section.column
 		end
 	end
-	if not name then
-		return
-	end
+	return name
+end
+
+---0 folded (a strip), 1 open, 2 isolated: open while every other column is folded.
+---@param name string
+---@param sections PrsInboxSection[]
+---@return 0|1|2
+local function column_level(name, sections)
 	local folds = model.folds.columns
-	if folds[name] and view then
-		for _, section in ipairs(sections) do
-			if section.column == name then
-				view.want_focus = view.want_focus or section.id
+	if folds[name] then
+		return 0
+	end
+	local others = 0
+	for _, other in ipairs(column_order(sections)) do
+		if other ~= name then
+			others = others + 1
+			if not folds[other] then
+				return 1
 			end
 		end
 	end
-	if not folds[name] then
+	return others > 0 and 2 or 1
+end
+
+---The section the cursor is in, to give it the focus back: legolar focuses a column that unfolds.
+---@return string?
+local function focused_section()
+	local _, id = view_of_win(vim.api.nvim_get_current_win())
+	return id and not id:match("^column:") and id or nil
+end
+
+---@param folded table<string, boolean> the folded columns, from now on
+---@param keep string? the section that keeps the focus
+local function set_column_folds(folded, keep)
+	local folds = model.folds.columns
+	for name in pairs(folds) do
+		folds[name] = nil
+	end
+	for name in pairs(folded) do
+		folds[name] = true
+	end
+	model.version = model.version + 1
+	render()
+	if keep and section_win(current_view() --[[@as LegolarView]], keep) then
+		model.host:focus(keep)
+	end
+end
+
+---Isolates a column: every other one folds, the cursor stays in its section.
+---@param name string
+---@param sections PrsInboxSection[]
+local function isolate_column(name, sections)
+	local folded = {}
+	for _, other in ipairs(column_order(sections)) do
+		folded[other] = other ~= name or nil
+	end
+	set_column_folds(folded, focused_section())
+end
+
+---One level up: a folded column opens (it takes the focus on its first section, legolar does it when
+---the fold is applied), an open one is isolated. An isolated one stays.
+---@param id string a section of the column, or `column:<name>` for its strip
+local function raise_column(id)
+	local sections = inbox.sections()
+	local name = column_name(id, sections)
+	if not name then
+		return
+	end
+	local level = column_level(name, sections)
+	if level == 2 then
+		notify.notify("Isolated Column", "the column is already isolated", vim.log.levels.INFO)
+	elseif level == 1 then
+		isolate_column(name, sections)
+	else
+		model.folds.columns[name] = nil
+		model.version = model.version + 1
+		render()
+	end
+end
+
+---One level down: an isolated column opens the others again, an open one folds to a strip (side by
+---side) or to one line a section (stacked), the last open column does not. A folded one stays.
+---@param id string a section of the column, or `column:<name>` for its strip
+local function fold_column(id)
+	local sections = inbox.sections()
+	local name = column_name(id, sections)
+	if not name then
+		return
+	end
+	local level = column_level(name, sections)
+	if level == 2 then
+		set_column_folds({}, focused_section())
+	elseif level == 1 then
 		local open = 0
 		for _, other in ipairs(column_order(sections)) do
-			open = open + (folds[other] and 0 or 1)
+			open = open + (model.folds.columns[other] and 0 or 1)
 		end
 		if open <= 1 then
 			notify.notify("Last Column", "the last open column does not fold", vim.log.levels.INFO)
 			return
 		end
+		model.folds.columns[name] = true
+		model.version = model.version + 1
+		render()
 	end
-	folds[name] = not folds[name] or nil
-	model.version = model.version + 1
-	render()
 end
 
 ---The repo group under the cursor; on a folded section, unfolds the section.
----@param view PrsDashboardView
+---@param view LegolarView
 ---@param id string section id
 local function fold_repo(view, id)
 	if model.folds.sections[id] then
 		return fold_section(id)
 	end
 	local win = section_win(view, id)
-	local row = win and view.shown[id] and view.shown[id][vim.api.nvim_win_get_cursor(win)[1]]
+	local row = win and shown_of(id)[vim.api.nvim_win_get_cursor(win)[1]]
 	if row then
 		local key = repo_fold_key(id, row.repo)
 		model.folds.repos[key] = not model.folds.repos[key] or nil
@@ -2006,7 +1606,7 @@ end
 ---Puts the cursor on the row of a PR the dashboard holds, opening what hides it: the folded column,
 ---section and repo group, and the section an accordion keeps on one line. The first section that
 ---holds it, in the order of the dashboard, wins.
----@param view PrsDashboardView
+---@param view LegolarView
 ---@param target PrsInboxPr
 ---@return boolean found false when no section shows the PR (or has room for it)
 local function reveal(view, target)
@@ -2028,15 +1628,14 @@ local function reveal(view, target)
 	if folds.sections[id] or folds.repos[repo_key] or folds.columns[column] then
 		folds.sections[id], folds.repos[repo_key], folds.columns[column] = nil, nil, nil
 		model.version = model.version + 1
+		draw()
 	end
-	view.want_focus = id
-	render_view(view, true)
-	view.want_focus = nil
+	model.host:focus(id)
 	local win = section_win(view, id)
 	if not win then
 		return false
 	end
-	for row, pr in ipairs(view.shown[id] or {}) do
+	for row, pr in ipairs(shown_of(id)) do
 		if pr.url == target.url and not pr.context then
 			vim.api.nvim_set_current_win(win)
 			vim.api.nvim_win_set_cursor(win, { row, 0 })
@@ -2047,19 +1646,19 @@ local function reveal(view, target)
 end
 
 ---The row of a linked PR when the dashboard shows it, else its PR buffer in a split to the right.
----@param view PrsDashboardView
+---@param view LegolarView
 ---@param link PrsLink
 local function go_to(view, link)
 	if link.pr and reveal(view, link.pr) then
 		return
 	end
-	require("prs.view").open(link.repo, link.number, { win = view.host_win, split = true })
+	require("prs.view").open(link.repo, link.number, { win = view.win, split = true })
 end
 
 ---Shows or hides the preview of this dashboard, whatever the size of the window.
----@param view PrsDashboardView
+---@param view LegolarView
 local function toggle_preview(view)
-	local shown = view.preview_win ~= nil and vim.api.nvim_win_is_valid(view.preview_win)
+	local shown = section_win(view, "preview") ~= nil
 	model.preview_force = not shown
 	render()
 end
@@ -2073,21 +1672,11 @@ end
 ---@field disabled (fun(pr: PrsInboxPr): string?)? the reason the row is shown but can't run
 ---@field section boolean? acts on the section under the cursor, with or without a PR on the row
 ---@field global boolean? acts on the dashboard: no PR or section needed under the cursor
----@field run fun(pr: PrsInboxPr?, view: PrsDashboardView, section: string?)
+---@field run fun(pr: PrsInboxPr?, view: LegolarView, section: string?)
 
 ---By id: the keys of `config.DASHBOARD_ACTIONS`.
 ---@type table<string, PrsDashboardAction>
 M.ACTIONS = {
-	view = {
-		icon = style.ICONS.pr,
-		label = "Open in PR buffer",
-		color = "accent",
-		desc = "beside the dashboard",
-		run = function(pr, view)
-			mark_seen(pr)
-			open_in_view(view, pr)
-		end,
-	},
 	split = {
 		icon = style.ICONS.columns,
 		label = "Open in a split to the right",
@@ -2095,7 +1684,17 @@ M.ACTIONS = {
 		desc = "of the dashboard",
 		run = function(pr, view)
 			mark_seen(pr)
-			require("prs.view").open(pr.repo, pr.number, { win = view.host_win, split = true })
+			require("prs.view").open(pr.repo, pr.number, { win = view.win, split = true })
+		end,
+	},
+	peek = {
+		icon = style.ICONS.pr,
+		label = "Preview",
+		color = "accent",
+		desc = "in a float",
+		run = function(pr)
+			mark_seen(pr)
+			require("prs.peek").open(pr.repo, pr.number, pr.title)
 		end,
 	},
 	browser = {
@@ -2116,6 +1715,20 @@ M.ACTIONS = {
 		end,
 		run = function(pr)
 			copy({ pr })
+		end,
+	},
+	copy_stack = {
+		icon = style.ICONS.list,
+		label = "Copy the stack",
+		color = "warning",
+		enabled = function(pr)
+			return #M.stack_of(pr) > 1
+		end,
+		desc = function(pr)
+			return string.format("%d PRs, bottom first", #M.stack_of(pr))
+		end,
+		run = function(pr)
+			copy(M.stack_of(pr))
 		end,
 	},
 	copy_section = {
@@ -2270,7 +1883,7 @@ M.ACTIONS.linked = {
 				if link.pr then
 					mark_seen(link.pr)
 				end
-				require("prs.view").open(link.repo, link.number, { win = view.host_win, split = true })
+				require("prs.view").open(link.repo, link.number, { win = view.win, split = true })
 			end,
 		})
 	end,
@@ -2291,6 +1904,30 @@ M.ACTIONS.goto_linked = {
 			end,
 		})
 	end,
+}
+---@param pr PrsInboxPr
+local function update_stack(pr)
+	require("prs.stack").update(pr, require("prs.view").session_of(pr.repo, pr.number))
+end
+
+M.ACTIONS.update_stack = {
+	icon = style.ICONS.refresh,
+	label = "Update stack",
+	color = "success",
+	desc = "from the order of the branches",
+	enabled = function(pr)
+		return #M.stack_of(pr) > 1
+	end,
+	run = update_stack,
+}
+M.ACTIONS.search_stack = {
+	icon = style.ICONS.link,
+	label = "Search for stack",
+	color = "muted",
+	enabled = function(pr)
+		return #M.stack_of(pr) < 2
+	end,
+	run = update_stack,
 }
 M.ACTIONS.fold_repo = {
 	icon = style.ICONS.collapse,
@@ -2325,8 +1962,44 @@ M.ACTIONS.fold_column = {
 	label = "Fold the column",
 	color = "muted",
 	section = true,
-	run = function(_, view, id)
-		fold_column(id, view)
+	run = function(_, _, id)
+		fold_column(id)
+	end,
+}
+
+M.ACTIONS.raise_column = {
+	icon = style.ICONS.columns,
+	label = "Open or isolate the column",
+	color = "muted",
+	section = true,
+	run = function(_, _, id)
+		raise_column(id)
+	end,
+}
+
+M.ACTIONS.isolate_column = {
+	icon = style.ICONS.columns,
+	label = "Collapse the other columns",
+	color = "muted",
+	section = true,
+	run = function(_, _, id)
+		local sections = inbox.sections()
+		local name = column_name(id, sections)
+		if name and column_level(name, sections) ~= 2 then
+			isolate_column(name, sections)
+		end
+	end,
+}
+
+M.ACTIONS.open_columns = {
+	icon = style.ICONS.columns,
+	label = "Open all columns",
+	color = "muted",
+	global = true,
+	run = function()
+		if next(model.folds.columns) then
+			set_column_folds({}, focused_section())
+		end
 	end,
 }
 
@@ -2334,7 +2007,7 @@ M.ACTIONS.fold_column = {
 ---that comment in the PR buffer (the PR buffer's own cursor jump), or opens its URL when the buffer
 ---does not show it.
 ---@param pr PrsInboxPr
----@param view PrsDashboardView
+---@param view LegolarView
 function M.comments(pr, view)
 	local key = pr_key(pr)
 	local width = 100
@@ -2347,7 +2020,12 @@ function M.comments(pr, view)
 				local entry = entries[vim.api.nvim_win_get_cursor(handle.win)[1]]
 				if entry then
 					handle.close()
-					open_in_view(view, pr, { comment = { id = entry.id, url = entry.url } })
+					local win = view_window(view)
+					require("prs.view").open(pr.repo, pr.number, {
+						win = win or view.win,
+						split = win == nil,
+						comment = { id = entry.id, url = entry.url },
+					})
 				end
 			end,
 		},
@@ -2386,15 +2064,15 @@ end
 ---The sections of the <CR> menu, in order: a section with no action to offer is left out.
 ---@type { name: string, ids: string[] }[]
 M.MENU = {
-	{ name = "Open", ids = { "view", "split", "browser", "linked", "goto_linked" } },
-	{ name = "Copy", ids = { "url", "copy_section", "airtable_copy" } },
+	{ name = "Open", ids = { "split", "peek", "browser", "update_stack", "linked", "goto_linked" } },
+	{ name = "Copy", ids = { "url", "copy_stack", "copy_section", "airtable_copy" } },
 	{ name = "Review", ids = { "comments", "rerequest", "approve", "checkout" } },
 	{ name = "Airtable", ids = { "airtable" } },
-	{ name = "View", ids = { "fold_repo", "fold_section", "fold_column", "description", "preview" } },
+	{ name = "View", ids = { "fold_repo", "fold_section", "fold_column", "raise_column", "isolate_column", "open_columns", "description", "preview", "search_stack" } },
 }
 
 ---@param pr PrsInboxPr
----@param view PrsDashboardView the rendering the PR is in
+---@param view LegolarView the rendering the PR is in
 ---@return HonchoItem[]
 function M.items(pr, view)
 	local items = {}
@@ -2425,11 +2103,11 @@ function M.items(pr, view)
 end
 
 ---The <CR> menu of a strip: it unfolds, or shows or hides the preview. No PR to act on.
----@param view PrsDashboardView
+---@param view LegolarView
 ---@param name string the column
 ---@return HonchoItem[]
 function M.strip_items(view, name)
-	local unfold, preview = M.ACTIONS.fold_column, M.ACTIONS.preview
+	local unfold, isolate, preview = M.ACTIONS.raise_column, M.ACTIONS.isolate_column, M.ACTIONS.preview
 	return {
 		honcho.separator("View"),
 		{
@@ -2437,7 +2115,15 @@ function M.strip_items(view, name)
 			label = "Unfold the column",
 			color = unfold.color,
 			action = function()
-				fold_column("column:" .. name, view)
+				raise_column("column:" .. name)
+			end,
+		},
+		{
+			icon = isolate.icon,
+			label = "Isolate the column",
+			color = isolate.color,
+			action = function()
+				isolate.run(nil, view, "column:" .. name)
 			end,
 		},
 		{
@@ -2464,9 +2150,12 @@ function M.menu()
 	if not pr then
 		return
 	end
+	local split_label = M.ACTIONS.split.label
 	honcho.menu(pr_key(pr), M.items(pr, current_view()), {
 		border_color = config.options.menu.border_color,
-		remember = "prs_dashboard",
+		focus = function(item)
+			return item.label == split_label
+		end,
 	})
 end
 
@@ -2484,12 +2173,12 @@ function M.copy_selection()
 	end
 	local prs = {}
 	for row = first, last do
-		local pr = view.shown[id] and view.shown[id][row]
+		local pr = shown_of(id)[row]
 		if pr and not pr.context then
 			table.insert(prs, pr)
 		end
 	end
-	pcall(vim.api.nvim_win_set_cursor, view.wins[id], { first, 0 })
+	pcall(vim.api.nvim_win_set_cursor, section_win(view, id), { first, 0 })
 	copy(prs)
 end
 
@@ -2512,7 +2201,7 @@ function M.run(id)
 	if action.section then
 		section = select(2, view_of_win(vim.api.nvim_get_current_win()))
 		local _, strip = strip_of_win(vim.api.nvim_get_current_win())
-		if strip and id == "fold_column" then
+		if strip and vim.tbl_contains({ "fold_column", "raise_column", "isolate_column" }, id) then
 			section = "column:" .. strip
 		end
 		if not section then
@@ -2523,7 +2212,7 @@ function M.run(id)
 		notify.notify("No PR", "no PR under the cursor", vim.log.levels.INFO)
 		return
 	end
-	action.run(pr, current_view() --[[@as PrsDashboardView]], section)
+	action.run(pr, current_view() --[[@as LegolarView]], section)
 end
 
 local HELP = {
@@ -2535,7 +2224,8 @@ local HELP = {
 	" yy              copy the PR (see dashboard.copy_format)",
 	" y (visual)      copy the selected PRs, one a line",
 	" za              fold the repo group, or unfold the section",
-	" =               fold the column; on a folded one, unfold it",
+	" -               one level down: isolated -> open -> folded",
+	" =               one level up: folded -> open -> isolated",
 	" P               show or hide the preview",
 	" go              open the PR in the browser",
 	" gp              go to a PR linked with this one",
@@ -2559,7 +2249,7 @@ local function count_prefix(count)
 	return count > 0 and tostring(count) or ""
 end
 
----The keys of a strip: the moves, `=` to unfold, the menu, and the few that need no PR.
+---The keys of a strip: `=` to unfold or isolate, the menu, and the few that need no PR. The moves are legolar's.
 ---@param buf integer
 function set_strip_keymaps(buf)
 	local function map(lhs, fn, desc)
@@ -2567,19 +2257,17 @@ function set_strip_keymaps(buf)
 	end
 	map("<CR>", M.menu, "Column actions")
 	map("=", function()
-		M.run("fold_column")
+		M.run("raise_column")
 	end, "Unfold the column")
+	map("-", function()
+		M.run("fold_column")
+	end, "Fold the column")
 	map("P", function()
 		M.run("preview")
 	end, "Toggle the preview")
 	map("R", M.refresh, "Refresh the dashboard")
 	map("q", M.close, "Close the dashboard")
 	map("?", M.help, "Dashboard help")
-	for _, direction in ipairs({ "h", "j", "k", "l" }) do
-		map("<C-" .. direction .. ">", function()
-			M.move(direction)
-		end, "Move to the section on the " .. direction .. " side")
-	end
 end
 
 ---@param buf integer
@@ -2607,6 +2295,9 @@ function set_section_keymaps(buf)
 		M.run("fold_repo")
 	end, "Fold the repo group")
 	map("=", function()
+		M.run("raise_column")
+	end, "Open or isolate the column")
+	map("-", function()
 		M.run("fold_column")
 	end, "Fold the column")
 	map("P", function()
@@ -2616,116 +2307,35 @@ function set_section_keymaps(buf)
 	map("R", M.refresh, "Refresh the dashboard")
 	map("q", M.close, "Close the dashboard")
 	map("?", M.help, "Dashboard help")
-	for _, direction in ipairs({ "h", "j", "k", "l" }) do
-		map("<C-" .. direction .. ">", function()
-			M.move(direction)
-		end, "Move to the section on the " .. direction .. " side")
-	end
 	for action, lhs in pairs(config.options.dashboard.keys) do
 		map(lhs, function()
 			M.run(action)
 		end, M.ACTIONS[action].label)
 	end
-
-	local function from_host(lhs, fn, desc)
-		vim.keymap.set("n", lhs, function()
-			local view = current_view()
-			if view then
-				in_host(view, fn(vim.v.count))
-			end
-		end, { buffer = buf, desc = desc })
-	end
-	for key in WINCMD_KEYS:gmatch(".") do
-		local function window_command(count)
-			return function()
-				vim.cmd.wincmd({ args = { key }, count = count > 0 and count or nil })
-			end
+	---`<C-i>` is `<Tab>` in most terminals: mapping it would break the user's `<Tab>` maps.
+	vim.keymap.set("n", "<C-o>", function()
+		local view, count = current_view(), vim.v.count
+		if view then
+			model.host:in_host(function()
+				vim.cmd("normal! " .. count_prefix(count) .. "\15")
+			end, view)
 		end
-		from_host("<C-w>" .. key, window_command, "Window command of the dashboard window")
-		if key:match("%l") then
-			from_host("<C-w><C-" .. key .. ">", window_command, "Window command of the dashboard window")
-		end
-	end
-	for lhs, key in pairs({ ["<C-o>"] = "\15", ["<C-i>"] = "\9" }) do
-		from_host(lhs, function(count)
-			return function()
-				vim.cmd("normal! " .. count_prefix(count) .. key)
-			end
-		end, "Jump of the dashboard window")
-	end
+	end, { buffer = buf, desc = "Jump of the dashboard window" })
 end
 
----@param view PrsDashboardView
-local function destroy_view(view)
-	view.closing = true
-	view.preview_wait = view.preview_wait + 1
-	if model.views[view.host_win] == view then
-		model.views[view.host_win] = nil
-	end
-	for _, id in ipairs(vim.tbl_keys(view.wins)) do
-		remove_section(view, id)
-	end
-	for _, id in ipairs(vim.tbl_keys(view.labels)) do
-		remove_label(view, id)
-	end
-	remove_preview(view)
-	if vim.api.nvim_buf_is_valid(view.preview_buf) then
-		pcall(vim.api.nvim_buf_delete, view.preview_buf, { force = true })
-	end
-	model.memory = { cursors = view.cursors, last_section = view.last_section }
-end
-
----@param win integer a window that shows the dashboard buffer
----@return PrsDashboardView
-local function create_view(win)
-	local view = {
-		host_win = win,
-		host_buf = model.buf,
-		tab = vim.api.nvim_win_get_tabpage(win),
-		wins = {},
-		bufs = {},
-		shown = {},
-		placed = {},
-		labels = {},
-		rects = {},
-		nav = {},
-		column_focus = {},
-		cursors = vim.deepcopy(model.memory.cursors),
-		last_section = model.memory.last_section,
-		preview_buf = scratch(),
-		preview_wait = 0,
-		hosting = false,
-		closing = false,
-	}
-	ui.highlight_markdown(view.preview_buf)
-	model.views[win] = view
-	window_options(win, {
-		number = false,
-		relativenumber = false,
-		signcolumn = "no",
-		foldcolumn = "0",
-		cursorline = false,
-		list = false,
-		statuscolumn = "",
-		fillchars = "eob: ",
-		winhighlight = "",
-	})
-	render_view(view, true)
-	return view
-end
-
-local function stop_timer()
-	if model and model.timer then
-		model.timer:stop()
-		model.timer:close()
-		model.timer = nil
+---@param state PrsDashboardState
+local function stop_timer(state)
+	if state.timer then
+		state.timer:stop()
+		state.timer:close()
+		state.timer = nil
 	end
 end
 
 ---Keeps the header's age fresh and refreshes when the data is older than `dashboard.refresh` minutes.
 function M._tick()
-	if not model or next(model.views) == nil then
-		return stop_timer()
+	if not model or not model.host or next(model.host.views) == nil then
+		return model and stop_timer(model)
 	end
 	render_header()
 	local minutes = config.options.dashboard.refresh
@@ -2735,172 +2345,54 @@ function M._tick()
 end
 
 ---Runs while a window shows the dashboard, never while it is hidden.
-local function sync_timer()
-	if not model then
-		return
-	end
-	if next(model.views) == nil then
-		return stop_timer()
-	end
-	if not model.timer then
+local function start_timer()
+	if model and not model.timer then
 		model.timer = assert(vim.uv.new_timer())
 		model.timer:start(M.TICK_MS, M.TICK_MS, vim.schedule_wrap(M._tick))
 	end
 end
 
----A float that came to show another buffer (`:e`, a picker, a plugin) gets its section back, and the
----host window shows what was opened.
----@param view PrsDashboardView
----@param id string
----@param win integer
-local function reclaim(view, id, win)
-	local own = view.bufs[id]
-	if not (own and vim.api.nvim_buf_is_valid(own)) then
-		return
-	end
-	local foreign = vim.api.nvim_win_get_buf(win)
-	local cursor = vim.api.nvim_win_get_cursor(win)
-	local was_current = vim.api.nvim_get_current_win() == win
-	vim.api.nvim_win_set_buf(win, own)
-	if view.cursors[id] then
-		pcall(vim.api.nvim_win_set_cursor, win, view.cursors[id])
-	end
-	if vim.api.nvim_win_is_valid(view.host_win) then
-		vim.api.nvim_win_set_buf(view.host_win, foreign)
-		pcall(vim.api.nvim_win_set_cursor, view.host_win, cursor)
-		if was_current then
-			vim.api.nvim_set_current_win(view.host_win)
-		end
-	end
-end
-
----Makes the floats match the windows: a rendering for each window that shows the buffer, none for
----a window that shows something else, and no section buffer in a normal window.
-function sync()
-	if not is_open() then
-		return
-	end
-	for _, win in ipairs(vim.api.nvim_list_wins()) do
-		if is_normal(win) and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section then
-			vim.api.nvim_win_set_buf(win, model.buf)
-		end
-	end
-	for _, view in pairs(model.views) do
-		for id, win in pairs(view.wins) do
-			if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) ~= view.bufs[id] then
-				reclaim(view, id, win)
-			end
-		end
-	end
-	for _, host in ipairs(vim.tbl_keys(model.views)) do
-		local view = model.views[host]
-		if
-			not vim.api.nvim_win_is_valid(host)
-			or vim.api.nvim_win_get_buf(host) ~= model.buf
-			or vim.api.nvim_win_get_tabpage(host) ~= view.tab
-		then
-			destroy_view(view)
-		end
-	end
-	local current, tab = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_tabpage()
-	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-		if is_normal(win) and vim.api.nvim_win_get_buf(win) == model.buf and not model.views[win] then
-			local view = create_view(win)
-			if win == current then
-				focus_section(view)
-			end
-		end
-	end
-	for _, view in pairs(model.views) do
-		if view.tab == tab then
-			render_view(view)
-		end
-	end
-	sync_timer()
-end
-
-local sync_waits = false
-
-local function schedule_sync()
-	if sync_waits then
-		return
-	end
-	sync_waits = true
-	vim.schedule(function()
-		sync_waits = false
-		sync()
-	end)
-end
-
----@param delete boolean? also delete the buffer
-local function destroy_model(delete)
+---The buffer is gone, or the host closed: nothing of the dashboard is left to run.
+local function cleanup()
 	local dying = model
 	if not dying then
 		return
 	end
-	for _, host in ipairs(vim.tbl_keys(dying.views)) do
-		destroy_view(dying.views[host])
-	end
-	stop_timer()
+	model = nil
+	stop_timer(dying)
 	if dying.cancel then
 		dying.cancel()
 	end
 	pcall(vim.api.nvim_del_augroup_by_name, GROUP)
-	---@diagnostic disable-next-line: cast-local-type
-	model = nil
-	if delete and vim.api.nvim_buf_is_valid(dying.buf) then
-		pcall(vim.api.nvim_buf_delete, dying.buf, { force = true })
-	elseif not delete then
-		vim.schedule(function()
-			if vim.api.nvim_buf_is_valid(dying.buf) then
-				pcall(vim.api.nvim_buf_delete, dying.buf, { force = true })
-			end
-		end)
+	if vim.api.nvim_buf_is_valid(dying.preview_buf) then
+		pcall(vim.api.nvim_buf_delete, dying.preview_buf, { force = true })
 	end
 end
 
----Closes the host window when the user closed one of its floats (`:q`, `<C-w>c`).
----@param view PrsDashboardView
-local function close_host(view)
-	if not model or model.views[view.host_win] ~= view then
-		return
+local function destroy_model()
+	local dying = model
+	if dying and dying.host and not dying.host.closed then
+		dying.host:close()
 	end
-	local normal = vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(view.tab))
-	if #normal > 1 then
-		pcall(vim.api.nvim_win_close, view.host_win, true)
-	else
-		M.close()
-	end
+	cleanup()
 end
 
 ---Shows the previous buffer in the window again, like closing any buffer view does, and deletes the
 ---dashboard buffer when no window shows it any more.
----@param view PrsDashboardView
+---@param view LegolarView
 local function leave(view)
-	local host = view.host_win
-	local was_current = view_of_win(vim.api.nvim_get_current_win()) == view
-	local insert = model.origin.win == host and model.origin.mode:match("^[it]")
-	local buf = model.buf
-	if vim.api.nvim_win_is_valid(host) then
-		local alt = vim.api.nvim_win_call(host, function()
-			return vim.fn.bufnr("#")
-		end)
-		local normal = vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(view.tab))
-		if alt > 0 and alt ~= buf and vim.api.nvim_buf_is_valid(alt) and vim.bo[alt].buflisted then
-			vim.api.nvim_win_set_buf(host, alt)
-		elseif #normal > 1 then
-			pcall(vim.api.nvim_win_close, host, true)
-		else
-			vim.api.nvim_win_set_buf(host, vim.api.nvim_create_buf(true, false))
-		end
-	end
-	sync()
+	local host, win, buf = model.host, view.win, model.buf
+	local current = vim.api.nvim_get_current_win()
+	local was_current = current == win or (host.floats[current] ~= nil and host.floats[current].view == view)
+	local insert = host.origin ~= nil and host.origin.win == win and host.origin.mode == "i"
+	host:leave_window(win)
+	host:redraw()
 	if #vim.fn.win_findbuf(buf) == 0 then
-		destroy_model(true)
+		destroy_model()
 	end
-	if was_current and vim.api.nvim_win_is_valid(host) then
-		vim.api.nvim_set_current_win(host)
-		if insert then
+	if was_current and vim.api.nvim_win_is_valid(win) then
+		vim.api.nvim_set_current_win(win)
+		if insert and not host.closed then
 			vim.cmd.startinsert()
 		end
 	end
@@ -2916,30 +2408,14 @@ function M.close()
 	if view then
 		return leave(view)
 	end
-	local hosts = vim.tbl_keys(model.views)
-	table.sort(hosts)
-	for _, host in ipairs(hosts) do
-		if model and model.views[host] then
-			leave(model.views[host])
+	local wins = vim.tbl_keys(model.host.views)
+	table.sort(wins)
+	for _, win in ipairs(wins) do
+		if model and model.host.views[win] then
+			leave(model.host.views[win])
 		end
 	end
 end
-
----Keeps the previous window of a section float on the host, so a split made from the float splits the host.
----@param view PrsDashboardView
-local function point_previous_at_host(view, win)
-	if not vim.api.nvim_win_is_valid(view.host_win) then
-		return
-	end
-	if vim.fn.win_getid(vim.fn.winnr("#")) ~= view.host_win then
-		vim.cmd("noautocmd call win_gotoid(" .. view.host_win .. ")")
-		vim.cmd("noautocmd call win_gotoid(" .. win .. ")")
-	end
-end
-
----The window the cursor left last: a float has no number for `winnr("#")`.
----@type integer?
-local left
 
 ---@param win integer?
 ---@return boolean
@@ -2947,16 +2423,13 @@ local function in_dashboard(win)
 	if not model or not win or not vim.api.nvim_win_is_valid(win) then
 		return false
 	end
-	if model.views[win] and vim.api.nvim_win_get_buf(win) == model.buf then
-		return true
-	end
-	return strip_of_win(win) ~= nil or view_of_win(win) ~= nil
+	return legolar_host.find(win) == model.host
 end
 
 ---Refreshes quietly when the data is older than `dashboard.focus_refresh` minutes.
 local function refresh_if_stale()
 	local minutes = config.options.dashboard.focus_refresh
-	if minutes <= 0 or not model or not next(model.views) or not can_auto_refresh() then
+	if minutes <= 0 or not model or not model.host or not next(model.host.views) or not can_auto_refresh() then
 		return
 	end
 	if model.updated_at and os.time() - model.updated_at < minutes * 60 then
@@ -2965,118 +2438,33 @@ local function refresh_if_stale()
 	M.refresh({ silent = true })
 end
 
-local function on_win_enter()
+---The cursor came in from another window: look at the age of the data. A section also feeds the preview.
+---@param ctx LegolarEnter
+local function on_enter(ctx)
 	if not model then
 		return
 	end
-	local win = vim.api.nvim_get_current_win()
-	if not in_dashboard(left) and in_dashboard(win) then
+	if ctx.from_outside then
 		vim.schedule(refresh_if_stale)
 	end
-	local host_view = model.views[win]
-	if host_view and not host_view.hosting and vim.api.nvim_win_get_buf(win) == model.buf then
-		if focus_section(host_view) then
-			return
-		end
+	if ctx.id and is_section(ctx.id) then
+		schedule_preview()
 	end
-	local strip_view = strip_of_win(win)
-	if strip_view then
-		point_previous_at_host(strip_view, win)
-		return highlight_borders()
-	end
-	local view, id = view_of_win(win)
-	if view and id then
-		local changed = view.last_section ~= id
-		view.last_section = id
-		point_previous_at_host(view, win)
-		schedule_preview(view)
-		if changed and view.accordion then
-			schedule_sync()
-		end
-	else
-		local previous_view, previous_id = view_of_win(left or 0)
-		if previous_view and previous_id and left ~= win and vim.api.nvim_win_is_valid(previous_view.host_win) then
-			vim.cmd("noautocmd call win_gotoid(" .. previous_view.host_win .. ")")
-			vim.cmd("noautocmd call win_gotoid(" .. win .. ")")
-		end
-	end
-	highlight_borders()
-end
-
-local function set_autocmds()
-	local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
-	vim.api.nvim_create_autocmd(
-		{ "WinResized", "VimResized", "WinScrolled", "TabEnter", "BufWinEnter" },
-		{ group = group, callback = schedule_sync }
-	)
-	vim.api.nvim_create_autocmd("WinNew", {
-		group = group,
-		callback = function()
-			local win = vim.api.nvim_get_current_win()
-			if model and is_normal(win) and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section then
-				vim.api.nvim_win_set_buf(win, model.buf)
-			end
-		end,
-	})
-	vim.api.nvim_create_autocmd("WinClosed", {
-		group = group,
-		callback = function(args)
-			local win = tonumber(args.match)
-			if not model or not win then
-				return
-			end
-			if model.views[win] then
-				return schedule_sync()
-			end
-			local view, id = view_of_win(win)
-			if view and id and not view.closing then
-				local buf = view.bufs[id]
-				view.wins[id], view.bufs[id], view.shown[id], view.placed[id] = nil, nil, nil, nil
-				vim.schedule(function()
-					if buf and not vim.api.nvim_buf_is_loaded(buf) then
-						destroy_model(true)
-					else
-						close_host(view)
-					end
-				end)
-			end
-		end,
-	})
-	vim.api.nvim_create_autocmd("WinLeave", {
-		group = group,
-		callback = function()
-			left = vim.api.nvim_get_current_win()
-		end,
-	})
-	vim.api.nvim_create_autocmd("WinEnter", { group = group, callback = on_win_enter })
-	vim.api.nvim_create_autocmd("FocusGained", {
-		group = group,
-		callback = function()
-			if in_dashboard(vim.api.nvim_get_current_win()) then
-				refresh_if_stale()
-			end
-		end,
-	})
-	vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
-		group = group,
-		buffer = model.buf,
-		callback = function()
-			destroy_model(false)
-		end,
-	})
 end
 
 ---@return PrsDashboardState
-local function create_model()
-	local buf = vim.api.nvim_create_buf(true, false)
-	vim.bo[buf].bufhidden = "hide"
-	read_only(buf)
-	pcall(vim.api.nvim_buf_set_name, buf, M.NAME)
+local function new_model()
+	local preview_buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[preview_buf].bufhidden = "hide"
+	vim.bo[preview_buf].buftype = "nofile"
+	vim.bo[preview_buf].swapfile = false
+	vim.bo[preview_buf].modifiable = false
+	vim.bo[preview_buf].filetype = M.FILETYPE
+	ui.highlight_markdown(preview_buf)
 	model = {
-		buf = buf,
-		origin = { win = vim.api.nvim_get_current_win(), mode = vim.api.nvim_get_mode().mode },
-		views = {},
-		memory = { cursors = {} },
+		preview_buf = preview_buf,
+		preview_wait = 0,
+		plans = {},
 		version = 0,
 		sources = {},
 		raw = {},
@@ -3093,10 +2481,15 @@ local function create_model()
 	for _, request in ipairs(inbox.requests()) do
 		model.sources[request] = { status = "loading" }
 	end
-	vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close the dashboard" })
-	vim.keymap.set("n", "R", M.refresh, { buffer = buf, nowait = true, desc = "Refresh the dashboard" })
-	vim.keymap.set("n", "?", M.help, { buffer = buf, nowait = true, desc = "Dashboard help" })
-	set_autocmds()
+	local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
+	vim.api.nvim_create_autocmd("FocusGained", {
+		group = group,
+		callback = function()
+			if in_dashboard(vim.api.nvim_get_current_win()) then
+				refresh_if_stale()
+			end
+		end,
+	})
 	return model
 end
 
@@ -3105,28 +2498,46 @@ end
 function M.open()
 	local fresh = not is_open()
 	if fresh then
-		create_model()
+		destroy_model()
+		new_model()
 	end
-	local tab = vim.api.nvim_get_current_tabpage()
-	local host
-	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-		if is_normal(win) and vim.api.nvim_win_get_buf(win) == model.buf then
-			host = win
-			break
+	local current = vim.api.nvim_get_current_win()
+	local win = is_normal(current) and current
+		or vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(vim.api.nvim_get_current_tabpage()))[1]
+	if fresh then
+		local host = legolar.open({
+			name = M.NAME,
+			filetype = M.FILETYPE,
+			top = 1,
+			win = win,
+			tree = build_tree(),
+			options = adapter.legolar_options(),
+			win_options = adapter.WINDOW_OPTIONS,
+			on_buffer = on_buffer,
+			on_enter = on_enter,
+			on_show = start_timer,
+			on_hide = function()
+				if model then
+					stop_timer(model)
+				end
+			end,
+		})
+		model.host, model.buf = host, host.buf
+		local closed = host.on_close
+		host.on_close = function(closing)
+			if closed then
+				closed(closing)
+			end
+			if model and model.host == closing then
+				cleanup()
+			end
 		end
-	end
-	if not host then
-		model.origin = { win = vim.api.nvim_get_current_win(), mode = vim.api.nvim_get_mode().mode }
-		vim.cmd.stopinsert()
-		host = is_normal(model.origin.win) and model.origin.win
-			or vim.tbl_filter(is_normal, vim.api.nvim_tabpage_list_wins(tab))[1]
-		vim.api.nvim_win_set_buf(host, model.buf)
-	end
-	sync()
-	local view = model.views[host]
-	if view then
-		vim.api.nvim_set_current_win(host)
-		focus_section(view)
+		vim.keymap.set("n", "q", M.close, { buffer = host.buf, nowait = true, desc = "Close the dashboard" })
+		vim.keymap.set("n", "R", M.refresh, { buffer = host.buf, nowait = true, desc = "Refresh the dashboard" })
+		vim.keymap.set("n", "?", M.help, { buffer = host.buf, nowait = true, desc = "Dashboard help" })
+		render_header()
+	else
+		model.host:show(win)
 	end
 	M.refresh()
 end
@@ -3141,22 +2552,33 @@ function M._state()
 	return model
 end
 
----@return PrsDashboardView?
+---@return LegolarView?
 function M._view()
-	return current_view() or (model and select(2, next(model.views))) or nil
+	return current_view() or (model and model.host and select(2, next(model.host.views))) or nil
 end
 
----@return PrsDashboardView[]
+---@return LegolarView[]
 function M._views()
-	return model and vim.tbl_values(model.views) or {}
+	return model and model.host and vim.tbl_values(model.host.views) or {}
+end
+
+---@param id string
+---@return PrsInboxPr[] the PR of each line of a section, none for a message
+function M._shown(id)
+	return model and shown_of(id) or {}
 end
 
 function M._sync()
-	sync()
+	if model and model.host then
+		model.host:redraw()
+	end
 end
 
 function M._reset()
-	destroy_model(true)
+	if model and model.buf and vim.api.nvim_buf_is_valid(model.buf) then
+		pcall(vim.api.nvim_buf_delete, model.buf, { force = true })
+	end
+	destroy_model()
 	inbox._reset()
 	queue.extras:clear()
 	ratelimit._reset()

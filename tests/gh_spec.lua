@@ -254,4 +254,19 @@ describe("context", function()
 		assert.is_nil(repo)
 		assert.equals("Not a Repository", err.category)
 	end)
+
+	it("sends the headers and the path of api_json, and decodes the answer", function()
+		calls, restore = helpers.stub_system(function()
+			return { stdout = '[{"number": 9}]' }
+		end)
+		local got
+		gh.api_json("repos/o/r/stacks?pull_request=1", { "X-GitHub-Api-Version: 2026-03-10" }, function(decoded)
+			got = decoded
+		end)
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		assert.same({ "gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks?pull_request=1" }, calls[1].cmd)
+		assert.equals(9, got[1].number)
+	end)
 end)

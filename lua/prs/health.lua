@@ -64,6 +64,11 @@ local function check_dependencies(items)
 	else
 		add(items, "ok", "honcho.nvim found (API v1, focus and float)")
 	end
+	if M.has_module("legolar") then
+		add(items, "ok", "legolar.nvim found")
+	else
+		add(items, "error", "legolar.nvim not found (required for the dashboard): install maxdlr/legolar.nvim")
+	end
 end
 
 ---@param items PrsHealthItem[]

@@ -60,7 +60,12 @@ local notify = require("prs.notify").notify
 ---@field min_width integer Least width of an open column: under it the columns stack
 ---@field folded_width integer Least width of a folded column (its strip is as wide as the name when that is more)
 
+---@class PrsDashboardStack
+---@field long_lived string[] Branches that are never the parent of a stack (the repo's default branch always is one)
+---@field shared_base integer A branch this many PRs of a repo are based on is long-lived too; 0 = off
+
 ---@class PrsDashboardConfig
+---@field stack PrsDashboardStack What counts as a stack of PRs
 ---@field seen boolean Mark the PRs that changed since they were last previewed or opened
 ---@field copy_format 'url'|'markdown'|'title_url' What yy, visual y and the section copy put in the register
 ---@field refresh integer Minutes between two automatic refreshes while the dashboard shows; 0 = never
@@ -107,10 +112,11 @@ M.ACTIONS = {
 ---The actions of the dashboard's <CR> menu, which `dashboard.keys` and the
 ---`<Plug>(prs-dashboard-{action})` mappings can run.
 M.DASHBOARD_ACTIONS = {
-	"view",
 	"split",
+	"peek",
 	"browser",
 	"url",
+	"copy_stack",
 	"copy_section",
 	"checkout",
 	"rerequest",
@@ -120,11 +126,16 @@ M.DASHBOARD_ACTIONS = {
 	"fold_repo",
 	"fold_section",
 	"fold_column",
+	"raise_column",
+	"isolate_column",
+	"open_columns",
 	"preview",
 	"airtable",
 	"airtable_copy",
 	"linked",
 	"goto_linked",
+	"update_stack",
+	"search_stack",
 }
 
 ---Fewest rows `dashboard.preview.min_height` can be.
@@ -182,6 +193,7 @@ local defaults = {
 		sections = {},
 		stack_below = 120,
 		columns = { min_width = 50, folded_width = 6 },
+		stack = { long_lived = { "main", "master", "develop", "development", "dev", "trunk" }, shared_base = 5 },
 		seen = true,
 		copy_format = "url",
 		refresh = 5,
@@ -320,6 +332,27 @@ local function validate(options)
 		end
 	end
 	dashboard.disable = disabled
+	local stack = type(dashboard.stack) == "table" and dashboard.stack or {}
+	if dashboard.stack ~= nil and type(dashboard.stack) ~= "table" then
+		notify("Config Error", "dashboard.stack: not a table, using the defaults", vim.log.levels.WARN)
+	end
+	local long_lived = stack.long_lived
+	if long_lived == nil then
+		long_lived = defaults.dashboard.stack.long_lived
+	elseif not vim.islist(long_lived) or vim.iter(long_lived):any(function(name)
+		return type(name) ~= "string" or name == ""
+	end) then
+		notify("Config Error", "dashboard.stack.long_lived: not a list of branch names, using the defaults", vim.log.levels.WARN)
+		long_lived = defaults.dashboard.stack.long_lived
+	end
+	local shared_base = stack.shared_base
+	if shared_base == nil then
+		shared_base = defaults.dashboard.stack.shared_base
+	elseif type(shared_base) ~= "number" or shared_base < 0 or shared_base ~= math.floor(shared_base) then
+		notify("Config Error", string.format("dashboard.stack.shared_base: %s is not a whole number from 0, using 5", tostring(shared_base)), vim.log.levels.WARN)
+		shared_base = defaults.dashboard.stack.shared_base
+	end
+	dashboard.stack = { long_lived = long_lived, shared_base = shared_base }
 	dashboard.seen = dashboard.seen ~= false
 	dashboard.ascii = dashboard.ascii == true
 

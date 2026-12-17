@@ -16,7 +16,8 @@ local M = {}
 ---@field certain boolean known to be a PR
 ---@field title string? when a PR of the dashboard, or fetched
 ---@field pr table? the PR when the dashboard holds it
----@field notes string[] `links here`, `stack parent`, `stack child`; empty: the PR links to it
+---@field notes string[] `links here`, `stack parent`, `stack child`
+---@field mentioned boolean? the description of the PR names it
 
 local NAME = "[%w][%w-]*/[%w._-]+"
 
@@ -243,7 +244,7 @@ end
 function M.of(index, pr)
 	local list, by_key = {}, {}
 	local own = M.key(pr.repo, pr.number)
-	local function add(repo, number, certain, note, known)
+	local function add(repo, number, certain, note, known, mentioned)
 		local key = M.key(repo, number)
 		if key == own then
 			return
@@ -264,12 +265,13 @@ function M.of(index, pr)
 			table.insert(list, link)
 		end
 		link.certain = link.certain or certain
+		link.mentioned = link.mentioned or mentioned or nil
 		if note and not vim.tbl_contains(link.notes, note) then
 			table.insert(link.notes, note)
 		end
 	end
 	for _, ref in ipairs(M.refs(pr.body, pr.repo, pr.number)) do
-		add(ref.repo, ref.number, ref.certain, nil)
+		add(ref.repo, ref.number, ref.certain, nil, nil, true)
 	end
 	local repo = pr.repo:lower()
 	for _, parent in ipairs(pr.base and index.by_head[repo .. "\0" .. pr.base] or {}) do

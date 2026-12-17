@@ -132,7 +132,7 @@ fragment PrFields on PullRequest {
   number title body url isDraft createdAt updatedAt reviewDecision mergeable
   headRefName baseRefName headRefOid
   author { login }
-  repository { nameWithOwner }
+  repository { nameWithOwner defaultBranchRef { name } }
   reviewThreads(first: 50) {
     nodes { isResolved comments(first: 5) { nodes { id author { login } replyTo { id } } } }
   }
@@ -259,6 +259,7 @@ function M.normalize(raw)
 		is_draft = raw.isDraft == true,
 		head = raw.headRefName or "",
 		base = raw.baseRefName or "",
+		default_branch = raw.repository.defaultBranchRef and raw.repository.defaultBranchRef.name or nil,
 		head_oid = raw.headRefOid or "",
 		created_at = raw.createdAt or "",
 		updated_at = raw.updatedAt or "",

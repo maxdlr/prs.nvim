@@ -40,24 +40,27 @@ local RULE_WIDTH = 500
 ---@field reviewer PrsReviewer
 
 ---@class PrsSection
----@field kind 'title'|'meta'|'body'|'threads'|'thread'|'conversation'|'comment'
+---@field kind 'title'|'meta'|'stack'|'stack_line'|'body'|'threads'|'thread'|'conversation'|'comment'
 ---@field row integer
 ---@field field PrsMetaField? the metadata row, on a 'meta'
 ---@field reviewers PrsReviewerSpan[]? where each reviewer is, on the reviewers row
 ---@field thread PrsThread? on a 'thread' header, and on the 'comment's inside it
 ---@field comment PrsComment?
+---@field stack_line PrsStackLine? on a 'stack_line'
 
 ---@class PrsFold
 ---@field start_row integer
 ---@field end_row integer
----@field thread PrsThread
+---@field thread PrsThread?
+---@field stack boolean? the lines of the stack: folded by default, `za` opens them
+---@field collapsed boolean? with `stack`: folded when the user did not say
 
 ---@class PrsLayout
 ---@field lines string[]
 ---@field extmarks { line: integer, col: integer, opts: table }[]
 ---@field regions PrsRegionSpec[]
 ---@field sections PrsSection[]
----@field folds PrsFold[] one per review thread: its rows, folded when collapsed
+---@field folds PrsFold[] one per review thread, and one for a long stack: its rows, folded when collapsed
 
 ---@return string
 local function section_border()
@@ -423,6 +426,101 @@ local function add_meta(b, pr, opts)
 	b:blank()
 end
 
+---The key of the stack in `session.expanded`: a thread id never looks like it.
+M.STACK_KEY = "stack"
+
+---@param model PrsStackModel
+---@param expanded table<string, boolean>? the user's toggle
+---@return boolean
+function M.stack_collapsed(model, expanded)
+	local toggled = expanded and expanded[M.STACK_KEY]
+	if toggled ~= nil then
+		return not toggled
+	end
+	return model.folded
+end
+
+---The chunks of a closed fold of the stack.
+---@param model PrsStackModel
+---@return { [1]: string, [2]: string? }[]
+function M.stack_fold_chunks(model)
+	local here
+	for _, line in ipairs(model.lines) do
+		if line.current then
+			here = line
+		end
+	end
+	return {
+		{ "▸ ", "Comment" },
+		{ string.format("%d PRs in the stack", #model.lines), "Normal" },
+		{ here and here.position and string.format("  this one is %d/%d", here.position, here.total) or "", "Comment" },
+		{ "  za expand", "NonText" },
+	}
+end
+
+---@param b PrsLayoutBuilder
+---@param line PrsStackLine
+local function add_stack_line(b, line)
+	local dashboard = require("prs.dashboard")
+	local linked = require("prs.linked")
+	local faint = line.faint and "Comment" or nil
+	local hl = linked.HIGHLIGHTS[line.state]
+	local chunks = {
+		{ line.prefix, "PrsDashboardRule" },
+		{ dashboard.icon("state", line.state) .. " ", hl },
+		{ string.format("#%d", line.number), faint or "Number" },
+		{ "  " .. (line.title ~= "" and line.title or M.UNTITLED), faint or (line.current and "Title" or nil) },
+	}
+	if line.ci then
+		table.insert(chunks, { "  " .. dashboard.icon("ci", line.ci), style.CHECKS[line.ci].hl })
+	end
+	if line.review then
+		table.insert(chunks, { " " .. dashboard.icon("review", line.review), dashboard.REVIEW_HL[line.review] })
+	end
+	if line.current then
+		table.insert(chunks, { line.position and string.format("  ◂ this PR %d/%d", line.position, line.total) or "  ◂ this PR", "Title" })
+	end
+	if line.blocked then
+		table.insert(chunks, { "  blocked by parent", "Comment" })
+	end
+	if line.warn then
+		table.insert(chunks, { "  " .. dashboard.icon("warn") .. " approved before its parent", "PrsDashboardWarn" })
+	end
+	b:section("stack_line", { stack_line = line })
+	b:add(chunks, nil)
+end
+
+---Under the header: only when the PR is in a stack (or looks it and the answer is awaited).
+---@param b PrsLayoutBuilder
+---@param model PrsStackModel
+---@param opts { expanded: table<string, boolean>? }
+local function add_stack(b, model, opts)
+	local collapsed = model.status == "ready" and M.stack_collapsed(model, opts.expanded)
+	b:section("stack")
+	local header = {
+		{ "## Stack" },
+		{ model.status == "ready" and string.format("  %d PRs", #model.lines) or "", "Comment" },
+	}
+	if model.status == "ready" and model.folded then
+		table.insert(header, { collapsed and "  za expand" or "  za collapse", "NonText" })
+	end
+	b:add(header)
+	if model.status == "loading" then
+		b:add({ { "Loading the stack…", "Comment" } })
+	elseif model.status == "error" then
+		b:add({ { "The stack did not load: " .. (model.message or "failed"), "DiagnosticWarn" } })
+	else
+		local first = #b.lines
+		for _, line in ipairs(model.lines) do
+			add_stack_line(b, line)
+		end
+		if model.folded then
+			table.insert(b.folds, { start_row = first, end_row = #b.lines - 1, stack = true, collapsed = M.stack_collapsed(model, nil), model = model })
+		end
+	end
+	b:blank()
+end
+
 ---@param b PrsLayoutBuilder
 ---@param pr PrsPullRequest
 local function add_description(b, pr, opts, values)
@@ -598,10 +696,11 @@ local function add_conversation(b, pr)
 end
 
 ---@param pr PrsPullRequest
----@param opts { editable: boolean?, values: table<string, string>?, preview: boolean? }?
+---@param opts { editable: boolean?, values: table<string, string>?, preview: boolean?, stack: PrsStackModel?, expanded: table<string, boolean>? }?
 ---  editable: title and body as editable regions.
 ---  values: field -> text overriding the PR's (unsaved edits).
 ---  preview: no threads nor conversation (list preview, hover).
+---  stack: the stack section, under the header (see prs.stack); expanded: the user's folds.
 ---@return PrsLayout
 function M.layout(pr, opts)
 	opts = opts or {}
@@ -609,6 +708,9 @@ function M.layout(pr, opts)
 	local b = new_builder()
 	add_title(b, pr, opts, values)
 	add_meta(b, pr, opts)
+	if opts.stack then
+		add_stack(b, opts.stack, opts)
+	end
 	add_description(b, pr, opts, values)
 	if not opts.preview then
 		add_threads(b, pr)

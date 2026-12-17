@@ -226,6 +226,16 @@ describe("links.of", function()
 		assert.same({}, summary(links.of(links.index(held), held[4])))
 	end)
 
+	it("marks the PRs the description names as mentioned, and no other", function()
+		local held = { pr(1, { body = "needs #2" }), pr(2, { body = "after #1" }), pr(3, { body = "see #1" }) }
+		local list = links.of(links.index(held), held[1])
+		assert.same({ 2, 3 }, vim.tbl_map(function(link)
+			return link.number
+		end, list))
+		assert.is_true(list[1].mentioned)
+		assert.is_nil(list[2].mentioned)
+	end)
+
 	it("merges a PR found both ways, and never lists the PR itself", function()
 		local held = { pr(1, { body = "#2 and #1" }), pr(2, { body = "back to #1" }) }
 		assert.same({ "2* links here" }, summary(links.of(links.index(held), held[1])))

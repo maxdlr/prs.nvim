@@ -55,6 +55,29 @@ vim.keymap.set("n", "<Plug>(prs-linked)", function()
 	require("prs.linked").at_cursor()
 end, { desc = "PR: open the linked PRs" })
 
+vim.keymap.set("n", "<Plug>(prs-stack)", function()
+	local session = require("prs.view").session()
+	if session then
+		require("prs.stack").open_menu(session)
+	end
+end, { desc = "PR: open a PR of the stack of this buffer" })
+
+vim.keymap.set("n", "<Plug>(prs-stack-open)", function()
+	local session = require("prs.view").session()
+	if session and not require("prs.stack").open_at_cursor(session) then
+		require("prs.notify").notify("Stack", "no line of the stack under the cursor", vim.log.levels.INFO)
+	end
+end, { desc = "PR: open the PR of the stack line under the cursor in a split" })
+
+for _, what in ipairs({ "update", "search" }) do
+	vim.keymap.set("n", "<Plug>(prs-stack-" .. what .. ")", function()
+		local session = require("prs.view").session()
+		if session then
+			require("prs.stack").update(session.pr, session)
+		end
+	end, { desc = "PR: " .. what .. " the stack of this buffer from the order of its branches" })
+end
+
 -- Also what makes session restore reopen PR buffers.
 vim.api.nvim_create_autocmd("BufReadCmd", {
 	group = vim.api.nvim_create_augroup("prs_scheme", { clear = true }),

@@ -65,6 +65,54 @@ function M.links(body)
 	return links
 end
 
+---The Airtable record URL under the cursor, when airtable.nvim is there and has `fn`
+---(`open_record`, `hover_record`). Silent otherwise: an absent or older airtable.nvim leaves
+---the PR behavior as it is.
+---@param fn 'open_record'|'hover_record'
+---@return PrsAirtableApi? api
+---@return string? url
+local function record_url_at_cursor(fn)
+	local ok, api = pcall(require, "airtable")
+	if not ok or type(api) ~= "table" or type(api.parse_record_url) ~= "function" or type(api[fn]) ~= "function" then
+		return nil
+	end
+	local url = require("prs.ui").url_under_cursor()
+	if not url then
+		return nil
+	end
+	local parsed, id = pcall(api.parse_record_url, url)
+	if parsed and type(id) == "string" then
+		return api, url
+	end
+end
+
+---Opens the Airtable record linked under the cursor. Safe in an `expr` mapping.
+---@param opts { split: boolean? }?
+---@return boolean false when the cursor isn't on a record link, or airtable.nvim can't open it
+function M.open_at_cursor(opts)
+	local api, url = record_url_at_cursor("open_record")
+	if not api then
+		return false
+	end
+	vim.schedule(function()
+		api.open_record(url, { split = (opts or {}).split })
+	end)
+	return true
+end
+
+---Shows the Airtable record linked under the cursor in a float. Safe in an `expr` mapping.
+---@return boolean false when the cursor isn't on a record link, or airtable.nvim can't show it
+function M.hover_at_cursor()
+	local api, url = record_url_at_cursor("hover_record")
+	if not api then
+		return false
+	end
+	vim.schedule(function()
+		api.hover_record(url)
+	end)
+	return true
+end
+
 ---@param link PrsAirtableLink
 local function open(link)
 	local api = M.api()

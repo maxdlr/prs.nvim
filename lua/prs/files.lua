@@ -25,7 +25,11 @@ end
 ---pile up splits), else a new split to its right. Elsewhere, the current window.
 function M.focus_file_window()
 	local from = vim.api.nvim_get_current_win()
-	if not require("prs.view").session(vim.api.nvim_win_get_buf(from)) then
+	local peek = require("prs.peek")
+	if peek.is(from) then
+		from = peek.release(from)
+		vim.api.nvim_set_current_win(from)
+	elseif not require("prs.view").session(vim.api.nvim_win_get_buf(from)) then
 		return
 	end
 	local candidates = { vim.fn.win_getid(vim.fn.winnr("#")) }

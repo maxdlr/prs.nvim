@@ -146,6 +146,9 @@ end
 ---For `K` mappings, other plugins' included: safe in an `expr` mapping.
 ---@return boolean false when the cursor isn't on a PR link
 function M.at_cursor()
+	if require("prs.airtable").hover_at_cursor() then
+		return true
+	end
 	local repo, number = M.pr_under_cursor()
 	if not repo then
 		return false

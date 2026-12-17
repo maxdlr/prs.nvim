@@ -258,8 +258,8 @@ describe("linked", function()
 			for _, item in ipairs(picker:items()) do
 				descs[item.entry.label] = desc_text(item.entry.desc)
 			end
-			assert.equals("links here", descs["acme/api#2  Second"])
-			assert.equals("stack parent, links here", descs["acme/api#3  Third"])
+			assert.is_nil(descs["acme/api#2  Second"])
+			assert.equals("parent", descs["acme/api#3  Third"])
 		end)
 
 		it("opens the chosen one, and gives the window, the cursor and the mode back", function()
@@ -346,16 +346,25 @@ describe("linked", function()
 		local function entries()
 			local by_label = {}
 			for _, item in ipairs(assert(helpers.picker()):items()) do
-				by_label[item.entry.label] = item.entry
+				if item.entry.action ~= false then
+					by_label[item.entry.label] = item.entry
+				end
 			end
 			return by_label
 		end
 
-		---@return string[] the labels in the order shown
-		local function order()
+		---@return string[] every label in the order shown, the separators too
+		local function with_separators()
 			return vim.tbl_map(function(item)
 				return item.entry.label
 			end, assert(helpers.picker()):items())
+		end
+
+		---@return string[] the labels of the rows in the order shown
+		local function order()
+			return vim.tbl_filter(function(label)
+				return not label:find("^─")
+			end, with_separators())
 		end
 
 		---Four remote PRs, one of each state, listed merged first.
@@ -419,12 +428,42 @@ describe("linked", function()
 			end
 		end)
 
-		it("keeps links here, stack parent and stack child after the cues", function()
+		it("keeps parent and child after the cues, and no note for links here", function()
 			answer({ { title = "O", state = "OPEN", reviewDecision = "CHANGES_REQUESTED" }, { title = "P", state = "OPEN" } })
 			linked.choose({ link(1, { notes = { "stack parent" } }), link(2, { notes = { "stack child", "links here" } }) }, choice)
 			local shown = entries()
-			assert.equals(dashboard.icon("review", "changes") .. "  stack parent", desc_text(shown["acme/api#1  O"].desc))
-			assert.equals("   stack child, links here", desc_text(shown["acme/api#2  P"].desc))
+			assert.equals(dashboard.icon("review", "changes") .. "  parent", desc_text(shown["acme/api#1  O"].desc))
+			assert.equals("   child", desc_text(shown["acme/api#2  P"].desc))
+		end)
+
+		it("groups the rows in Stack, Mentioned here and Links here, each once, empty ones hidden", function()
+			answer({ { title = "A", state = "OPEN" }, { title = "B", state = "OPEN" }, { title = "C", state = "OPEN" }, { title = "D", state = "OPEN" } })
+			linked.choose({
+				link(1, { notes = { "links here" } }),
+				link(2, { mentioned = true, notes = { "links here" } }),
+				link(3, { notes = { "stack child", "links here" }, mentioned = true }),
+				link(4),
+			}, choice)
+			local sep = require("honcho").separator
+			assert.same({
+				sep("Stack").label,
+				"acme/api#3  C",
+				sep("Mentioned here").label,
+				"acme/api#2  B",
+				"acme/api#4  D",
+				sep("Links here").label,
+				"acme/api#1  A",
+			}, with_separators())
+		end)
+
+		it("hides a section with no row, and sorts by status inside each", function()
+			answer({ { title = "M", state = "MERGED" }, { title = "O", state = "OPEN" } })
+			linked.choose({ link(1, { notes = { "links here" } }), link(2, { notes = { "links here" } }) }, choice)
+			assert.same({
+				require("honcho").separator("Links here").label,
+				"acme/api#2  O",
+				"acme/api#1  M",
+			}, with_separators())
 		end)
 
 		it("shows the full owner/repo#n on every row, the repo of the PR included", function()
@@ -476,10 +515,10 @@ describe("linked", function()
 				{ title = "B", state = "OPEN", commits = { nodes = { { commit = { statusCheckRollup = { state = "SUCCESS" } } } } } },
 				{ title = "M", state = "MERGED" },
 			})
-			linked.choose({ link(1, { notes = { "links here" } }), link(2, { notes = { "links here" } }), link(3, { notes = { "links here" } }) }, choice)
+			linked.choose({ link(1, { notes = { "stack parent" } }), link(2, { notes = { "stack parent" } }), link(3, { notes = { "stack parent" } }) }, choice)
 			local columns = {}
 			for _, entry in pairs(entries()) do
-				table.insert(columns, vim.fn.strdisplaywidth(desc_text(entry.desc):sub(1, desc_text(entry.desc):find("links here", 1, true) - 1)))
+				table.insert(columns, vim.fn.strdisplaywidth(desc_text(entry.desc):sub(1, desc_text(entry.desc):find("parent", 1, true) - 1)))
 			end
 			assert.equals(3, #columns)
 			assert.equals(columns[1], columns[2])
@@ -557,7 +596,7 @@ describe("linked", function()
 				{ dashboard.icon("ci", "failure"), "DiagnosticError" },
 				{ " " },
 				{ dashboard.icon("review", "changes"), dashboard.REVIEW_HL.changes },
-				{ "  stack parent", "Comment" },
+				{ "  parent", "Comment" },
 			}, first.desc)
 			assert.is_nil(shown["acme/api#2  P"].desc)
 			assert.equals(linked.HIGHLIGHTS.draft, shown["acme/api#2  P"].icon_color)
@@ -583,11 +622,11 @@ describe("linked", function()
 					{ title = "M", state = "MERGED" },
 					{ title = "O", state = "OPEN", reviewDecision = "APPROVED" },
 				})
-				linked.choose({ link(1), link(2, { notes = { "links here" } }) }, choice)
+				linked.choose({ link(1), link(2, { notes = { "stack child" } }) }, choice)
 				local shown = entries()
 				assert.equals(linked.HIGHLIGHTS.merged, shown["acme/api#1  M"].color)
 				assert.is_nil(shown["acme/api#1  M"].icon_color)
-				assert.equals(dashboard.icon("review", "approved") .. "  links here", shown["acme/api#2  O"].desc)
+				assert.equals(dashboard.icon("review", "approved") .. "  child", shown["acme/api#2  O"].desc)
 				assert.equals(linked.HIGHLIGHTS.open, shown["acme/api#2  O"].color)
 			end)
 		end)

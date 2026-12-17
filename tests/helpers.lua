@@ -13,6 +13,24 @@ end
 
 ---@param overrides table?
 function M.setup(overrides)
+	local stack = require("prs.stack")
+	stack._reset()
+	-- No test asks GitHub for a stack unless it says how GitHub answers.
+	stack.fetch = function(_, _, callback)
+		vim.schedule(function()
+			callback({}, nil)
+		end)
+	end
+	stack.native = function(_, _, callback)
+		vim.schedule(function()
+			callback({}, nil)
+		end)
+	end
+	stack.post = function(_, _, _, callback)
+		vim.schedule(function()
+			callback({}, nil)
+		end)
+	end
 	require("prs.config").setup(vim.tbl_deep_extend("force", {
 		autosave = { enabled = true, debounce_ms = 20 },
 	}, overrides or {}))
@@ -211,6 +229,101 @@ function M.find_row(lines, pattern)
 			return i - 1
 		end
 	end
+end
+
+---The windows of a dashboard rendering, by section: `view` is a legolar view of the dashboard host.
+---@param view LegolarView
+---@param model PrsDashboardState
+---@return table state `wins`, `bufs`, `labels`, `rects`, `host_win`, `host_buf`... and the fields of the model
+function M.dashboard_state(model, view)
+	local host = model.host
+	---@param id string
+	---@return boolean
+	local function is_section(id)
+		return id ~= "preview" and not vim.startswith(id, "column:")
+	end
+	local derived = {
+		host_win = function()
+			return view.win
+		end,
+		host_buf = function()
+			return host.buf
+		end,
+		tab = function()
+			return view.tab
+		end,
+		wins = function()
+			local out = {}
+			for id, slot in pairs(view.panes) do
+				if is_section(id) and vim.api.nvim_win_is_valid(slot.win) then
+					out[id] = slot.win
+				end
+			end
+			return out
+		end,
+		bufs = function()
+			local out = {}
+			for id, slot in pairs(view.panes) do
+				if is_section(id) then
+					out[id] = slot.buf
+				end
+			end
+			return out
+		end,
+		labels = function()
+			local out = {}
+			for id, slot in pairs(view.labels) do
+				out[id] = { win = slot.win, buf = slot.buf }
+			end
+			for id, slot in pairs(view.panes) do
+				local name = id:match("^column:(.+)$")
+				if name then
+					out["strip:" .. name] = { win = slot.win, buf = slot.buf }
+				end
+			end
+			return out
+		end,
+		rects = function()
+			local out = {}
+			for _, rect in ipairs(view.result and view.result.rects or {}) do
+				if rect.kind == "pane" and rect.state == "open" and is_section(rect.id) then
+					table.insert(out, { id = rect.id, row = rect.row, col = rect.col, width = rect.width, height = rect.height })
+				end
+			end
+			return out
+		end,
+		stacked = function()
+			return view.result and view.result.stacked.columns == true
+		end,
+		accordion = function()
+			return view.result and view.result.accordion
+		end,
+		preview_win = function()
+			local slot = view.panes.preview
+			return slot and vim.api.nvim_win_is_valid(slot.win) and slot.win or nil
+		end,
+		preview_buf = function()
+			return model.preview_buf
+		end,
+		last_section = function()
+			return view.last
+		end,
+		shown = function()
+			return setmetatable({}, {
+				__index = function(_, id)
+					return require("prs.dashboard")._shown(id)
+				end,
+			})
+		end,
+	}
+	return setmetatable({}, {
+		__index = function(_, key)
+			if derived[key] then
+				return derived[key]()
+			end
+			return model[key]
+		end,
+	})
 end
 
 return M

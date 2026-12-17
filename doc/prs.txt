@@ -17,6 +17,7 @@ CONTENTS                                                       *prs-contents*
  12. The dashboard ....................... |prs-dashboard|
  13. Airtable ............................ |prs-airtable|
  14. Linked PRs .......................... |prs-linked|
+ 15. The stack section ................... |prs-stack|
 
 ================================================================================
 1. INTRODUCTION                                              *prs-introduction*
@@ -37,6 +38,7 @@ The plugin sets no global keymap.
   - snacks.nvim, with the picker enabled
   - honcho.nvim, API version 1 with its focus and float parts (menus,
     confirmations and choices)
+  - legolar.nvim (the dashboard windows and layout)
   - airtable.nvim, optional: the Airtable actions (|prs-airtable|)
 
 ================================================================================
@@ -81,6 +83,12 @@ The plugin sets no global keymap.
         sections = {},
         stack_below = 120,
         columns = { min_width = 50, folded_width = 6 },
+        stack = {
+          long_lived = {
+            "main", "master", "develop", "development", "dev", "trunk",
+          },
+          shared_base = 5,
+        },
         seen = true,
         copy_format = "url",
         refresh = 5,
@@ -129,7 +137,9 @@ dashboard.scope     Where the dashboard looks: `orgs` (owners, orgs or
                     Both empty (default): all of GitHub. Example:
                     `{ orgs = { "my-org" } }`.
 dashboard.sections  Sections of your own, each one GitHub search. Replaced,
-                    never merged. Entry: `{ name, description, query, column,
+                    never merged, and read when the dashboard opens: a
+                    change shows after you reopen it. Entry: `{ name,
+                    description, query, column,
                     group }`. `name` is the short title in the border of
                     the section (`title` is read when there is no `name`,
                     for older configs). `description` (optional) is
@@ -165,6 +175,14 @@ dashboard.columns   `{ min_width = 50, folded_width = 6 }`. The open
                     as wide as the column name when that is more. Both are whole
                     numbers (from 10 and from 3); another value is
                     reported and the default is used.
+dashboard.stack    What is a stack of PRs: a PR is under another when its
+                    base is the other's head, unless that branch is long-lived.
+                    `long_lived` (list of branch names, add your own such as
+                    a team trunk) and the default branch of the repo, read
+                    from GitHub, are never parents. `shared_base`: a branch
+                    that many PRs of a repo are based on is long-lived too
+                    (default 5; 0 = off). The PR buffer's Stack section uses
+                    the same values.
 dashboard.seen      `false`: no dot on the PRs that changed since you last
                     previewed or opened them, and no file written. The
                     file is `stdpath("state")/prs/dashboard_seen.json`.
@@ -184,15 +202,16 @@ dashboard.focus_refresh
 dashboard.icons     Icons of the rows, over the defaults: `ci` (`success`,
                     `failure`, `pending`), `review` (`approved`,
                     `changes`, `required`), `new` (the dot), `badge` (the
-                    comments waiting on you), `warn`, `airtable` (a
+                    comments waiting on you), `warn`, `blocked` (a stack
+                    child whose parent is still open), `airtable` (a
                     description with an Airtable record link), `linked`
                     (a PR linked with the row, |prs-linked|) and `state`
                     (`open`, `draft`, `merged`, `closed`: the PRs of the
                     linked menu, |prs-linked|). Example:
                     `{ ci = { failure = "F" }, badge = "💬" }`.
 dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
-                    `!`, `@`, `&`, and `o - M x` for the states of the linked
-                    PRs) for fonts without the Unicode ones.
+                    `!`, `#`, `@`, `&`, and `o - M x` for the states of the
+                    linked PRs) for fonts without the Unicode ones.
 dashboard.disable   Built-in sections to leave out, by id: to_act,
                     waiting_review, ready, ci_failing, drafts, to_review,
                     back_to_me, waiting_reply, waiting_author, mentioned.
@@ -204,7 +223,8 @@ dashboard.preview   The preview under the sections: `min_height` (default
                     (default `false`): when the sections still do not fit
                     with the preview at `min_height`, it goes and the
                     sections get its room. `P` shows or hides it at any
-                    size. See |prs-dashboard|.
+                    size. All the windows showing the dashboard share one
+                    preview. See |prs-dashboard|.
 linked.sort         Order of the linked PRs menu: "status" (default) lists
                     the open PRs, then the drafts, then the merged and the
                     closed ones, each group in the order found; "none"
@@ -440,10 +460,10 @@ Other colors are existing groups, such as `Normal`.
 >vim
     :checkhealth prs
 <
-Checks the Neovim version, snacks.nvim, honcho.nvim (API v1), `gh` and `git`,
-and the configuration. It never contacts GitHub: whether `gh` is logged in is
-not checked (run `gh auth status`). It only reports whether GH_TOKEN or
-GITHUB_TOKEN is set, never its value.
+Checks the Neovim version, snacks.nvim, honcho.nvim (API v1), legolar.nvim,
+`gh` and `git`, and the configuration. It never contacts GitHub: whether
+`gh` is logged in is not checked (run `gh auth status`). It only reports
+whether GH_TOKEN or GITHUB_TOKEN is set, never its value.
 
 ================================================================================
 12. THE DASHBOARD                                            *prs-dashboard*
@@ -513,9 +533,9 @@ indented with tree glyphs (`├─ └─ │`, as many levels as needed) and wi
 rule between them. A parent that is not in the section is shown once above
 its children as a context row: dimmed (`Comment`) and not actionable, with
 no preview, no menu and no key acting on it. Parents are looked for among
-every PR the dashboard loaded. A child shows `blocked by parent` (its parent
-is open, so not merged), and a warning when it is approved while its parent
-is not.
+every PR the dashboard loaded. A child shows `⊘` (`dashboard.icons.blocked`:
+its parent is open, so not merged), and a warning when it is approved while
+its parent is not.
 
 Emoji shortcodes in a PR title (`:sparkles:`, the whole GitHub list) are
 shown as the emoji: in the rows, the preview, the PR buffer (its title and
@@ -555,19 +575,28 @@ open column), the columns become one: My PRs, Others' PRs, then the columns of
 your own, each section as wide as the window. <C-j> and <C-k> follow the order
 on screen.
 
-`=` folds the column under the cursor (action `fold_column`, also in the menu
-under View). Side by side, it becomes a strip as wide as its name (at least
+A column has three levels: 0 folded (a strip), 1 open, 2 isolated (every
+other column folded). `=` goes one level up and `-` one level down (actions
+`raise_column` and `fold_column`). On a folded column, `=` opens it and
+focuses its first section, `=` again isolates it, `-` opens the other columns
+again, `-` again folds it. The menu under View has "Collapse the other
+columns" (straight to level 2, `isolate_column`) and "Open all columns"
+(`open_columns`); the menu of a strip has "Unfold the column" and "Isolate
+the column". The cursor stays in its section when a column is isolated, and
+goes to the nearest open column when its own folds.
+
+Side by side, a folded column becomes a strip as wide as its name (at least
 `dashboard.columns.folded_width`), and the other columns share the rest, never
 going under `dashboard.columns.min_width`. The first line of the strip is the
 fold marker and the whole name; under it, one a line, the number of PRs, then
 when not zero `●n` (changed), `↩n` (comments waiting on you), the failing CI
 count and the approved count. Stacked, the sections of the column go to one
-line each. The cursor goes to the nearest open column. The last open column
-does not fold. A folded column stays folded: <C-h> and <C-l> land on its strip
-(the cursor on its first line) and go on to the next column; only `=` on the
-strip unfolds it and focuses its first section. <CR> on a strip offers
-"Unfold the column" and the preview. Folds are not saved: everything is open
-at each launch.
+line each, and the same keys act on the column the cursor is in. The last open
+column does not fold (info message). A folded column stays folded: <C-h> and
+<C-l> land on its strip (the cursor on its first line) and go on to the next
+column; only `=` on the strip unfolds it. <CR> on a strip offers "Unfold the
+column", "Isolate the column" and the preview. Folds are not saved:
+everything is open at each launch.
 
 In a stack, the branch line goes on through the virtual lines between a parent
 and its children (the "newer than a week" step, for one).
@@ -591,9 +620,12 @@ goes when the sections still do not fit.
 Keys, local to the dashboard:
 
   <CR>          Menu of the PR, in sections (one with nothing to offer is
-                left out), the last item used first:
-                  Open      PR buffer (beside the dashboard), split,
-                            browser, the linked PRs, go to a linked PR
+                left out). The cursor starts on the first item, "Open in a
+                split to the right", so <CR><CR> opens the PR beside the
+                dashboard:
+                  Open      split to the right, Preview (the PR buffer in
+                            a big centered float, see below), browser,
+                            the linked PRs, go to a linked PR
                             (|prs-linked|).
                   Copy      URL, the section as a list, for Airtable.
                   Review    comments, re-request a review (your PRs, from
@@ -613,17 +645,23 @@ Keys, local to the dashboard:
   za            Fold or unfold the repo group under the cursor; on a
                 folded section, unfold it.
   go            Open the PR in the browser.
-  =             Fold the column under the cursor to a strip (see
-                above). Moving into a folded column opens it.
+  -             One level down for the column under the cursor (or the
+                strip): isolated -> open (the other columns open again) ->
+                folded. Does nothing on a folded one.
+  =             One level up: folded -> open -> isolated (the other columns
+                fold). On an isolated one: an info message.
   P             Show or hide the preview, at any size. It stays so while
                 the dashboard lives.
-  <C-h> <C-j> <C-k> <C-l>   Move between sections.
+  <C-h> <C-j> <C-k> <C-l>   Move between sections (legolar.nvim moves;
+                <Plug>(legolar-left) and the like work too).
   R             Refresh.
   ?             Help, in a float.
   q             Close the dashboard: the window shows the buffer it replaced
                 again, with its cursor and mode.
   <C-w>{key}    Every window command (`c q o T s v w p h j k l` ...) acts on
-                the dashboard window. <C-o> and <C-i> jump from it too.
+                the dashboard window. <C-o> jumps from it too. <C-i> is not
+                mapped: it is <Tab> in most terminals, so your <Tab> maps
+                keep working.
 
 The dashboard is one buffer, `prs://dashboard`. The sections are floats that
 only draw it, anchored to the window that shows it, so it behaves like any
@@ -659,19 +697,28 @@ does not show it, the URL of the comment opens. q and <Esc> close the
 float. Every float of the dashboard (help, description, comments, the menu)
 gives back the window, the cursor and the mode it took over.
 
-Only `yy`, `gb`, `gp`, `K`, `za`, `=` and `P` are default keys. The other
+Only `yy`, `gb`, `gp`, `K`, `za`, `-`, `=` and `P` are default keys. The other
 actions of the menu have none: bind them with `dashboard.keys` (actions:
-view, split, browser, url, copy_section, checkout, rerequest, approve,
-comments, description, fold_repo, fold_section, fold_column, preview,
-airtable, airtable_copy, linked, goto_linked;
-`yy`, `gb`, `gp`, `K`, `za`, `=` and `P` run url, split, goto_linked,
-comments, fold_repo, fold_column and preview) or map the
+split, peek, browser, url, copy_stack, copy_section, checkout, rerequest,
+approve, comments, description, fold_repo, fold_section, fold_column,
+raise_column, isolate_column, open_columns, preview, airtable,
+airtable_copy, linked, goto_linked, update_stack, search_stack;
+`yy`, `gb`, `gp`, `K`, `za`, `-`, `=` and `P` run url, split, goto_linked,
+comments, fold_repo, fold_column, raise_column and preview) or map the
 `<Plug>(prs-dashboard-{action})` mappings, which act on the PR (or the
-section) under the cursor of a dashboard section (`preview` acts on the
-dashboard):
+section) under the cursor of a dashboard section (`preview` and `open_columns`
+act on the dashboard):
 >lua
     require("prs").setup({ dashboard = { keys = { url = "gy" } } })
 <
+Preview (`peek`, no default key): the PR buffer in a big centered float
+(85% of the screen, rounded border, dimmed backdrop, titled
+`owner/repo#n  title`). Render, folds, threads, the stack, the <CR> menu and
+K work in it. `q` or <Esc> in Normal mode close it and give back the window,
+the cursor and the mode. What opens a split or another PR (`gb`, `gB`, the
+linked PRs, the stack, the diff, `gf`) closes it first and acts on the main
+window of the dashboard.
+
 For a statusline, |prs.dashboard_status()|.
 
 ================================================================================
@@ -689,6 +736,13 @@ buffer and of the dashboard. Without it, none of this shows.
                 the record URL goes to the + register, the PR URL to
                 register `p`, and the record opens in a split. Nothing is
                 written to Airtable or to GitHub.
+
+In a PR buffer (and its Preview float), an Airtable record URL under the
+cursor works like a PR link: `K` shows the record in a float
+(`require("airtable").hover_record`, async, closes like the PR hover), `gb`
+opens it in a split to the right and `gB` in this window (`open_record`).
+Without airtable.nvim, or one too old to have those functions, nothing
+changes and nothing is shown: `K` and `gb` act as on any other link.
 
 The dashboard marks the rows whose description links a record with `▦`
 (`dashboard.icons.airtable`, `PrsDashboardAirtable`). It reads the
@@ -717,8 +771,11 @@ name an issue: they stay candidates until GitHub says what they are.
   Open linked PRs   In the <CR> menu of the PR buffer and of the dashboard
                 (Open section), when the PR has a link. One link opens that
                 PR in a split to the right. Several are listed in a menu,
-                the PRs that name this one marked `links here`, the stack
-                `stack parent` and `stack child`, with their titles: those
+                in sections: `Stack` (the PR it is based on and the PRs
+                based on it, noted `parent` or `child`), `Mentioned here`
+                (named by the description) and `Links here` (PRs whose
+                description names this one). A PR shows in the first that
+                applies; an empty section is left out. Rows have titles: those
                 of the dashboard at once, the others fetched in one
                 request (up to 25 links), which also drops the issues.
                 Each row shows `owner/repo#12`, then its state in front:
@@ -727,12 +784,13 @@ name an issue: they stay candidates until GitHub says what they are.
                 |prs-highlights|; `dashboard.icons.state`, `o - M x` with
                 `dashboard.ascii`). After the title, in one column, the CI
                 state and the review decision of the open and draft PRs,
-                with the dashboard's icons and colors, then the notes,
+                with the dashboard's icons and colors, then the note,
                 faint. Only the state icon takes the state color: the
                 title keeps the normal one. With a honcho without
                 `desc_chunks`, the whole row takes the state color and the
                 cues have none. The rows are
-                sorted by state (`linked.sort`). The state comes from the
+                sorted by state (`linked.sort`) inside each section. The
+                state comes from the
                 dashboard's data, else from the same request, which asks
                 for it, and is kept for the session.
                 The chosen one opens in a split. The menu gives back the
@@ -761,5 +819,65 @@ under the cursor:
 >lua
     vim.keymap.set("n", "<leader>pl", "<Plug>(prs-linked)")
 <
+
+
+================================================================================
+15. THE STACK SECTION                                              *prs-stack*
+
+A PR buffer shows a `## Stack` section right under its header when the PR is
+in a stack: its base branch is the head of another open or merged PR of the
+repo, or another PR is based on its head. The lines use the glyphs of the
+dashboard stacks, from the bottom of the stack (next to the default branch) to
+the top. The PR of the buffer ends with `this PR 2/4`.
+
+Each line has a state icon (open, draft, merged, closed, in the PrsLinkedOpen,
+PrsLinkedDraft, PrsLinkedMerged and PrsLinkedClosed groups, |prs-linked|), the
+number and the title, and on an open or draft PR the CI and review cues in the
+dashboard colors. A merged PR is drawn faint. `blocked by parent` shows while
+the parent is open; `approved before its parent` (PrsDashboardWarn) when a
+child is approved and its parent is not.
+
+Over 6 lines the section is folded: `za` opens it.
+
+  gb            On a line of the stack: open that PR in a split to the right.
+  <CR> menu     "Open in stack..." lists the stack; the menu gives the window,
+                the cursor and the mode back.
+
+Both are bindable (unmapped by default, apart from `gb`):
+>lua
+    vim.keymap.set("n", "<leader>ps", "<Plug>(prs-stack)")
+    vim.keymap.set("n", "<leader>pb", "<Plug>(prs-stack-open)")
+<
+
+The data is fetched in the background, never blocking: a "Loading the stack"
+line shows while it is awaited (only for a PR that looks stacked), and "The
+stack did not load" when GitHub fails. One request for each level, down (the
+PR whose head is this PR's base) and up (the PRs whose base is this PR's
+head), at most 10 levels each way, kept until Neovim exits. The PRs under this
+one that the dashboard holds are not asked for.
+
+The stack shown is the order of the branches only: GitHub's own stacks are
+never read to draw it. A failed search is asked again 30 s later, when the
+buffer is drawn again.
+
+Two <CR> menu actions make GitHub's stack follow the branches (both ask
+before anything is sent, with the cursor on yes; both need `gh` and GitHub's
+stacks API, version 2026-03-10):
+  Update stack      Shown for a PR known to be in a stack; first in the menu
+                    when the cursor is on the Stack section. Walks the
+                    branches again (the cache is skipped), reads GitHub's
+                    stack, then: no stack -> "Make stack #1 > #2 > #3?";
+                    GitHub's stack is the bottom of the chain -> "Found #4
+                    and #5. Add?"; same -> "stack is up to date"; any other
+                    difference (custom order, other PRs) -> nothing is
+                    sent, edit it on GitHub. Only open and draft PRs go.
+  Search for stack  Shown for a PR not known to be in a stack, in the last
+                    group of the menu. Walks the branches again; when it
+                    finds 2 PRs or more, goes on as Update stack, else says
+                    "no stack found".
+Bindable (unmapped by default): `<Plug>(prs-stack-update)` and
+`<Plug>(prs-stack-search)` in the PR buffer, and the dashboard actions
+`update_stack` and `search_stack` (`dashboard.keys`,
+`<Plug>(prs-dashboard-update_stack)`).
 
 vim:tw=78:ts=8:ft=help:norl:

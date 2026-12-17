@@ -91,6 +91,13 @@ describe("inbox.normalize", function()
 		end
 	end)
 
+	it("reads the default branch of the repo, asked in the same query", function()
+		local raw = node({ repository = { nameWithOwner = "acme/api", defaultBranchRef = { name = "develop" } } })
+		assert.equals("develop", pr(raw).default_branch)
+		assert.is_nil(pr(node()).default_branch)
+		assert.is_truthy(inbox.custom_query("custom_1"):find("defaultBranchRef", 1, true))
+	end)
+
 	it("reads the base branch, which the queries ask for", function()
 		assert.equals("main", pr(node({ baseRefName = "main" })).base)
 		assert.equals("", pr(node()).base)

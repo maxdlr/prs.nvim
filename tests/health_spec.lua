@@ -19,7 +19,7 @@ describe("prs.health", function()
 	before_each(function()
 		health = require("prs.health")
 		helpers.setup()
-		installed = { snacks = true }
+		installed = { snacks = true, legolar = true }
 		env = {}
 		health.has_module = function(name)
 			return installed[name] == true
@@ -44,6 +44,7 @@ describe("prs.health", function()
 		assert.is_true(has(items, "ok", "Neovim"))
 		assert.is_true(has(items, "ok", "snacks.nvim found"))
 		assert.is_true(has(items, "ok", "honcho.nvim found"))
+		assert.is_true(has(items, "ok", "legolar.nvim found"))
 		assert.is_true(has(items, "ok", "gh version 1.0"))
 		assert.is_true(has(items, "ok", "git version 1.0"))
 		assert.is_true(has(items, "ok", "configuration is valid"))

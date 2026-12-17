@@ -1,7 +1,7 @@
 local dashboard = require("prs.dashboard")
 local helpers = require("tests.helpers")
 local inbox = require("prs.inbox")
-local layout = require("prs.dashboard_layout")
+local layout = require("prs.dashboard_rows")
 local pr_api = require("prs.pr")
 
 local ME = "maxdlr"
@@ -49,16 +49,7 @@ end
 ---The rendering of the current window (else the first one), with the data of the buffer.
 ---@return PrsDashboardView|PrsDashboardState
 local function state()
-	local model = assert(dashboard._state())
-	local view = assert(dashboard._view())
-	return setmetatable({}, {
-		__index = function(_, key)
-			if view[key] ~= nil then
-				return view[key]
-			end
-			return model[key]
-		end,
-	})
+	return helpers.dashboard_state(assert(dashboard._state()), assert(dashboard._view()))
 end
 
 ---@param id string
@@ -189,6 +180,58 @@ describe("dashboard", function()
 			restores[i]()
 		end
 		vim.o.lines, vim.o.columns = old_size[1], old_size[2]
+	end)
+
+	describe("look, as before the move to legolar", function()
+		it("maps only the border and the title in the section windows: the float background stays", function()
+			dashboard.open()
+			answer_all()
+			local focused = vim.api.nvim_get_current_win()
+			local other
+			for _, win in pairs(state().wins) do
+				if win ~= focused then
+					other = win
+				end
+			end
+			assert.equals(
+				"FloatBorder:PrsDashboardBorderActive,FloatTitle:PrsDashboardBorderActive",
+				vim.wo[focused].winhighlight
+			)
+			assert.equals("FloatBorder:PrsDashboardBorder,FloatTitle:PrsDashboardBorder", vim.wo[other].winhighlight)
+			for id, label in pairs(state().labels) do
+				if vim.startswith(id, "group:") or vim.startswith(id, "column:") then
+					assert.equals("NormalFloat:Normal", vim.wo[label.win].winhighlight)
+				end
+			end
+		end)
+
+		it("draws the preview border with the default float highlights", function()
+			dashboard.open()
+			answer_all()
+			assert.is_not_nil(state().preview_win)
+			assert.equals("", vim.wo[state().preview_win].winhighlight)
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			assert.equals("", vim.wo[state().preview_win].winhighlight)
+		end)
+
+		it("writes the header as the scope on the left, the totals and the hint on the right, and keeps it", function()
+			dashboard.open()
+			answer_all()
+			local left, right = header()
+			assert.equals(" all of GitHub", left)
+			assert.is_truthy(right:find("R refresh · ? help ", 1, true))
+			assert.is_truthy(right:find("updated just now · ", 1, true))
+			local mark = vim.api.nvim_buf_get_extmarks(state().host_buf, -1, 0, -1, { details = true })[1]
+			assert.equals("right_align", mark[4].virt_text_pos)
+			assert.equals("Title", mark[4].hl_group)
+			assert.equals(1, vim.api.nvim_buf_line_count(state().host_buf))
+			vim.o.columns = 100
+			dashboard._sync()
+			local again_left, again_right = header()
+			assert.equals(left, again_left)
+			assert.equals(right, again_right)
+			assert.equals(1, vim.api.nvim_buf_line_count(state().host_buf))
+		end)
 	end)
 
 	describe("opening", function()
@@ -382,11 +425,12 @@ describe("dashboard", function()
 			answer("others", { requested = requested, reviewed = {} })
 			answer("mentions", { mentions = {} })
 			local height = vim.api.nvim_win_get_height(state().wins.to_review)
-			local hidden, shown = layout.overflow(
+			local hidden, shown = require("legolar.fit").overflow(
 				layout.plan(vim.tbl_map(function(pr)
 					return { repo = pr.repo, old = false }
 				end, state().shown.to_review)),
-				height
+				height,
+				"line"
 			)
 			assert.is_true(hidden > 0)
 			local footer
@@ -831,7 +875,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			local at = rects()
 			assert.is_nil(state().wins.to_act)
 			assert.is_true(state().folds.columns.mine)
@@ -850,7 +894,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections, columns = { folded_width = 14 } } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			assert.equals(14, vim.api.nvim_win_get_config(state().labels["strip:mine"].win).width)
 		end)
 
@@ -861,11 +905,11 @@ describe("dashboard", function()
 			vim.api.nvim_set_current_win(state().wins.to_review)
 			vim.api.nvim_win_set_cursor(state().wins.to_review, { 1, 3 })
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
 			assert.same({ 1, 3 }, vim.api.nvim_win_get_cursor(state().wins.to_review))
 			vim.api.nvim_set_current_win(state().wins.to_review)
-			press("=")
+			press("-")
 			assert.is_true(state().folds.columns.others)
 			assert.equals(state().wins.custom_2, vim.api.nvim_get_current_win())
 		end)
@@ -875,7 +919,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			vim.api.nvim_set_current_win(state().wins.to_review)
 			press("<C-h>")
 			local strip = state().labels["strip:mine"].win
@@ -895,7 +939,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_review)
-			press("=")
+			press("-")
 			local strip = state().labels["strip:others"].win
 			vim.api.nvim_set_current_win(state().wins.to_act)
 			press("<C-l>")
@@ -914,7 +958,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			press("<C-h>")
 			press("=")
 			assert.is_nil(state().folds.columns.mine)
@@ -927,7 +971,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			press("<C-h>")
 			local strip = state().labels["strip:mine"].win
 			assert.equals(strip, vim.api.nvim_get_current_win())
@@ -966,7 +1010,7 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			press("<C-h>")
 			local strip = state().labels["strip:mine"].win
 			vim.api.nvim_win_set_cursor(strip, { 3, 0 })
@@ -978,21 +1022,26 @@ describe("dashboard", function()
 			assert.is_true(state().folds.columns.mine)
 		end)
 
-		it("offers only Unfold the column and the preview in the menu of a strip", function()
+		it("offers Unfold the column, Isolate the column and the preview in the menu of a strip", function()
 			vim.o.columns = 210
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			press("<C-h>")
-			local view = vim.tbl_values(require("prs.dashboard")._state().views)[1]
+			local view = vim.tbl_values(require("prs.dashboard")._state().host.views)[1]
 			local labels = {}
 			for _, item in ipairs(dashboard.strip_items(view, "mine")) do
 				table.insert(labels, item.action and item.label or nil)
 			end
-			assert.same({ "Unfold the column", "Toggle the preview" }, labels)
+			assert.same({ "Unfold the column", "Isolate the column", "Toggle the preview" }, labels)
+			dashboard.strip_items(view, "mine")[4].action()
+			assert.is_true(state().folds.columns.mine)
 			dashboard.strip_items(view, "mine")[2].action()
 			assert.is_nil(state().folds.columns.mine)
+			dashboard.strip_items(view, "mine")[3].action()
+			assert.is_nil(state().folds.columns.mine)
+			assert.is_true(state().folds.columns.others)
 		end)
 
 		it("folds the sections of the column to one line each when stacked", function()
@@ -1001,12 +1050,12 @@ describe("dashboard", function()
 			load_custom()
 			assert.is_true(state().stacked)
 			vim.api.nvim_set_current_win(state().wins.to_review)
-			press("=")
+			press("-")
 			assert.is_nil(state().wins.to_review)
 			assert.is_not_nil(state().labels["collapsed:to_review"])
 			assert.is_not_nil(state().labels["collapsed:back_to_me"] or state().labels["empty:back_to_me"])
 			assert.is_nil(state().labels["strip:others"])
-			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, vim.b[0].prs_dashboard_section))
+			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, select(2, dashboard.pr_at_cursor())))
 			for _ = 1, 4 do
 				dashboard.move("j")
 			end
@@ -1018,21 +1067,143 @@ describe("dashboard", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			assert.is_true(state().folds.columns.mine)
 			vim.api.nvim_set_current_win(state().wins.to_review)
-			press("=")
+			press("-")
 			assert.is_true(state().folds.columns.others)
 			vim.api.nvim_set_current_win(state().wins.custom_2)
-			press("=")
+			press("-")
 			assert.is_nil(state().folds.columns["bumps & ff cleans"])
+		end)
+
+		describe("levels", function()
+			local function setup_wide()
+				vim.o.columns = 260
+				require("prs.config").setup({ dashboard = { sections = sections } })
+				load_custom()
+			end
+
+			local function folded()
+				return vim.tbl_keys(state().folds.columns)
+			end
+
+			it("walks folded -> open -> isolated -> open with the others back -> folded", function()
+				setup_wide()
+				local mine = state().wins.to_act
+				vim.api.nvim_set_current_win(mine)
+				press("-")
+				assert.same({ "mine" }, folded())
+				press("<C-h>")
+				press("=")
+				assert.same({}, folded())
+				local section = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_cursor(section, { 1, 2 })
+				press("=")
+				table.sort(state().folds.columns)
+				assert.is_true(state().folds.columns.others)
+				assert.is_true(state().folds.columns["bumps & ff cleans"])
+				assert.is_nil(state().folds.columns.mine)
+				assert.equals(section, vim.api.nvim_get_current_win())
+				assert.same({ 1, 2 }, vim.api.nvim_win_get_cursor(section))
+				press("-")
+				assert.same({}, folded())
+				press("-")
+				assert.same({ "mine" }, folded())
+			end)
+
+			it("does nothing with `=` at level 2 (an info) and `-` at level 0", function()
+				setup_wide()
+				local notes = {}
+				local restore = helpers.stub(require("prs.notify"), {
+					notify = function(title)
+						table.insert(notes, title)
+					end,
+				})
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				press("=")
+				local before = vim.deepcopy(state().folds.columns)
+				press("=")
+				local after = vim.deepcopy(state().folds.columns)
+				press("-")
+				press("-")
+				local folded_once = vim.deepcopy(state().folds.columns)
+				press("<C-h>")
+				press("-")
+				local still = vim.deepcopy(state().folds.columns)
+				restore()
+				assert.same(before, after)
+				assert.same({ "Isolated Column" }, notes)
+				assert.same({ mine = true }, folded_once)
+				assert.same({ mine = true }, still)
+			end)
+
+			it("does not fold the last open column with `-`", function()
+				setup_wide()
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				press("-")
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				press("-")
+				vim.api.nvim_set_current_win(state().wins.custom_2)
+				press("-")
+				assert.is_nil(state().folds.columns["bumps & ff cleans"])
+			end)
+
+			it("isolates and opens all from the View menu", function()
+				setup_wide()
+				local ids = require("prs.dashboard").MENU[5].ids
+				assert.is_true(vim.tbl_contains(ids, "isolate_column"))
+				assert.is_true(vim.tbl_contains(ids, "open_columns"))
+				assert.equals("Collapse the other columns", dashboard.ACTIONS.isolate_column.label)
+				assert.equals("Open all columns", dashboard.ACTIONS.open_columns.label)
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				dashboard.run("isolate_column")
+				assert.is_nil(state().folds.columns.others)
+				assert.is_true(state().folds.columns.mine)
+				assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+				dashboard.run("open_columns")
+				assert.same({}, folded())
+			end)
+
+			it("acts on the column of the cursor when stacked", function()
+				vim.o.columns = 100
+				require("prs.config").setup({ dashboard = { sections = sections } })
+				load_custom()
+				assert.is_true(state().stacked)
+				vim.api.nvim_set_current_win(state().wins.to_review)
+				press("=")
+				assert.is_nil(state().folds.columns.others)
+				assert.is_true(state().folds.columns.mine)
+				assert.is_not_nil(state().labels["collapsed:to_act"] or state().labels["collapsed:drafts"])
+				press("-")
+				assert.same({}, folded())
+				press("-")
+				assert.is_true(state().folds.columns.others)
+			end)
+
+			it("binds raise_column, isolate_column and open_columns through keys and <Plug>", function()
+				vim.o.columns = 260
+				require("prs.config").setup({
+					dashboard = { keys = { raise_column = "gr", isolate_column = "gi" }, sections = sections },
+				})
+				load_custom()
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				press("gi")
+				assert.is_nil(state().folds.columns.mine)
+				assert.is_true(state().folds.columns.others)
+				dashboard.run("open_columns")
+				assert.same({}, folded())
+				press("gr")
+				assert.is_nil(state().folds.columns.mine)
+				assert.is_true(state().folds.columns.others)
+			end)
 		end)
 
 		it("opens everything again at each launch", function()
 			require("prs.config").setup({ dashboard = { sections = sections } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
-			press("=")
+			press("-")
 			dashboard._reset()
 			dashboard.open()
 			assert.same({}, state().folds.columns)
@@ -1379,8 +1550,8 @@ describe("dashboard", function()
 			local separator = require("honcho").separator
 			assert.same({
 				separator("Open").label,
-				"Open in PR buffer",
 				"Open in a split to the right",
+				"Preview",
 				"Open in browser",
 				separator("Copy").label,
 				"Copy URL",
@@ -1392,7 +1563,11 @@ describe("dashboard", function()
 				"Fold the repo group",
 				"Fold the section",
 				"Fold the column",
+				"Open or isolate the column",
+				"Collapse the other columns",
+				"Open all columns",
 				"Toggle the preview",
+				"Search for stack",
 			}, labels(menus[1].items))
 			local checkout = vim.iter(menus[1].items):find(function(item)
 				return item.label == "Checkout branch"
@@ -1424,19 +1599,6 @@ describe("dashboard", function()
 					assert.is_true(#sections[name] > 0)
 				end
 			end
-		end)
-
-		it("remembers the item used last, whichever the PR", function()
-			dashboard.open()
-			answer("mine", { mine = { numbered(11), numbered(12) } })
-			answer("others", { requested = {}, reviewed = {} })
-			answer("mentions", { mentions = {} })
-			press("<CR>")
-			assert.is_truthy(menus[1].opts.remember)
-			assert.equals("string", type(menus[1].opts.remember))
-			vim.api.nvim_win_set_cursor(0, { 2, 0 })
-			press("<CR>")
-			assert.equals(menus[1].opts.remember, menus[2].opts.remember)
 		end)
 
 		it("puts every action of the config in one section, once", function()
@@ -1501,46 +1663,17 @@ describe("dashboard", function()
 			assert.same(accepted, ids)
 		end)
 
-		it("opens the PR buffer in a split beside the dashboard, then reuses it", function()
-			local view = require("prs.view")
-			local opened = {}
-			local restore_view = helpers.stub(view, {
-				open = function(repo, number, opts)
-					table.insert(opened, { repo = repo, number = number, opts = opts })
-				end,
-				session = function()
-					return nil
-				end,
-			})
+		it("has no `Open in PR buffer`, and starts on the split item whatever was remembered", function()
 			dashboard.open()
 			answer_all()
-			dashboard.run("view")
-			restore_view()
-			assert.equals(10, opened[1].number)
-			assert.equals(state().host_win, opened[1].opts.win)
-			assert.is_true(opened[1].opts.split)
-		end)
-
-		it("opens the PR buffer in the window of the previous one", function()
-			local view = require("prs.view")
-			local opened = {}
-			dashboard.open()
-			answer_all()
-			vim.cmd("vsplit")
-			local beside = vim.api.nvim_get_current_win()
-			vim.api.nvim_set_current_win(state().wins.to_act)
-			local restore_view = helpers.stub(view, {
-				open = function(_, _, opts)
-					table.insert(opened, opts)
-				end,
-				session = function(buf)
-					return buf == vim.api.nvim_win_get_buf(beside) and {} or nil
-				end,
-			})
-			dashboard.run("view")
-			restore_view()
-			assert.equals(beside, opened[1].win)
-			assert.is_false(opened[1].split)
+			press("<CR>")
+			local items = menus[1].items
+			assert.is_nil(vim.iter(items):find(function(item)
+				return item.label == "Open in PR buffer"
+			end))
+			assert.is_nil(menus[1].opts.remember)
+			local focused = vim.iter(items):find(menus[1].opts.focus)
+			assert.equals("Open in a split to the right", focused.label)
 		end)
 
 		it("copies the URL and opens the browser", function()
@@ -1914,7 +2047,7 @@ describe("dashboard", function()
 		---@return boolean
 		local function is_section_float(win)
 			return vim.api.nvim_win_get_config(win).relative ~= ""
-				and vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section ~= nil
+				and dashboard._state().host.by_buf[vim.api.nvim_win_get_buf(win)] ~= nil
 		end
 
 		before_each(function()
@@ -2012,9 +2145,10 @@ describe("dashboard", function()
 					return #dashboard._views() == 2
 				end)
 				for _, view in ipairs(dashboard._views()) do
-					assert.equals(state().host_buf, vim.api.nvim_win_get_buf(view.host_win))
-					for _, win in pairs(view.wins) do
-						assert.equals(view.host_win, vim.api.nvim_win_get_config(win).win)
+					local own = helpers.dashboard_state(dashboard._state(), view)
+					assert.equals(state().host_buf, vim.api.nvim_win_get_buf(own.host_win))
+					for _, win in pairs(own.wins) do
+						assert.equals(own.host_win, vim.api.nvim_win_get_config(win).win)
 					end
 				end
 			end)
@@ -2040,7 +2174,7 @@ describe("dashboard", function()
 				end)
 				assert.equals(2, #normal_windows())
 				for _, win in ipairs(normal_windows()) do
-					assert.is_nil(vim.b[vim.api.nvim_win_get_buf(win)].prs_dashboard_section)
+					assert.is_nil(dashboard._state().host.by_buf[vim.api.nvim_win_get_buf(win)])
 				end
 			end)
 
@@ -2054,7 +2188,7 @@ describe("dashboard", function()
 				vim.api.nvim_open_win(buf, false, { split = "below", win = host })
 				settle()
 				for _, normal in ipairs(normal_windows()) do
-					assert.is_nil(vim.b[vim.api.nvim_win_get_buf(normal)].prs_dashboard_section)
+					assert.is_nil(dashboard._state().host.by_buf[vim.api.nvim_win_get_buf(normal)])
 				end
 			end)
 		end)
@@ -2088,22 +2222,6 @@ describe("dashboard", function()
 				assert.equals(host, vim.api.nvim_get_current_win())
 				assert.same({}, vim.fn.win_findbuf(section_buf))
 				assert.same({}, floats())
-			end)
-
-			it("opens the PR beside the dashboard, in the split that is reused", function()
-				local opened = {}
-				local restore = helpers.stub(require("prs.view"), {
-					open = function(_, _, opts)
-						table.insert(opened, opts)
-					end,
-					session = function()
-						return nil
-					end,
-				})
-				dashboard.run("view")
-				restore()
-				assert.equals(host, opened[1].win)
-				assert.is_true(opened[1].split)
 			end)
 		end)
 
@@ -2289,6 +2407,19 @@ describe("dashboard", function()
 					return map.lhs == "<CR>"
 				end, vim.api.nvim_get_keymap("n")))
 				assert.equals(1, vim.fn.maparg("q", "n", false, true).buffer)
+			end)
+
+			it("leaves <Tab> (<C-i>) alone, so a <Tab>h map of the user still runs", function()
+				assert.same({}, vim.fn.maparg("<C-i>", "n", false, true))
+				assert.same({}, vim.fn.maparg("<Tab>", "n", false, true))
+				local fired = false
+				vim.keymap.set("n", "<Tab>h", function()
+					fired = true
+				end)
+				local ok, err = pcall(vim.api.nvim_feedkeys, vim.keycode("<Tab>h"), "xt", false)
+				vim.keymap.del("n", "<Tab>h")
+				assert.is_true(ok, err)
+				assert.is_true(fired)
 			end)
 
 			it("cannot enter insert mode in a section", function()
@@ -2723,6 +2854,7 @@ describe("dashboard", function()
 			assert.equals("acme/api", opened[1].repo)
 			assert.equals(10, opened[1].number)
 			assert.same({ id = "C1", url = "https://x/C1" }, opened[1].opts.comment)
+			assert.is_true(opened[1].opts.split)
 		end)
 
 		it("does nothing on <CR> over a list title", function()
@@ -2914,6 +3046,55 @@ describe("dashboard", function()
 			assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
 		end)
 
+		it("copies the whole stack of the row, bottom first, from the menu action", function()
+			helpers.setup({ dashboard = { keys = { copy_stack = "gK" } } })
+			dashboard._reset()
+			load_mine({
+				waiting(41, { head = "a", base = "main" }),
+				waiting(42, { head = "b", base = "a" }),
+				waiting(43, { head = "c", base = "b" }),
+				waiting(44, { head = "z", base = "main" }),
+			})
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			vim.api.nvim_win_set_cursor(0, { 3, 0 })
+			press("gK")
+			assert.equals(
+				"https://github.com/acme/api/pull/41\nhttps://github.com/acme/api/pull/42\nhttps://github.com/acme/api/pull/43",
+				copied()
+			)
+		end)
+
+		it("offers 'Copy the stack' only on a PR that is in a stack", function()
+			load_mine({ waiting(41, { head = "a", base = "main" }), waiting(42, { head = "b", base = "a" }) })
+			assert.equals(2, #dashboard.stack_of({ repo = "acme/api", number = 42 }))
+			load_mine({ waiting(51, { head = "x", base = "main" }) })
+			assert.same({ 51 }, vim.tbl_map(function(pr)
+				return pr.number
+			end, dashboard.stack_of({ repo = "acme/api", number = 51 })))
+		end)
+
+		it("offers 'Update stack' on a stack row and 'Search for stack' on the others, and runs the stack update", function()
+			load_mine({ waiting(41, { head = "a", base = "main" }), waiting(42, { head = "b", base = "a" }), waiting(51, { head = "x", base = "main" }) })
+			local in_stack, alone = { repo = "acme/api", number = 42 }, { repo = "acme/api", number = 51 }
+			assert.is_true(dashboard.ACTIONS.update_stack.enabled(in_stack))
+			assert.is_false(dashboard.ACTIONS.search_stack.enabled(in_stack))
+			assert.is_true(dashboard.ACTIONS.search_stack.enabled(alone))
+			assert.is_false(dashboard.ACTIONS.update_stack.enabled(alone))
+			assert.is_true(vim.tbl_contains(dashboard.MENU[1].ids, "update_stack"))
+			local asked
+			local restore = helpers.stub(require("prs.stack"), {
+				update = function(pr)
+					asked = pr.number
+				end,
+			})
+			local pr = { repo = "acme/api", number = 42 }
+			dashboard.ACTIONS.update_stack.run(pr)
+			dashboard.ACTIONS.search_stack.run({ repo = "acme/api", number = 51 })
+			restore()
+			assert.equals(51, asked)
+			assert.is_function(dashboard.ACTIONS.update_stack.enabled)
+		end)
+
 		it("copies the whole section from the menu action, in the chosen format", function()
 			helpers.setup({ dashboard = { copy_format = "markdown", keys = { copy_section = "gS" } } })
 			dashboard._reset()
@@ -2939,10 +3120,10 @@ describe("dashboard", function()
 			load_mine(chain())
 			local lines = section_lines("waiting_review")
 			assert.is_truthy(lines[1]:find("1/3", 1, true))
-			assert.is_nil(lines[1]:find("blocked", 1, true))
+			assert.is_nil(lines[1]:find("⊘", 1, true))
 			assert.is_truthy(lines[2]:find("2/3", 1, true))
 			assert.is_truthy(lines[3]:find("3/3", 1, true))
-			assert.is_truthy(lines[3]:find("blocked by parent", 1, true))
+			assert.is_truthy(lines[3]:find("⊘", 1, true))
 		end)
 
 		it("gives up the least useful markers first when the title would get too short", function()
@@ -2952,7 +3133,7 @@ describe("dashboard", function()
 				nil,
 				{ author = "bob", position = 2, total = 3, blocked = true, warn = true }
 			)
-			assert.is_nil(row.text:find("blocked", 1, true))
+			assert.is_nil(row.text:find("⊘", 1, true))
 			assert.is_truthy(row.text:find("2/3", 1, true))
 			assert.equals(50, vim.fn.strdisplaywidth(row.text))
 		end)
@@ -3318,7 +3499,16 @@ describe("dashboard", function()
 					or item.entry.desc
 				end
 				assert.equals(dashboard.icon("review", "required"), descs["acme/api#12  PR 12"])
-				assert.is_truthy(descs["acme/api#13  PR 13"]:match("links here$"))
+				local seps = {}
+				for _, item in ipairs(picker:items()) do
+					if item.entry.action == false then
+						table.insert(seps, item.entry.label)
+					end
+				end
+				assert.same({
+					require("honcho").separator("Mentioned here").label,
+					require("honcho").separator("Links here").label,
+				}, seps)
 				pick("acme/api#13  PR 13")
 				assert.equals(13, opened[1].number)
 				assert.is_true(opened[1].opts.split)
@@ -3686,7 +3876,7 @@ describe("dashboard", function()
 			assert.is_truthy(vim.tbl_contains(collapsed_ids(), "drafts"))
 			for _, win in pairs(state().wins) do
 				local config = vim.api.nvim_win_get_config(win)
-				assert.is_true(config.height + 2 >= layout.MIN_HEIGHT)
+				assert.is_true(config.height + 2 >= require("prs.dashboard_adapter").MIN_HEIGHT)
 			end
 		end)
 
@@ -3729,7 +3919,7 @@ describe("dashboard", function()
 			press("<C-l>")
 			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
 			press("<C-h>")
-			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, vim.b[0].prs_dashboard_section))
+			assert.is_true(vim.tbl_contains({ "to_act", "waiting_review", "drafts" }, select(2, dashboard.pr_at_cursor())))
 		end)
 
 		it("keeps the last section of the other column open while the focus is in this one", function()
@@ -3764,7 +3954,7 @@ describe("dashboard", function()
 				end
 			end
 			assert.is_true(#text > 0)
-			assert.is_truthy(text[1]:find("hidden", 1, true))
+			assert.is_truthy(text[1]:find("^ %+%d+ hidden$"))
 			local hidden = vim.tbl_filter(function(id)
 				return state().wins[id] == nil
 			end, { "waiting_review", "ready", "ci_failing", "drafts" })
@@ -4028,7 +4218,7 @@ describe("dashboard", function()
 		it("does not refresh on FocusGained when the cursor is outside the dashboard", function()
 			load_mine({ waiting(11) })
 			dashboard._state().updated_at = os.time() - 3600
-			local host = dashboard._state().views and next(dashboard._state().views)
+			local host = dashboard._state().host.views and next(dashboard._state().host.views)
 			vim.cmd("noautocmd vsplit | noautocmd enew")
 			vim.api.nvim_exec_autocmds("FocusGained", {})
 			assert.equals(1, #fetches)
@@ -4039,7 +4229,7 @@ describe("dashboard", function()
 
 		it("refreshes when the cursor enters a stale dashboard from another window", function()
 			load_mine({ waiting(11) })
-			local host = next(dashboard._state().views)
+			local host = next(dashboard._state().host.views)
 			vim.cmd("vsplit | enew")
 			local other = vim.api.nvim_get_current_win()
 			dashboard._state().updated_at = os.time() - 8 * 60
@@ -4052,7 +4242,7 @@ describe("dashboard", function()
 
 		it("does not refresh when the cursor enters a dashboard refreshed less than focus_refresh ago", function()
 			load_mine({ waiting(11) })
-			local host = next(dashboard._state().views)
+			local host = next(dashboard._state().host.views)
 			vim.cmd("vsplit | enew")
 			local other = vim.api.nvim_get_current_win()
 			dashboard._state().updated_at = os.time() - 6 * 60
@@ -4247,6 +4437,189 @@ describe("dashboard", function()
 		it("survives a width smaller than the right part", function()
 			local row = dashboard.format_row(inbox_pr({ ci = "success", open_threads = 1 }), 5, now)
 			assert.is_string(row.text)
+		end)
+	end)
+
+	describe("opening a PR buffer for real", function()
+		local restore_fetch, host, dash_buf
+
+		before_each(function()
+			restore_fetch = helpers.stub(pr_api, {
+				fetch = function(_, number, callback)
+					vim.schedule(function()
+						callback(vim.tbl_extend("force", helpers.pr(), { number = number }), nil)
+					end)
+				end,
+			})
+			dashboard.open()
+			answer_all()
+			host = state().host_win
+			dash_buf = vim.api.nvim_win_get_buf(host)
+			vim.api.nvim_set_current_win(state().wins.to_act)
+		end)
+
+		after_each(function()
+			restore_fetch()
+		end)
+
+		---@return integer
+		local function normal()
+			return #vim.tbl_filter(function(win)
+				return vim.api.nvim_win_get_config(win).relative == ""
+			end, vim.api.nvim_tabpage_list_wins(0))
+		end
+
+		it("`split` adds one window and keeps the dashboard in the host window", function()
+			local before = normal()
+			dashboard.run("split")
+			helpers.wait_for(function()
+				return normal() == before + 1
+			end)
+			assert.equals(dash_buf, vim.api.nvim_win_get_buf(host))
+		end)
+
+		it("opens a split with <CR><CR>: the menu starts on the split item", function()
+			helpers.snacks()
+			local before = normal()
+			press("<CR>")
+			local picker = assert(helpers.picker())
+			helpers.picker_action(picker, "confirm")
+			helpers.wait_for(function()
+				return normal() == before + 1
+			end)
+			assert.equals(dash_buf, vim.api.nvim_win_get_buf(host))
+			helpers.close_pickers()
+		end)
+
+		describe("Preview", function()
+			local peek = require("prs.peek")
+			local ZINDEX = 40
+			local section, old_termguicolors
+
+			---@return integer? win the float of the preview
+			local function peek_win()
+				for _, win in ipairs(vim.api.nvim_list_wins()) do
+					if peek.is(win) then
+						return win
+					end
+				end
+			end
+
+			local function open_peek()
+				dashboard.run("peek")
+				helpers.wait_for(function()
+					local win = peek_win()
+					return win ~= nil and require("prs.view").session(vim.api.nvim_win_get_buf(win)) ~= nil
+				end)
+				return assert(peek_win())
+			end
+
+			before_each(function()
+				helpers.snacks()
+				old_termguicolors = vim.o.termguicolors
+				vim.o.termguicolors = true
+				section = vim.api.nvim_get_current_win()
+				vim.api.nvim_win_set_cursor(section, { 1, 0 })
+			end)
+
+			after_each(function()
+				peek.close()
+				vim.o.termguicolors = old_termguicolors
+			end)
+
+			it("shows the PR buffer in a float above the dashboard, over a backdrop", function()
+				local win = open_peek()
+				local config = vim.api.nvim_win_get_config(win)
+				assert.is_true(config.zindex > vim.api.nvim_win_get_config(section).zindex)
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.is_truthy(config.title[1][1]:find("acme/api#10", 1, true))
+				local backdrop = vim.iter(vim.api.nvim_list_wins()):find(function(other)
+					return vim.bo[vim.api.nvim_win_get_buf(other)].filetype == "snacks_win_backdrop"
+				end)
+				assert.is_not_nil(backdrop)
+				assert.is_true(vim.api.nvim_win_get_config(backdrop).zindex < config.zindex)
+			end)
+
+			for _, key in ipairs({ "q", "<Esc>" }) do
+				it(key .. " closes it and gives the focus back exactly", function()
+					open_peek()
+					press(key)
+					assert.is_nil(peek_win())
+					assert.equals(section, vim.api.nvim_get_current_win())
+					assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(section))
+					assert.equals("n", vim.api.nvim_get_mode().mode)
+				end)
+			end
+
+			it("gb closes it and opens the PR in the main area", function()
+				local restore = helpers.stub(require("prs.hover"), {
+					pr_under_cursor = function()
+						return "acme/api", 11
+					end,
+				})
+				local win = open_peek()
+				local before = normal()
+				vim.api.nvim_set_current_win(win)
+				press("gb")
+				restore()
+				helpers.wait_for(function()
+					return normal() == before + 1
+				end)
+				assert.is_nil(peek_win())
+				assert.equals(dash_buf, vim.api.nvim_win_get_buf(host))
+			end)
+
+			it("opens the <CR> menu above it, and gives the focus back to it", function()
+				local win = open_peek()
+				local cursor = vim.api.nvim_win_get_cursor(win)
+				press("<CR>")
+				local picker = assert(helpers.picker())
+				local menu_win = vim.api.nvim_get_current_win()
+				assert.not_equals(win, menu_win)
+				assert.is_true(vim.api.nvim_win_get_config(menu_win).zindex > ZINDEX)
+				picker:close()
+				vim.wait(100)
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.same(cursor, vim.api.nvim_win_get_cursor(win))
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+			end)
+
+			it("opens the K float above it, and gives the focus back to it", function()
+				local win = open_peek()
+				local hover = require("prs.hover")
+				hover.show_pr(helpers.pr(), false)
+				hover.show_pr(helpers.pr(), true)
+				local float = vim.api.nvim_get_current_win()
+				assert.not_equals(win, float)
+				assert.is_true(vim.api.nvim_win_get_config(float).zindex > ZINDEX)
+				press("<C-w>c")
+				assert.is_false(vim.api.nvim_win_is_valid(float))
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.is_true(peek.is(win))
+			end)
+
+			it("stays centered when the screen is resized", function()
+				local win = open_peek()
+				local columns, lines = vim.o.columns, vim.o.lines
+				vim.o.columns, vim.o.lines = 120, 40
+				vim.api.nvim_exec_autocmds("VimResized", {})
+				helpers.wait_for(function()
+					return vim.api.nvim_win_get_config(win).width < columns
+				end)
+				local config = vim.api.nvim_win_get_config(win)
+				assert.is_true(math.abs(config.col * 2 + config.width + 2 - vim.o.columns) <= 1)
+				assert.is_true(math.abs(config.row * 2 + config.height + 2 - vim.o.lines) <= 2)
+				vim.o.columns, vim.o.lines = columns, lines
+			end)
+
+			it("is bound through dashboard.keys.peek", function()
+				helpers.setup({ dashboard = { keys = { peek = "gP" } } })
+				dashboard.open()
+				answer_all()
+				vim.api.nvim_set_current_win(state().wins.to_act)
+				press("gP")
+				assert.is_not_nil(open_peek())
+			end)
 		end)
 	end)
 end)

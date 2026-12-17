@@ -1,0 +1,7 @@
+describe("legolar dependency", function()
+	it("is on the runtimepath", function()
+		local legolar = require("legolar")
+		assert.is_function(legolar.open)
+		assert.is_function(legolar.row)
+	end)
+end)

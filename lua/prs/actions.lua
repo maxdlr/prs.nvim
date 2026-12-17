@@ -648,6 +648,9 @@ local function pr_actions(session)
 			end,
 		},
 		linked = M.linked_item(session),
+		stack = M.stack_item(session),
+		update_stack = M.update_stack_item(session),
+		search_stack = M.search_stack_item(session),
 		airtable = M.airtable_open_item(pr.body),
 		airtable_copy = M.airtable_copy_item(pr.url),
 	}
@@ -669,6 +672,67 @@ function M.linked_item(session)
 		desc = #list == 1 and "1 link" or string.format("%d links", #list),
 		action = function()
 			require("prs.linked").open_session(session)
+		end,
+	}
+end
+
+---"Open in stack...", when the PR is in a stack.
+---@param session PrsSession
+---@return HonchoItem?
+function M.stack_item(session)
+	local model = require("prs.stack").model(session.pr)
+	if not model or model.status ~= "ready" then
+		return nil
+	end
+	return {
+		icon = style.ICONS.link,
+		label = "Open in stack...",
+		color = style.MENU.navigate,
+		desc = string.format("%d PRs", #model.lines),
+		action = function()
+			require("prs.stack").open_menu(session)
+		end,
+	}
+end
+
+---@param session PrsSession
+---@return boolean known the PR is known to be in a stack
+local function in_stack(session)
+	local model = require("prs.stack").model(session.pr)
+	return model ~= nil and model.status == "ready"
+end
+
+---"Update stack", when the PR is known to be in a stack.
+---@param session PrsSession
+---@return HonchoItem?
+function M.update_stack_item(session)
+	if not in_stack(session) or session.pr.state ~= "OPEN" then
+		return nil
+	end
+	return {
+		icon = style.ICONS.refresh,
+		label = "Update stack",
+		color = style.MENU.edit,
+		desc = "from the order of the branches",
+		action = function()
+			require("prs.stack").update(session.pr, session)
+		end,
+	}
+end
+
+---"Search for stack", when the PR is not known to be in a stack.
+---@param session PrsSession
+---@return HonchoItem?
+function M.search_stack_item(session)
+	if in_stack(session) or session.pr.state ~= "OPEN" then
+		return nil
+	end
+	return {
+		icon = style.ICONS.link,
+		label = "Search for stack",
+		color = style.MENU.muted,
+		action = function()
+			require("prs.stack").update(session.pr, session)
 		end,
 	}
 end
@@ -714,9 +778,9 @@ end
 
 ---Where each PR action sits by default.
 local GROUPS = {
-	{ name = "pr", ids = { "diff", "checks", "approve", "checkout", "linked" } },
+	{ name = "pr", ids = { "diff", "checks", "approve", "checkout", "linked", "stack", "update_stack" } },
 	{ name = "edit", ids = { "draft", "merge", "close", "assignees", "reviewers", "labels", "base", "title", "description" } },
-	{ name = "more", ids = { "browser", "copy_url", "airtable", "airtable_copy", "refresh" } },
+	{ name = "more", ids = { "browser", "copy_url", "airtable", "airtable_copy", "refresh", "search_stack" } },
 }
 
 ---The PR actions about the part of the buffer under the cursor, by section kind or
@@ -724,6 +788,8 @@ local GROUPS = {
 local PINNED = {
 	title = { "title" },
 	body = { "description", "linked", "airtable" },
+	stack = { "update_stack", "stack" },
+	stack_line = { "update_stack", "stack" },
 	state = { "base", "checkout", "diff" },
 	assignees = { "assignees" },
 	reviewers = { "approve", "reviewers" },

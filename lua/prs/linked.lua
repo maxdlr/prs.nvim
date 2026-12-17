@@ -193,6 +193,43 @@ local function sorted(rows)
 	end, ranked)
 end
 
+---The sections of the menu, in order: the first one a link belongs to is where it shows.
+---@type { title: string, has: fun(link: PrsLink): boolean }[]
+local SECTIONS = {
+	{
+		title = "Stack",
+		has = function(link)
+			return vim.tbl_contains(link.notes, "stack parent") or vim.tbl_contains(link.notes, "stack child")
+		end,
+	},
+	{
+		title = "Mentioned here",
+		has = function(link)
+			return link.mentioned == true or not vim.tbl_contains(link.notes, "links here")
+		end,
+	},
+	{
+		title = "Links here",
+		has = function()
+			return true
+		end,
+	},
+}
+
+---The short note of a row: only what the section does not say already.
+---@param link PrsLink
+---@return string
+local function note_of(link)
+	local notes = {}
+	if vim.tbl_contains(link.notes, "stack parent") then
+		table.insert(notes, "parent")
+	end
+	if vim.tbl_contains(link.notes, "stack child") then
+		table.insert(notes, "child")
+	end
+	return table.concat(notes, ", ")
+end
+
 ---@param text string
 ---@param width integer display cells
 ---@return string
@@ -220,11 +257,19 @@ local function present(final, choice)
 			has_review = has_review or (status ~= nil and status.review ~= nil)
 			table.insert(rows, { link = link, status = status })
 		end
-		if require("prs.config").options.linked.sort == "status" then
-			rows = sorted(rows)
+		local by_section = {}
+		for _, row in ipairs(rows) do
+			for i, section in ipairs(SECTIONS) do
+				if section.has(row.link) then
+					by_section[i] = by_section[i] or {}
+					table.insert(by_section[i], row)
+					break
+				end
+			end
 		end
+		local sort = require("prs.config").options.linked.sort == "status"
 		local chunked = honcho.has and honcho.has("desc_chunks")
-		local items = vim.tbl_map(function(row)
+		local function to_item(row)
 			local link, status = row.link, row.status
 			local cues = {}
 			if has_ci then
@@ -238,7 +283,7 @@ local function present(final, choice)
 					review and dashboard.REVIEW_HL[review],
 				})
 			end
-			local notes = #link.notes > 0 and table.concat(link.notes, ", ") or ""
+			local notes = note_of(link)
 			local item = {
 				icon = status and dashboard.icon("state", status.state) or style.ICONS.pr,
 				label = string.format("%s#%d", link.repo, link.number) .. (link.title and ("  " .. link.title) or ""),
@@ -273,7 +318,17 @@ local function present(final, choice)
 				item.desc = desc ~= "" and desc or nil
 			end
 			return item
-		end, rows)
+		end
+		local items = {}
+		for i, section in ipairs(SECTIONS) do
+			local group = by_section[i]
+			if group then
+				table.insert(items, honcho.separator(section.title))
+				for _, row in ipairs(sort and sorted(group) or group) do
+					table.insert(items, to_item(row))
+				end
+			end
+		end
 		honcho.menu(choice.title or "Linked PRs", items, { border_color = require("prs.config").options.menu.border_color })
 	end
 end

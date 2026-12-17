@@ -17,6 +17,13 @@ function M.setup(opts)
 			vim.log.levels.ERROR
 		)
 	end
+	if not pcall(require, "legolar") then
+		require("prs.notify").notify(
+			"Missing Dependency",
+			"legolar.nvim is required for the dashboard: install maxdlr/legolar.nvim",
+			vim.log.levels.ERROR
+		)
+	end
 	config.setup(opts)
 	return M
 end
@@ -55,6 +62,9 @@ end
 ---@param opts { split: boolean? }? split: in a vertical split right of the current window
 ---@return boolean false when the cursor isn't on a PR link
 function M.open_link(opts)
+	if require("prs.airtable").open_at_cursor(opts) then
+		return true
+	end
 	local hover = require("prs.hover")
 	local repo, number = hover.pr_under_cursor()
 	if not repo then

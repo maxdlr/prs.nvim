@@ -18,6 +18,7 @@ local M = {}
 ---@field sections table[]
 ---@field folds PrsFold[]?
 ---@field expanded table<string, boolean> thread id -> the user's fold toggle
+---@field stack_model PrsStackModel? the stack drawn in the buffer, to redraw only when the answer differs
 ---@field timer uv.uv_timer_t?
 ---@field saving boolean
 ---@field pending boolean
@@ -121,7 +122,13 @@ local function setup_window(win, session)
 		vim.cmd("normal! zE")
 		for _, fold in ipairs(session.folds or {}) do
 			vim.cmd(string.format("%d,%dfold", fold.start_row + 1, fold.end_row + 1))
-			if not render.thread_collapsed(fold.thread, session.expanded) then
+			local collapsed
+			if fold.stack then
+				collapsed = render.stack_collapsed(fold.model, session.expanded)
+			else
+				collapsed = render.thread_collapsed(fold.thread, session.expanded)
+			end
+			if not collapsed then
 				vim.cmd(string.format("%dfoldopen", fold.start_row + 1))
 			end
 		end
@@ -151,6 +158,9 @@ local function section_key(section)
 	end
 	if section.thread then
 		return "thread:" .. section.thread.id
+	end
+	if section.stack_line then
+		return "stack_line:" .. section.stack_line.number
 	end
 	return section.field and ("meta:" .. section.field) or section.kind
 end
@@ -239,7 +249,15 @@ local function render_into(session, pr, opts)
 		end
 	end
 
-	local layout = render.layout(pr, { editable = true, values = values })
+	local stack = require("prs.stack")
+	stack.ensure(session, pr)
+	session.stack_model = stack.model(pr)
+	local layout = render.layout(pr, {
+		editable = true,
+		values = values,
+		stack = session.stack_model,
+		expanded = session.expanded,
+	})
 	local anchors = anchor_cursors(session)
 
 	session.rendering = true
@@ -260,6 +278,10 @@ local function render_into(session, pr, opts)
 
 	vim.api.nvim_buf_clear_namespace(buf, M.NAMESPACE, 0, -1)
 	vim.api.nvim_buf_clear_namespace(buf, M.SECTION_NS, 0, -1)
+	--- The folds are rebuilt while no virt_lines exist: `normal! zE` walks the decorations, and Neovim 0.13
+	--- can crash in the marktree there. The thread boxes are drawn right after.
+	session.folds = layout.folds
+	apply_folds(session)
 	render.apply_extmarks(buf, M.NAMESPACE, layout.extmarks)
 	session.sections = {}
 	for _, section in ipairs(layout.sections) do
@@ -278,8 +300,6 @@ local function render_into(session, pr, opts)
 		end
 	end
 	session.pr = pr
-	session.folds = layout.folds
-	apply_folds(session)
 	regions.decorate(buf, session.regions)
 	restore_cursors(session, anchors)
 
@@ -319,6 +339,14 @@ function M.capture_folds(session)
 				end
 			end
 		end
+		for _, fold in ipairs(session.folds or {}) do
+			if fold.stack and vim.fn.foldlevel(fold.start_row + 1) > 0 then
+				local open = vim.fn.foldclosed(fold.start_row + 1) == -1
+				if open == render.stack_collapsed(fold.model, nil) then
+					expanded[render.STACK_KEY] = open
+				end
+			end
+		end
 	end)
 	session.expanded = expanded
 end
@@ -345,6 +373,11 @@ function M.foldtext()
 	local session = sessions[vim.api.nvim_get_current_buf()]
 	if session then
 		local start = vim.v.foldstart - 1
+		for _, fold in ipairs(session.folds or {}) do
+			if fold.stack and fold.start_row == start then
+				return render.stack_fold_chunks(fold.model)
+			end
+		end
 		for _, section in ipairs(session.sections) do
 			if section.kind == "thread" and section_row(session, section) == start then
 				return render.fold_chunks(section.thread)
@@ -533,6 +566,17 @@ local function set_keymaps(session)
 		require("prs.actions").open(session)
 	end, "PR actions")
 
+	for _, key in ipairs({ "q", "<Esc>" }) do
+		map("n", key, function()
+			local peek = require("prs.peek")
+			if peek.is(vim.api.nvim_get_current_win()) then
+				peek.close()
+			else
+				vim.api.nvim_feedkeys(vim.keycode(key), "n", false)
+			end
+		end, "Close the preview")
+	end
+
 	map("n", "go", function()
 		local url = ui.url_under_cursor()
 		if not url then
@@ -549,7 +593,11 @@ local function set_keymaps(session)
 			end
 		end
 	end
-	map("n", "gb", open_link(true), "Open the linked PR in a split to the right")
+	map("n", "gb", function()
+		if not require("prs.stack").open_at_cursor(session) then
+			open_link(true)()
+		end
+	end, "Open the PR of the stack line, or the linked PR, in a split to the right")
 	map("n", "gB", open_link(false), "Open the linked PR in this window")
 
 	map("n", "K", function()
@@ -657,7 +705,11 @@ local function set_autocmds(session)
 		close_session(session)
 	end)
 	on("BufWinEnter", function()
-		setup_window(vim.api.nvim_get_current_win(), session)
+		local win = vim.api.nvim_get_current_win()
+		if vim.api.nvim_win_get_buf(win) ~= buf then
+			win = vim.fn.win_findbuf(buf)[1] or win
+		end
+		setup_window(win, session)
 	end)
 	on("BufWinLeave", function()
 		if not session.closed then
@@ -747,15 +799,20 @@ end
 
 ---@param repo string owner/name
 ---@param number integer
----@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean?, win: integer?, split: boolean?, comment: { id: string, url: string? }? }?
+---@param opts { buf: integer?, focus_field: ('title'|'body')?, quiet: boolean?, win: integer?, split: boolean?, peek: boolean?, comment: { id: string, url: string? }? }?
 ---  win: where to show it, defaults to the current window as of this call (the fetch
 ---    is async: the cursor may have moved by the time it's back).
 ---  split: in a new vertical split, right of `win`.
+---  peek: `win` is the float of `prs.peek`. Without it, a `win` that is the peek closes it and the main
+---    window is used instead.
 ---  comment: put the cursor on that comment; when the buffer does not show it, open its url.
 function M.open(repo, number, opts)
 	opts = opts or {}
 	number = tonumber(number) --[[@as integer]]
 	local win = opts.win or vim.api.nvim_get_current_win()
+	if not opts.peek then
+		win = require("prs.peek").release(win)
+	end
 	if not opts.quiet then
 		notify.notify("Loading", string.format("fetching %s#%d…", repo, number), vim.log.levels.INFO, { id = "prs_loading" })
 	end
@@ -779,6 +836,9 @@ function M.open(repo, number, opts)
 			session = create_session(pr, opts.buf)
 		end
 
+		if opts.peek and not vim.api.nvim_win_is_valid(win) then
+			return
+		end
 		show(session, win, opts.split == true)
 		guard.update(session)
 		if opts.focus_field then

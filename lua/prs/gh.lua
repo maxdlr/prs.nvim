@@ -134,6 +134,33 @@ function M.api_lines(path, jq, callback)
 	M.run({ "api", "--paginate", path, "--jq", jq }, nil, lines_of(callback))
 end
 
+---`gh api <path>` with headers, decoded.
+---@param path string
+---@param headers string[] `Name: value`
+---@param callback fun(decoded: any?, err: PrsError?)
+function M.api_json(path, headers, callback)
+	local args = { "api" }
+	for _, header in ipairs(headers) do
+		vim.list_extend(args, { "-H", header })
+	end
+	table.insert(args, path)
+	M.json(args, nil, callback)
+end
+
+---`gh api -X POST <path>` with headers and a JSON body on stdin (never in the arguments), decoded.
+---@param path string
+---@param headers string[] `Name: value`
+---@param body table
+---@param callback fun(decoded: any?, err: PrsError?)
+function M.api_post(path, headers, body, callback)
+	local args = { "api", "-X", "POST" }
+	for _, header in ipairs(headers) do
+		vim.list_extend(args, { "-H", header })
+	end
+	vim.list_extend(args, { path, "--input", "-" })
+	M.json(args, { stdin = vim.json.encode(body) }, callback)
+end
+
 ---Strings are sent with -f, numbers and booleans with -F, which types them.
 ---@param errors table[]
 ---@return boolean
