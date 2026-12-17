@@ -445,7 +445,7 @@ end
 ---@param id string
 ---@return PrsInboxPr[]
 local function shown_of(id)
-	if section_status(id) ~= "ok" or model.folds.sections[id] then
+	if section_status(id) ~= "ok" then
 		return {}
 	end
 	return (select(1, section_plan(id)))
@@ -772,9 +772,6 @@ local function section_content(id, inner, height)
 	if status == "error" then
 		local message = ((err and err.message) or "failed"):gsub("%s+", " ")
 		return message_content(fit(message, inner), "DiagnosticError")
-	end
-	if model.folds.sections[id] then
-		return message_content(fit(string.format("▸ %s (%d)", section_def(id).title, #section_prs(id)), inner), "Comment")
 	end
 	local ordered, above, entries = section_plan(id)
 	local track = config.options.dashboard.seen
@@ -1119,10 +1116,11 @@ local function section_props()
 				group_title = false,
 				collapsed_text = false,
 				collapsed_note = false,
+				line = false,
 			}
 		else
 			local rows = 1
-			if status == "ok" and not model.folds.sections[id] then
+			if status == "ok" then
 				rows = fit_rules.screen_rows(select(2, section_plan(id)))
 			end
 			local text, note = collapsed_line(id)
@@ -1141,6 +1139,7 @@ local function section_props()
 				group_title = group_title and (" " .. group_title) or false,
 				collapsed_text = text,
 				collapsed_note = note and note:sub(2) or false,
+				line = model.folds.sections[id] == true,
 			}
 		end
 	end
@@ -1514,6 +1513,8 @@ local function redraw_fold(id, repo)
 	end
 end
 
+---Toggles `line` for the section: one line (`▸ Title (n)`) while it does not hold the focus, and
+---open in full when it does, as `folded = true` in the config. It shows once the focus leaves.
 ---@param id string section id
 local function fold_section(id)
 	model.folds.sections[id] = not model.folds.sections[id] or nil
@@ -1638,13 +1639,10 @@ local function fold_column(id)
 	end
 end
 
----The repo group under the cursor; on a folded section, unfolds the section.
+---The repo group under the cursor.
 ---@param view LegolarView
 ---@param id string section id
 local function fold_repo(view, id)
-	if model.folds.sections[id] then
-		return fold_section(id)
-	end
 	local win = section_win(view, id)
 	local row = win and shown_of(id)[vim.api.nvim_win_get_cursor(win)[1]]
 	if row then
@@ -1655,7 +1653,7 @@ local function fold_repo(view, id)
 end
 
 ---Puts the cursor on the row of a PR the dashboard holds, opening what hides it: the folded column,
----section and repo group, and the section an accordion keeps on one line. The first section that
+---repo group, and the section an accordion (or `folded = true`) keeps on one line. The first section that
 ---holds it, in the order of the dashboard, wins.
 ---@param view LegolarView
 ---@param target PrsInboxPr
@@ -1667,8 +1665,8 @@ local function reveal(view, target)
 	end
 	local id, column = home.id, home.column
 	local folds, repo_key = model.folds, repo_fold_key(id, target.repo)
-	if folds.sections[id] or folds.repos[repo_key] or folds.columns[column] then
-		folds.sections[id], folds.repos[repo_key], folds.columns[column] = nil, nil, nil
+	if folds.repos[repo_key] or folds.columns[column] then
+		folds.repos[repo_key], folds.columns[column] = nil, nil
 		model.version = model.version + 1
 		draw()
 	end

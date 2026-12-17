@@ -152,10 +152,11 @@ dashboard.sections  Sections of your own, each one GitHub search. Replaced,
                     columns go mine, others, then yours in the order they
                     first appear here. `group` is "act", "wait" or
                     "rest" (default "rest"), and orders the sections
-                    inside each column. `folded = true` folds the
-                    section into one line when the dashboard opens
-                    (default false); "Fold the section" in the `<CR>`
-                    menu unfolds it. An
+                    inside each column. `folded = true` draws the whole
+                    section as one line, `▸ Title (count)`, while the
+                    focus is elsewhere, and opens it in full when the
+                    focus comes in (default false); "Fold the section"
+                    in the `<CR>` menu turns that off or on. An
                     invalid entry is reported and dropped. Any number of
                     entries.
                     See |prs-dashboard|. Example:
@@ -568,8 +569,10 @@ unknown code stays as text. The list loads the first time a code is seen.
 A section with no PR is one faint line, `Title (0)`, at the bottom of its
 column; the section titles show their count. `za` folds the repo group under
 the cursor into one line, `▸ repo (count)`, and `za` again unfolds it.
-"Fold the section" folds the whole section into `▸ Title (count)`; `za` on
-it unfolds it. Folds last as long as the dashboard buffer.
+"Fold the section" makes the whole section one line, `▸ Title (count)`, as
+soon as the focus leaves it; the focus on it (moves, a jump from a context
+row) opens it in full, and the menu again turns it back to a normal pane.
+Folds last as long as the dashboard buffer.
 
 While a window shows the dashboard, the data is refreshed every
 `dashboard.refresh` minutes, and when the cursor enters it (from another
