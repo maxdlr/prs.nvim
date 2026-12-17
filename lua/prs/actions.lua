@@ -468,6 +468,75 @@ function M.approve_current()
 	end)
 end
 
+---Merges the base into the head with a merge commit, with no question: the pick is the click.
+---@param target { repo: string, number: integer, id: string?, head_oid: string }
+---@param on_done fun() after GitHub took the update
+function M.update_branch(target, on_done)
+	local toast = { id = "prs_update_branch" }
+	notify.notify("Update branch", string.format("updating #%d…", target.number), vim.log.levels.INFO, toast)
+	pr_api.update_branch(target.repo, target.number, target.id, target.head_oid, function(ok, err)
+		if not ok then
+			err = err or { category = "Update branch", message = "failed" }
+			notify.notify(err.category, err.message, vim.log.levels.ERROR, toast)
+			return
+		end
+		notify.notify("Update branch", "Branch updated", vim.log.levels.INFO, toast)
+		on_done()
+	end)
+end
+
+---@param session PrsSession
+---@return boolean
+local function can_update_branch(session)
+	local pr = session.pr
+	return pr_api.can_update_branch({ state = pr.state, mergeable = pr.mergeable, can_update_branch = pr.can_update_branch })
+end
+
+---After an update: the PR buffer reloads, and the dashboard too when it is open.
+---@param session PrsSession
+local function branch_updated(session)
+	view().refresh(session, { quiet = true })
+	local dashboard = package.loaded["prs.dashboard"]
+	if dashboard then
+		dashboard.refresh({ silent = true })
+	end
+end
+
+---For `<Plug>(prs-update-branch)`: the PR of the current PR buffer.
+function M.update_branch_current()
+	local session = view().session()
+	if not session then
+		notify.notify("No PR", "not in a PR buffer", vim.log.levels.INFO)
+		return
+	end
+	if not can_update_branch(session) then
+		notify.notify("Update branch", "nothing to update, or conflicts with the base", vim.log.levels.INFO)
+		return
+	end
+	M.update_branch(session.pr, function()
+		branch_updated(session)
+	end)
+end
+
+---@param session PrsSession
+---@return HonchoItem? nil unless GitHub offers the update without conflicts
+local function update_branch_item(session)
+	if not can_update_branch(session) then
+		return nil
+	end
+	return {
+		icon = style.ICONS.refresh,
+		label = "Update branch",
+		color = style.MENU.edit,
+		desc = "merge " .. session.pr.base .. " into the branch",
+		action = function()
+			M.update_branch(session.pr, function()
+				branch_updated(session)
+			end)
+		end,
+	}
+end
+
 ---@param session PrsSession
 ---@param reviewer PrsReviewer
 function M.rerequest_review(session, reviewer)
@@ -540,6 +609,7 @@ local function pr_actions(session)
 			end,
 		},
 		approve = approve_item(session),
+		update_branch = update_branch_item(session),
 		checkout = {
 			icon = style.ICONS.branch,
 			label = "Checkout branch",
@@ -778,7 +848,7 @@ end
 
 ---Where each PR action sits by default.
 local GROUPS = {
-	{ name = "pr", ids = { "diff", "checks", "approve", "checkout", "linked", "stack", "update_stack" } },
+	{ name = "pr", ids = { "diff", "checks", "approve", "update_branch", "checkout", "linked", "stack", "update_stack" } },
 	{ name = "edit", ids = { "draft", "merge", "close", "assignees", "reviewers", "labels", "base", "title", "description" } },
 	{ name = "more", ids = { "browser", "copy_url", "airtable", "airtable_copy", "refresh", "search_stack" } },
 }
@@ -790,7 +860,7 @@ local PINNED = {
 	body = { "description", "linked", "airtable" },
 	stack = { "update_stack", "stack" },
 	stack_line = { "update_stack", "stack" },
-	state = { "base", "checkout", "diff" },
+	state = { "base", "update_branch", "checkout", "diff" },
 	assignees = { "assignees" },
 	reviewers = { "approve", "reviewers" },
 	labels = { "labels" },

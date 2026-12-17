@@ -28,6 +28,7 @@ local M = {}
 ---@field updated_at string
 ---@field review_decision string?
 ---@field mergeable string?
+---@field can_update_branch boolean head behind the base, and the viewer may update it
 ---@field ci PrsInboxCi? nil: no checks
 ---@field open_threads integer
 ---@field reviews PrsInboxReview[] latest opinionated review of each reviewer
@@ -131,7 +132,7 @@ M.LIMIT = 50
 local function fragment()
 	return [[
 fragment PrFields on PullRequest {
-  number title body url isDraft createdAt updatedAt reviewDecision mergeable
+  number title body url isDraft createdAt updatedAt reviewDecision mergeable viewerCanUpdateBranch
   headRefName baseRefName headRefOid
   author { login }
   repository { nameWithOwner defaultBranchRef { name } }
@@ -267,6 +268,7 @@ function M.normalize(raw)
 		updated_at = raw.updatedAt or "",
 		review_decision = raw.reviewDecision,
 		mergeable = raw.mergeable,
+		can_update_branch = raw.viewerCanUpdateBranch == true,
 		ci = rollup and CI_STATES[rollup.state] or nil,
 		open_threads = open_threads,
 		reviews = reviews_of(raw.latestOpinionatedReviews and raw.latestOpinionatedReviews.nodes),

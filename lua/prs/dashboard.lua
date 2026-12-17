@@ -1962,6 +1962,28 @@ M.ACTIONS.update_stack = {
 	end,
 	run = update_stack,
 }
+M.ACTIONS.update_branch = {
+	icon = style.ICONS.refresh,
+	label = "Update branch",
+	color = "warning",
+	desc = "merge the base into the branch",
+	enabled = function(pr)
+		return pr_api.can_update_branch({ state = "OPEN", mergeable = pr.mergeable, can_update_branch = pr.can_update_branch })
+	end,
+	run = function(pr)
+		if not M.ACTIONS.update_branch.enabled(pr) then
+			notify.notify("Update branch", "nothing to update, or conflicts with the base", vim.log.levels.INFO)
+			return
+		end
+		require("prs.actions").update_branch({ repo = pr.repo, number = pr.number, head_oid = pr.head_oid }, function()
+			local session = require("prs.view").session_of(pr.repo, pr.number)
+			if session then
+				require("prs.view").refresh(session, { quiet = true })
+			end
+			M.refresh({ silent = true })
+		end)
+	end,
+}
 M.ACTIONS.search_stack = {
 	icon = style.ICONS.link,
 	label = "Search for stack",
@@ -2108,7 +2130,7 @@ end
 M.MENU = {
 	{ name = "Open", ids = { "split", "peek", "browser", "update_stack", "linked", "goto_linked" } },
 	{ name = "Copy", ids = { "url", "copy_stack", "copy_section", "airtable_copy" } },
-	{ name = "Review", ids = { "comments", "rerequest", "approve", "checkout" } },
+	{ name = "Review", ids = { "comments", "rerequest", "approve", "update_branch", "checkout" } },
 	{ name = "Airtable", ids = { "airtable" } },
 	{ name = "View", ids = { "fold_repo", "fold_section", "fold_column", "raise_column", "isolate_column", "open_columns", "description", "preview", "search_stack" } },
 }

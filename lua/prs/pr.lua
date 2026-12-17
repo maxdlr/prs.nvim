@@ -72,6 +72,7 @@ local M = {}
 ---@field deletions integer
 ---@field changed_files integer
 ---@field mergeable string
+---@field can_update_branch boolean GitHub says the viewer may merge the base into the head: true only when the head is behind
 ---@field review_decision string?
 ---@field assignees string[]
 ---@field labels { name: string, color: string }[]
@@ -88,7 +89,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       id number title body url state isDraft createdAt updatedAt
       baseRefName headRefName headRefOid
       additions deletions changedFiles
-      mergeable reviewDecision
+      mergeable reviewDecision viewerCanUpdateBranch
       author { login }
       assignees(first: 50) { nodes { login } }
       labels(first: 50) { nodes { name color } }
@@ -326,6 +327,7 @@ function M.normalize(raw, repo, viewer)
 		deletions = raw.deletions or 0,
 		changed_files = raw.changedFiles or 0,
 		mergeable = raw.mergeable,
+		can_update_branch = raw.viewerCanUpdateBranch == true,
 		review_decision = raw.reviewDecision,
 		assignees = vim.tbl_map(function(a)
 			return a.login
@@ -675,6 +677,64 @@ function M.approve(repo, number, id, callback)
 			local payload = data and data.addPullRequestReview
 			if not (payload and payload.pullRequestReview) then
 				callback(false, { category = "Response Error", message = "unexpected response to the approval" })
+				return
+			end
+			callback(true, nil)
+		end)
+	end
+	if id and id ~= "" then
+		send(id)
+		return
+	end
+	require("prs.queue").extra(function(cb)
+		M.node_id(repo, number, cb)
+	end, function(node_id, err)
+		if err or not node_id then
+			callback(false, err)
+			return
+		end
+		send(node_id)
+	end)
+end
+
+---@class PrsUpdateBranchInfo
+---@field state string?
+---@field mergeable string?
+---@field can_update_branch boolean?
+
+---Whether "Update branch" is offered, as on GitHub's button: the PR is open, GitHub found no
+---conflict with the base (`UNKNOWN` is not known: hidden), and `viewerCanUpdateBranch` says the
+---head is behind the base and the viewer may update it.
+---@param info PrsUpdateBranchInfo
+---@return boolean
+function M.can_update_branch(info)
+	return info.state == "OPEN" and info.mergeable == "MERGEABLE" and info.can_update_branch == true
+end
+
+local UPDATE_BRANCH = [[
+mutation($id: ID!, $oid: GitObjectID!) {
+  updatePullRequestBranch(input: { pullRequestId: $id, expectedHeadOid: $oid, updateMethod: MERGE }) {
+    pullRequest { id }
+  }
+}
+]]
+
+---Merges the base into the head with a merge commit, like GitHub's "Update with merge commit".
+---`head_oid` is the head the caller saw: GitHub refuses when the head has moved since.
+---Fetches the node id first when it isn't known.
+---@param id string? GraphQL node id of the PR
+---@param head_oid string
+---@param callback fun(ok: boolean, err: PrsError?)
+function M.update_branch(repo, number, id, head_oid, callback)
+	local function send(node_id)
+		gh.graphql(UPDATE_BRANCH, { id = node_id, oid = head_oid }, function(data, err)
+			if err then
+				callback(false, err)
+				return
+			end
+			local payload = data and data.updatePullRequestBranch
+			if not (payload and payload.pullRequest) then
+				callback(false, { category = "Response Error", message = "unexpected response to the update" })
 				return
 			end
 			callback(true, nil)

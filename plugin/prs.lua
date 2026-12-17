@@ -45,6 +45,10 @@ vim.keymap.set("n", "<Plug>(prs-approve)", function()
 	require("prs.actions").approve_current()
 end, { desc = "PR: approve the PR of this buffer" })
 
+vim.keymap.set("n", "<Plug>(prs-update-branch)", function()
+	require("prs.actions").update_branch_current()
+end, { desc = "PR: merge the base into the branch of this buffer" })
+
 for _, what in ipairs({ "open", "copy" }) do
 	vim.keymap.set("n", "<Plug>(prs-airtable-" .. what .. ")", function()
 		require("prs.airtable").at_cursor(what)

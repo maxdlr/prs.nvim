@@ -297,9 +297,9 @@ hunk (`threads.hunk_lines`) and can be folded.
 
 <CR> opens a menu of actions for what is under the cursor, then for the PR:
 reply to or resolve a thread, edit or copy a comment, apply a suggestion,
-re-request a review, diff, checks, checkout, draft or ready, merge, close,
-assignees, reviewers, labels, base branch, open in the browser, copy the
-URL, the Airtable actions (|prs-airtable|), refresh.
+re-request a review, diff, checks, update branch, checkout, draft or ready,
+merge, close, assignees, reviewers, labels, base branch, open in the browser,
+copy the URL, the Airtable actions (|prs-airtable|), refresh.
 
 "Approve" is in that menu on an open, non-draft PR of someone else. It asks
 first ("Approve <title>?", the cursor on Cancel), then sends a plain approval
@@ -310,6 +310,17 @@ map `<Plug>(prs-approve)`, which acts on the PR buffer you are in:
 >lua
     vim.keymap.set("n", "<leader>pA", "<Plug>(prs-approve)")
 <
+
+"Update branch" is in that menu (and in the dashboard's) when GitHub offers
+its button of the same name: the PR is open, GitHub found no conflict with the
+base (`mergeable`), and the head is behind the base (`viewerCanUpdateBranch`).
+Hidden on conflicts, while GitHub has not decided yet, and on an up to date
+head. Picking it merges the base into the branch with a merge commit ("Update
+with merge commit"), with no question: it is sent in the background for the
+head you see, so GitHub refuses it when the head moved. It tells you, then
+reloads the buffer and the dashboard; on a refusal it shows GitHub's message.
+No default key: map `<Plug>(prs-update-branch)`, which acts on the PR buffer
+you are in.
 
 Files opened from the PR buffer (`gf`, the diff picker, an applied
 suggestion) open beside it: in a window of the tab already showing a file,
@@ -713,8 +724,8 @@ gives back the window, the cursor and the mode it took over.
 Only `yy`, `gb`, `gp`, `K`, `za`, `-`, `=` and `P` are default keys. The other
 actions of the menu have none: bind them with `dashboard.keys` (actions:
 split, peek, browser, url, copy_stack, copy_section, checkout, rerequest,
-approve, comments, description, fold_repo, fold_section, fold_column,
-raise_column, isolate_column, open_columns, preview, airtable,
+approve, update_branch, comments, description, fold_repo, fold_section,
+fold_column, raise_column, isolate_column, open_columns, preview, airtable,
 airtable_copy, linked, goto_linked, update_stack, search_stack;
 `yy`, `gb`, `gp`, `K`, `za`, `-`, `=` and `P` run url, split, goto_linked,
 comments, fold_repo, fold_column, raise_column and preview) or map the

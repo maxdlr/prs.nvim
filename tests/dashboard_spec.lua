@@ -1948,6 +1948,100 @@ describe("dashboard", function()
 			end)
 		end)
 
+		describe("update_branch", function()
+			local sent, restore_gh
+
+			---@param overrides table?
+			---@return PrsInboxPr
+			local function load_one(overrides)
+				dashboard.open()
+				answer("mine", { mine = { numbered(30, vim.tbl_extend("force", { can_update_branch = true }, overrides or {})) } })
+				answer("others", { requested = {}, reviewed = {} })
+				answer("mentions", { mentions = {} })
+				for _, win in pairs(state().wins) do
+					vim.api.nvim_set_current_win(win)
+					if dashboard.pr_at_cursor() then
+						break
+					end
+				end
+				return assert(dashboard.pr_at_cursor())
+			end
+
+			---@return table?
+			local function menu_row()
+				local items = dashboard.items(assert(dashboard.pr_at_cursor()), assert(dashboard._view()))
+				return vim.iter(items):find(function(item)
+					return item.label == "Update branch"
+				end)
+			end
+
+			before_each(function()
+				sent = {}
+				restore_gh = helpers.stub(require("prs.gh"), {
+					graphql = function(query, variables, cb)
+						table.insert(sent, { query = query, variables = variables })
+						if query:find("updatePullRequestBranch", 1, true) then
+							cb({ updatePullRequestBranch = { pullRequest = { id = "PR_30" } } }, nil)
+						else
+							cb({ repository = { pullRequest = { id = "PR_30" } } }, nil)
+						end
+					end,
+				})
+			end)
+
+			after_each(function()
+				helpers.close_pickers()
+				restore_gh()
+			end)
+
+			it("is a dashboard action, bindable and mapped", function()
+				assert.is_true(vim.tbl_contains(require("prs.config").DASHBOARD_ACTIONS, "update_branch"))
+				vim.g.loaded_prs = nil
+				vim.cmd("runtime plugin/prs.lua")
+				assert.is_truthy(vim.fn.maparg("<Plug>(prs-dashboard-update_branch)", "n") ~= "")
+			end)
+
+			it("is in the menu when mergeable and behind", function()
+				load_one()
+				assert.is_truthy(menu_row())
+			end)
+
+			it("is hidden on conflicts, an unknown mergeability and an up to date head", function()
+				for _, overrides in ipairs({
+					{ mergeable = "CONFLICTING" },
+					{ mergeable = "UNKNOWN" },
+					{ can_update_branch = false },
+				}) do
+					load_one(overrides)
+					assert.is_nil(menu_row(), vim.inspect(overrides))
+					dashboard.close()
+				end
+			end)
+
+			it("merges at once with the head of the row, refreshes, and gives the focus back", function()
+				load_one()
+				local win = vim.api.nvim_get_current_win()
+				local before = #fetches
+				dashboard.run("update_branch")
+				vim.wait(100)
+				assert.equals(2, #sent)
+				assert.same({ owner = "acme", name = "api", number = 30 }, sent[1].variables)
+				assert.matches("updateMethod: MERGE", sent[2].query)
+				assert.same({ id = "PR_30", oid = "head2" }, sent[2].variables)
+				assert.is_true(#fetches > before)
+				assert.is_nil(helpers.picker())
+				assert.equals(win, vim.api.nvim_get_current_win())
+				assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+			end)
+
+			it("sends nothing when run on a PR that can't be updated", function()
+				load_one({ mergeable = "CONFLICTING" })
+				dashboard.run("update_branch")
+				assert.equals(0, #sent)
+			end)
+		end)
+
 		it("asks which reviewer when there are several", function()
 			local choices
 			local restore = helpers.stub(require("honcho"), {

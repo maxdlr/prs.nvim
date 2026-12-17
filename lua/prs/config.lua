@@ -137,6 +137,7 @@ M.DASHBOARD_ACTIONS = {
 	"goto_linked",
 	"update_stack",
 	"search_stack",
+	"update_branch",
 }
 
 ---Fewest rows `dashboard.preview.min_height` can be.
