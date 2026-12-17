@@ -4837,6 +4837,132 @@ describe("dashboard", function()
 			local row = dashboard.format_row(inbox_pr({ ci = "success", open_threads = 1 }), 5, now)
 			assert.is_string(row.text)
 		end)
+
+		describe("per-section columns", function()
+			local function item(pr, opts)
+				return { pr = pr, opts = opts or {} }
+			end
+
+			local function render(items, width)
+				local slots = dashboard.section_slots(items, width, now)
+				local rows = {}
+				for i, it in ipairs(items) do
+					rows[i] = dashboard.format_row(it.pr, width, now, vim.tbl_extend("force", it.opts, { slots = slots }))
+				end
+				return rows, slots
+			end
+
+			it("gives an unused column no width", function()
+				local items = { item(inbox_pr()), item(inbox_pr()) }
+				local rows, slots = render(items, 40)
+				assert.is_nil(slots.ci)
+				assert.is_nil(slots.threads)
+				assert.is_nil(slots.badge)
+				assert.equals(40, vim.fn.strdisplaywidth(rows[1].text))
+				assert.is_truthy(rows[1].text:find("%s2d$"))
+				assert.is_truthy(rows[1].text:find("^Fix login"))
+			end)
+
+			it("gives the title the room of the unused columns", function()
+				local long = { title = string.rep("a", 38) }
+				local rows = render({ item(inbox_pr(long)) }, 44)
+				local plain = dashboard.format_row(inbox_pr(long), 44, now)
+				assert.is_nil(plain.text:find(string.rep("a", 38), 1, true))
+				assert.is_truthy(rows[1].text:find(string.rep("a", 38), 1, true))
+			end)
+
+			it("keeps a column used by one row blank on the others", function()
+				local rows, slots = render({ item(inbox_pr({ ci = "success" })), item(inbox_pr()) }, 40)
+				assert.is_truthy(slots.ci)
+				assert.equals(40, vim.fn.strdisplaywidth(rows[2].text))
+				local first = rows[1].text:find("✓", 1, true)
+				assert.is_truthy(first)
+				assert.is_nil(rows[2].text:find("✓", 1, true))
+				assert.equals(
+					vim.fn.strdisplaywidth(rows[1].text:sub(1, first - 1)),
+					vim.fn.strdisplaywidth(rows[2].text:sub(1, first - 1))
+				)
+				assert.is_truthy(rows[1].text:find("2d$"))
+				assert.is_truthy(rows[2].text:find("2d$"))
+			end)
+
+			it("sizes a column by its widest value", function()
+				local rows, slots = render({
+					item(inbox_pr(), { badge = 2 }),
+					item(inbox_pr(), { badge = 12 }),
+				}, 40)
+				assert.equals(vim.fn.strdisplaywidth(dashboard.icon("badge")) + 2, slots.badge)
+				assert.is_truthy(rows[1].text:find(" ↩2 ", 1, true))
+				assert.is_truthy(rows[2].text:find("↩12 ", 1, true))
+			end)
+
+			it("ends with the age, right-aligned", function()
+				local rows = render({ item(inbox_pr({ ci = "failure", open_threads = 3 })), item(inbox_pr()) }, 40)
+				for _, row in ipairs(rows) do
+					assert.equals(40, vim.fn.strdisplaywidth(row.text))
+					assert.is_truthy(row.text:find("2d$"))
+				end
+			end)
+
+			it("moves the stack markers into the right block", function()
+				local items = {
+					item(inbox_pr(), { position = 2, total = 3, blocked = true, warn = true, author = "bob" }),
+					item(inbox_pr(), { position = 1, total = 3 }),
+				}
+				local rows, slots = render(items, 60)
+				assert.is_truthy(slots.position and slots.blocked and slots.warn)
+				local text = rows[1].text
+				local right = text:find("2/3", 1, true)
+				assert.is_truthy(right)
+				assert.is_true(right > text:find("@bob", 1, true))
+				assert.is_true(text:find("⊘", 1, true) > right)
+				assert.is_true(text:find("⚠", 1, true) > text:find("⊘", 1, true))
+				assert.is_nil(rows[2].text:find("⊘", 1, true))
+			end)
+
+			it("drops the lowest priority stack columns first when narrow", function()
+				local items = {
+					item(inbox_pr(), { position = 2, total = 3, blocked = true, warn = true }),
+				}
+				local _, wide = render(items, 60)
+				assert.is_truthy(wide.position and wide.blocked and wide.warn)
+				local _, narrow = render(items, 22)
+				assert.is_nil(narrow.blocked)
+				assert.is_truthy(narrow.position)
+				local _, tight = render(items, 16)
+				assert.is_nil(tight.blocked)
+				assert.is_nil(tight.warn)
+				assert.is_nil(tight.position)
+			end)
+
+			it("highlights the right columns where they are", function()
+				local items = {
+					item(inbox_pr({ ci = "failure", open_threads = 1 }), { blocked = true, new = true }),
+				}
+				local rows = render(items, 50)
+				local text, seen_hl = rows[1].text, {}
+				for _, span in ipairs(rows[1].spans) do
+					seen_hl[span[3]] = text:sub(span[1] + 1, span[2])
+				end
+				assert.equals(dashboard.icon("blocked"), seen_hl.PrsDashboardBlocked)
+				assert.equals(dashboard.icon("new"), seen_hl.PrsDashboardNew)
+				assert.equals(dashboard.icon("ci", "failure"), seen_hl[require("prs.style").CHECKS.failure.hl])
+				assert.is_truthy(seen_hl.DiagnosticWarn:find("1", 1, true))
+			end)
+
+			it("dims a context row in the same columns", function()
+				local items = { item(inbox_pr({ ci = "success" })), item(inbox_pr(), { context = true }) }
+				local rows = render(items, 40)
+				assert.equals(vim.fn.strdisplaywidth(rows[1].text), vim.fn.strdisplaywidth(rows[2].text))
+				assert.same({ { 0, #rows[2].text, "Comment" } }, rows[2].spans)
+			end)
+
+			it("leaves a row without slots as before", function()
+				local row = dashboard.format_row(inbox_pr(), 40, now, { position = 1, total = 3, blocked = true })
+				assert.equals(40, vim.fn.strdisplaywidth(row.text))
+				assert.is_truthy(row.text:find("1/3 ⊘", 1, true))
+			end)
+		end)
 	end)
 
 	describe("opening a PR buffer for real", function()

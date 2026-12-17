@@ -528,15 +528,20 @@ line nor the border, so `K` does not apply there: the whole description is
 the "Section description" action of the <CR> menu (a float, q or <Esc>
 close it), only on a section that has one.
 
-A row is the title of the PR, its author (PRs of others only), its place in
-a stack (`2/3`) and its markers, then at the right: a dot when it changed
-since you last previewed or opened it (none on the very first load), the CI
-state, the review decision, the comments waiting on you (`↩2`: by others and
-not resolved, plus answers to yours, like lists 1 and 5 of `K`; only the
-first 10 comments of each thread and the last 20 of the conversation are
-read), the open threads (💬) and the age. The number is in the preview, the
+A row is the title of the PR and its author (PRs of others only), then,
+right-aligned to the pane edge: its place in a stack (`2/3`), the `⊘` and
+`⚠` markers, a dot when it changed since you last previewed or opened it
+(none on the very first load), the CI state, the review decision, the
+comments waiting on you (`↩2`: by others and not resolved, plus answers to
+yours, like lists 1 and 5 of `K`; only the first 10 comments of each thread
+and the last 20 of the conversation are read), the open threads (💬), the
+Airtable and linked-PR marks and the age. The columns are per section: a
+column exists only when a row of the section uses it, as wide as its widest
+value, and blank on the rows that do not have it, so the icons line up and
+the title gets the rest of the room. The number is in the preview, the
 repo in the header above. When the title would get under 12 cells, the
-markers give way, least useful first. Every
+markers give way, least useful first (`⊘`, the author, `⚠`, the place in
+the stack; the columns go for the whole section). Every
 section is oldest first. The PRs of a section come a repo after the other
 (repos in order of first appearance), under a `repo (count)` header in bold
 and its rule, with an empty line above each header but the first. A faint rule

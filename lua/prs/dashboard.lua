@@ -210,11 +210,110 @@ M.REVIEW_HL = REVIEW_HL
 ---@field warn boolean? approved while its parent is not
 ---@field airtable boolean? the description links an Airtable record; nil: no column (no airtable.nvim)
 ---@field linked boolean? a PR is linked with this one; nil: no column (no row of the section has one)
+---@field slots table<string, integer>? the columns of the section (`section_slots`); nil: the default ones
 
----The title (the repo is in the header above its PRs, the number in the preview), the author of
----a PR of someone else and its place in a stack, then the dot of a change, the CI state, the
----review decision, the comments waiting on me, the open threads and the age, which stay whole
----when the title is cut.
+---The cells of the right block, from left to right.
+local SLOT_ORDER =
+	{ "new", "position", "blocked", "warn", "ci", "review", "badge", "threads", "airtable", "linked", "age" }
+---The stack columns, the first one to go when the title is too short.
+local STACK_DROP_ORDER = { "blocked", "warn", "position" }
+
+---@class PrsDashboardCell
+---@field [1] string text, empty when the row has none
+---@field [2] string? highlight
+---@field right boolean? aligned to the right of its column
+
+---@param pr PrsInboxPr
+---@param opts PrsDashboardRowOptions
+---@param now integer?
+---@return table<string, PrsDashboardCell>
+local function row_cells(pr, opts, now)
+	local ci = pr.ci and style.CHECKS[pr.ci]
+	local review = review_key(pr)
+	local stack = not opts.context
+	return {
+		new = { opts.new and icon("new") or "", "PrsDashboardNew" },
+		position = {
+			stack and opts.total and string.format("%d/%d", opts.position, opts.total) or "",
+			"Comment",
+			right = true,
+		},
+		blocked = { stack and opts.blocked and icon("blocked") or "", "PrsDashboardBlocked" },
+		warn = { stack and opts.warn and icon("warn") or "", "PrsDashboardWarn" },
+		ci = { ci and icon("ci", pr.ci) or "", ci and ci.hl },
+		review = { review and icon("review", review) or "", review and REVIEW_HL[review] },
+		badge = { (opts.badge or 0) > 0 and (icon("badge") .. opts.badge) or "", "DiagnosticInfo", right = true },
+		threads = {
+			pr.open_threads > 0 and (style.THREAD_COUNT_ICON .. pr.open_threads) or "",
+			"DiagnosticWarn",
+			right = true,
+		},
+		airtable = { opts.airtable and icon("airtable") or "", "PrsDashboardAirtable" },
+		linked = { opts.linked and icon("linked") or "", "PrsDashboardLinked" },
+		age = { inbox.age(pr.created_at, now), "Comment", right = true },
+	}
+end
+
+---The columns of a row shown alone: all of them but the stack ones, whatever the row has.
+---@param opts PrsDashboardRowOptions
+---@return table<string, integer>
+local function default_slots(opts)
+	local slots = {
+		new = vim.fn.strdisplaywidth(icon("new")),
+		ci = icon_width("ci"),
+		review = icon_width("review"),
+		badge = vim.fn.strdisplaywidth(icon("badge")) + 2,
+		threads = THREADS_WIDTH,
+		age = AGE_WIDTH,
+	}
+	if opts.airtable ~= nil then
+		slots.airtable = vim.fn.strdisplaywidth(icon("airtable"))
+	end
+	if opts.linked ~= nil then
+		slots.linked = vim.fn.strdisplaywidth(icon("linked"))
+	end
+	return slots
+end
+
+---The columns of the right block of a section, from its rows: a column exists when a row of the
+---section has something in it, as wide as its widest value. The stack columns go, least useful
+---first, when the title would get under `TITLE_MIN` cells.
+---@param items { pr: PrsInboxPr, opts: PrsDashboardRowOptions }[] the rows shown
+---@param width integer display cells of the pane
+---@param now integer? Unix time, for tests
+---@return table<string, integer> slots width of each column in use
+function M.section_slots(items, width, now)
+	local slots = {}
+	for _, item in ipairs(items) do
+		for name, cell in pairs(row_cells(item.pr, item.opts, now)) do
+			local cell_width = vim.fn.strdisplaywidth(cell[1])
+			if cell_width > (slots[name] or 0) then
+				slots[name] = cell_width
+			end
+		end
+	end
+	local function right_width()
+		local total = 0
+		for _, cell_width in pairs(slots) do
+			total = total + cell_width + 1
+		end
+		return total
+	end
+	for _, name in ipairs(STACK_DROP_ORDER) do
+		if width - right_width() - 1 >= TITLE_MIN then
+			break
+		end
+		slots[name] = nil
+	end
+	return slots
+end
+
+---The title (the repo is in the header above its PRs, the number in the preview) and the author
+---of a PR of someone else, then the right block: its place in a stack, `⊘`, `⚠`, the dot of a
+---change, the CI state, the review decision, the comments waiting on me, the open threads and
+---the age, which stay whole when the title is cut. With `opts.slots` (`section_slots`) the right
+---block only has the columns of the section; without, every column but the stack ones, and the
+---stack markers follow the title.
 ---@param pr PrsInboxPr
 ---@param width integer display cells
 ---@param now integer? Unix time, for tests
@@ -223,35 +322,21 @@ M.REVIEW_HL = REVIEW_HL
 function M.format_row(pr, width, now, opts)
 	opts = opts or {}
 	local prefix = opts.prefix or ""
-	local ci = pr.ci and style.CHECKS[pr.ci]
-	local threads = pr.open_threads > 0 and (style.THREAD_COUNT_ICON .. pr.open_threads) or ""
-	local review = review_key(pr)
-	local badge_icon = icon("badge")
-	local badge = (opts.badge or 0) > 0 and (badge_icon .. opts.badge) or ""
+	local cells = row_cells(pr, opts, now)
+	local slots = opts.slots or default_slots(opts)
 
-	local right_parts = {
-		{ pad_right(opts.new and icon("new") or "", vim.fn.strdisplaywidth(icon("new"))), "PrsDashboardNew" },
-		{ pad_right(ci and icon("ci", pr.ci) or "", icon_width("ci")), ci and ci.hl },
-		{ pad_right(review and icon("review", review) or "", icon_width("review")), review and REVIEW_HL[review] },
-		{ pad_left(badge, vim.fn.strdisplaywidth(badge_icon) + 2), "DiagnosticInfo" },
-		{ pad_left(threads, THREADS_WIDTH), "DiagnosticWarn" },
-		{ pad_left(inbox.age(pr.created_at, now), AGE_WIDTH), "Comment" },
-	}
-	if opts.airtable ~= nil then
-		local mark = opts.airtable and icon("airtable") or ""
-		table.insert(right_parts, 6, { pad_right(mark, vim.fn.strdisplaywidth(icon("airtable"))), "PrsDashboardAirtable" })
-	end
-	if opts.linked ~= nil then
-		local mark = opts.linked and icon("linked") or ""
-		table.insert(right_parts, #right_parts, { pad_right(mark, vim.fn.strdisplaywidth(icon("linked"))), "PrsDashboardLinked" })
-	end
 	local right, right_spans = "", {}
-	for _, part in ipairs(right_parts) do
-		right = right .. " "
-		if part[2] and vim.trim(part[1]) ~= "" then
-			table.insert(right_spans, { #right, #right + #part[1], part[2] })
+	for _, name in ipairs(SLOT_ORDER) do
+		local cell, cell_width = cells[name], slots[name]
+		if cell_width then
+			local text = cell.right and pad_left(cell[1], cell_width) or pad_right(cell[1], cell_width)
+			right = right .. " "
+			if cell[2] and cell[1] ~= "" then
+				local start = #right + (cell.right and (#text - #cell[1]) or 0)
+				table.insert(right_spans, { start, start + #cell[1], cell[2] })
+			end
+			right = right .. text
 		end
-		right = right .. part[1]
 	end
 
 	local suffix = {}
@@ -263,14 +348,16 @@ function M.format_row(pr, width, now, opts)
 		if opts.author then
 			table.insert(suffix, { "@" .. opts.author, "Comment", 2 })
 		end
-		if opts.total then
-			table.insert(suffix, { string.format("%d/%d", opts.position, opts.total), "Comment", 4 })
-		end
-		if opts.blocked then
-			table.insert(suffix, { icon("blocked"), "PrsDashboardBlocked", 1 })
-		end
-		if opts.warn then
-			table.insert(suffix, { icon("warn"), "PrsDashboardWarn", 3 })
+		if not opts.slots then
+			if opts.total then
+				table.insert(suffix, { string.format("%d/%d", opts.position, opts.total), "Comment", 4 })
+			end
+			if opts.blocked then
+				table.insert(suffix, { icon("blocked"), "PrsDashboardBlocked", 1 })
+			end
+			if opts.warn then
+				table.insert(suffix, { icon("warn"), "PrsDashboardWarn", 3 })
+			end
 		end
 	end
 
@@ -784,26 +871,41 @@ local function section_content(id, inner, height)
 			any_linked = any_linked or marked[i]
 		end
 	end
+	local items, shown = {}, {}
 	for i, pr in ipairs(ordered) do
 		local entry = entries[i]
-		if entry.folded then
+		if not entry.folded then
+			local item = {
+				pr = pr,
+				opts = {
+					prefix = entry.prefix,
+					context = entry.context,
+					home = entry.context and (home_of(pr.url) or {}).title or nil,
+					new = track and not entry.context and seen.is_unseen(pr),
+					author = (not is_me(pr.author)) and pr.author or nil,
+					badge = entry.context and 0 or badge_of(pr),
+					position = entry.position,
+					total = entry.total,
+					blocked = entry.parent ~= nil,
+					warn = entry.parent ~= nil
+						and inbox.decision(pr) == "APPROVED"
+						and inbox.decision(entry.parent) ~= "APPROVED",
+					airtable = has_airtable and #airtable.links(pr.body) > 0 or nil,
+					linked = any_linked and (marked[i] or false) or nil,
+				},
+			}
+			items[#items + 1] = item
+			shown[i] = item
+		end
+	end
+	local slots = M.section_slots(items, inner)
+	for i, pr in ipairs(ordered) do
+		if entries[i].folded then
 			local text = fit(string.format("▸ %s (%d)", pr.repo:match("[^/]+$") or pr.repo, pr.count), inner)
 			rows[i] = { text = text, spans = { { 0, #text, "PrsDashboardRepo" } } }
 		else
-			rows[i] = M.format_row(pr, inner, nil, {
-				prefix = entry.prefix,
-				context = entry.context,
-				home = entry.context and (home_of(pr.url) or {}).title or nil,
-				new = track and not entry.context and seen.is_unseen(pr),
-				author = (not is_me(pr.author)) and pr.author or nil,
-				badge = entry.context and 0 or badge_of(pr),
-				position = entry.position,
-				total = entry.total,
-				blocked = entry.parent ~= nil,
-				warn = entry.parent ~= nil and inbox.decision(pr) == "APPROVED" and inbox.decision(entry.parent) ~= "APPROVED",
-				airtable = has_airtable and #airtable.links(pr.body) > 0 or nil,
-				linked = any_linked and (marked[i] or false) or nil,
-			})
+			shown[i].opts.slots = slots
+			rows[i] = M.format_row(pr, inner, nil, shown[i].opts)
 		end
 		lines[i] = rows[i].text
 	end
