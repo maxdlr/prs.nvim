@@ -534,8 +534,8 @@ rule between them. A parent that is not in the section is shown once above
 its children as a context row: dimmed (`Comment`) and not actionable, with
 no preview, no menu and no key acting on it. Parents are looked for among
 every PR the dashboard loaded. A child shows `⊘` (`dashboard.icons.blocked`:
-its parent is open, so not merged), and a warning when it is approved while
-its parent is not.
+its parent is open, so not merged), and `⚠` (`dashboard.icons.warn`) when it
+is approved while its parent is not.
 
 Emoji shortcodes in a PR title (`:sparkles:`, the whole GitHub list) are
 shown as the emoji: in the rows, the preview, the PR buffer (its title and

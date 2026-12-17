@@ -3129,13 +3129,13 @@ describe("dashboard", function()
 		it("gives up the least useful markers first when the title would get too short", function()
 			local row = dashboard.format_row(
 				waiting(42),
-				50,
+				44,
 				nil,
 				{ author = "bob", position = 2, total = 3, blocked = true, warn = true }
 			)
 			assert.is_nil(row.text:find("⊘", 1, true))
 			assert.is_truthy(row.text:find("2/3", 1, true))
-			assert.equals(50, vim.fn.strdisplaywidth(row.text))
+			assert.equals(44, vim.fn.strdisplaywidth(row.text))
 		end)
 
 		it("shows nothing of a stack on a PR alone", function()
@@ -3143,10 +3143,31 @@ describe("dashboard", function()
 			assert.is_nil(section_lines("waiting_review")[1]:find("/", 1, true))
 		end)
 
+		it("dims the titles of the children waiting on an open parent, not the parent", function()
+			load_mine(chain())
+			local rows = {}
+			for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state().bufs.waiting_review, -1, 0, -1, { details = true })) do
+				if mark[4].hl_group == "PrsDashboardBlocked" and mark[3] < 4 * 3 then
+					rows[mark[2]] = true
+				end
+			end
+			local lines = section_lines("waiting_review")
+			assert.is_nil(rows[0])
+			assert.is_true(rows[1])
+			assert.is_true(rows[2])
+			assert.is_truthy(lines[2]:find("2/3", 1, true))
+			local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+			local blocked = vim.api.nvim_get_hl(0, { name = "PrsDashboardBlocked", link = false })
+			if normal.fg then
+				assert.are_not.equal(normal.fg, blocked.fg)
+			end
+		end)
+
 		it("warns about a child approved while its parent is not", function()
 			load_mine(chain())
 			assert.equals(1, highlighted("waiting_review", "PrsDashboardWarn"))
-			assert.is_truthy(section_lines("waiting_review")[2]:find("approved before its parent", 1, true))
+			assert.is_truthy(section_lines("waiting_review")[2]:find("⚠", 1, true))
+			assert.is_nil(section_lines("waiting_review")[2]:find("approved before its parent", 1, true))
 			assert.equals("DiagnosticWarn", vim.api.nvim_get_hl(0, { name = "PrsDashboardWarn" }).link)
 		end)
 

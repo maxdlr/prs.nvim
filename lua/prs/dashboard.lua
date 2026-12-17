@@ -262,10 +262,10 @@ function M.format_row(pr, width, now, opts)
 			table.insert(suffix, { string.format("%d/%d", opts.position, opts.total), "Comment", 4 })
 		end
 		if opts.blocked then
-			table.insert(suffix, { icon("blocked"), "Comment", 1 })
+			table.insert(suffix, { icon("blocked"), "PrsDashboardBlocked", 1 })
 		end
 		if opts.warn then
-			table.insert(suffix, { icon("warn") .. " approved before its parent", "PrsDashboardWarn", 3 })
+			table.insert(suffix, { icon("warn"), "PrsDashboardWarn", 3 })
 		end
 	end
 
@@ -300,6 +300,9 @@ function M.format_row(pr, width, now, opts)
 	local spans = {}
 	if prefix ~= "" then
 		table.insert(spans, { 0, math.min(#prefix, #left), "PrsDashboardRule" })
+	end
+	if opts.blocked then
+		table.insert(spans, { math.min(#prefix, #left), suffix_start - 1, "PrsDashboardBlocked" })
 	end
 	local at = suffix_start
 	for _, part in ipairs(suffix) do
@@ -487,6 +490,16 @@ local function define_highlights()
 	vim.api.nvim_set_hl(0, "PrsDashboardFolded", { link = "PrsDashboardBorder", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardBorderActive", { link = "FloatBorder", default = true })
 	vim.api.nvim_set_hl(0, "PrsDashboardColumn", { fg = title.fg, bold = true, default = true })
+	local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+	local blocked = { link = "Comment", default = true }
+	if normal.fg and comment.fg then
+		local function mix(shift)
+			local from, to = bit.band(bit.rshift(normal.fg, shift), 0xff), bit.band(bit.rshift(comment.fg, shift), 0xff)
+			return math.floor(from + (to - from) * 0.5 + 0.5)
+		end
+		blocked = { fg = string.format("#%02x%02x%02x", mix(16), mix(8), mix(0)), default = true }
+	end
+	vim.api.nvim_set_hl(0, "PrsDashboardBlocked", blocked)
 end
 define_highlights()
 vim.api.nvim_create_autocmd("ColorScheme", {
