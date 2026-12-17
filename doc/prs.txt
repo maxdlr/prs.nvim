@@ -441,6 +441,9 @@ Colors are turned into highlight groups on use, and recreated after
                     `DiagnosticInfo`.
   PrsDashboardWarn  A child PR approved while its parent is not: links to
                     `DiagnosticWarn`.
+  PrsDashboardBlocked  The title and the `⊘` of a child PR whose parent is
+                    still open: halfway between `Normal` and `Comment`, so
+                    the parents stand out.
   PrsDashboardAirtable  The mark of a PR whose description links an
                     Airtable record (`▦`): links to `Special`.
   PrsDashboardLinked  The mark of a PR with a linked PR (`⇄`): links to
@@ -558,7 +561,8 @@ stops as soon as no window shows the buffer, and goes with it.
 The requests of a refresh are sent one after the other, each section filling
 when its request lands. The fetches of one PR (preview, comments `K`,
 approval) go through a queue of two at most. A refresh asked while the last
-one still loads is dropped (until that one is a minute old).
+one still loads is dropped (until that one is a minute old), except `R`
+during a quiet refresh: it starts again with the loading lines.
 
 When GitHub answers with a rate limit (primary or secondary: `RATE_LIMIT`,
 "API rate limit", "secondary rate limit", HTTP 429), the queue stops, the

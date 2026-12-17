@@ -1255,16 +1255,18 @@ function M.refresh(opts)
 	if not is_open() then
 		return
 	end
+	---A forced try while rate limited must not wipe what is shown if it fails.
+	local silent = (type(opts) == "table" and opts.silent == true) or ratelimit.active()
 	local now = vim.uv.now()
-	if next(model.pending) ~= nil and model.refreshed_at and now - model.refreshed_at < M.REFRESH_DEBOUNCE_MS then
+	---A visible refresh is not dropped behind a silent one (the cursor coming back from a split): it shows nothing.
+	local loading = next(model.pending) ~= nil and (silent or not model.silent)
+	if loading and model.refreshed_at and now - model.refreshed_at < M.REFRESH_DEBOUNCE_MS then
 		return
 	end
 	if model.cancel then
 		model.cancel()
 		model.cancel = nil
 	end
-	---A forced try while rate limited must not wipe what is shown if it fails.
-	local silent = (type(opts) == "table" and opts.silent == true) or ratelimit.active()
 	model.refreshed_at = now
 	model.generation = model.generation + 1
 	local generation = model.generation

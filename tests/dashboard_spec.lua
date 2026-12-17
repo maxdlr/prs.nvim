@@ -1275,6 +1275,86 @@ describe("dashboard", function()
 			assert.same({ "Loading…" }, section_lines("to_act"))
 		end)
 
+		describe("in a window shared by a split", function()
+			for _, case in ipairs({
+				{ "vsplit", "vsplit", 160, 50 },
+				{ "vsplit small", "vsplit", 80, 25 },
+				{ "split", "split", 160, 50 },
+				{ "split small", "split", 80, 25 },
+			}) do
+				---@return integer host, integer other
+				local function open_beside()
+					vim.o.columns, vim.o.lines = case[3], case[4]
+					dashboard.open()
+					answer_all()
+					local host = dashboard._view().win
+					vim.cmd(case[2] .. " | enew")
+					local other = vim.api.nvim_get_current_win()
+					vim.wait(20)
+					return host, other
+				end
+
+				it("refreshes on R from the host and every section after a " .. case[1], function()
+					local host, other = open_beside()
+					local wins = { host }
+					for _, win in pairs(state().wins) do
+						table.insert(wins, win)
+					end
+					for _, win in ipairs(wins) do
+						if vim.api.nvim_win_is_valid(win) then
+							vim.api.nvim_set_current_win(win)
+							local before = #fetches
+							press("R")
+							assert.equals(before + 1, #fetches, "R from " .. vim.api.nvim_buf_get_name(0))
+							answer_all()
+						end
+					end
+					vim.api.nvim_win_close(other, true)
+				end)
+
+				it("shows the loading lines and fetches again on R after the cursor came back, " .. case[1], function()
+					dashboard.REFRESH_DEBOUNCE_MS = 60000
+					local host, other = open_beside()
+					dashboard._state().updated_at = os.time() - 8 * 60
+					helpers.setup({ dashboard = { focus_refresh = 7 } })
+					vim.api.nvim_set_current_win(host)
+					vim.wait(50)
+					assert.equals(2, #fetches)
+					vim.api.nvim_set_current_win(state().wins.to_act)
+					press("R")
+					assert.equals(3, #fetches)
+					assert.same({ "Loading…" }, section_lines("to_act"))
+					press("R")
+					assert.equals(3, #fetches)
+					vim.api.nvim_win_close(other, true)
+				end)
+
+				it("keeps ?, P and q working after a " .. case[1], function()
+					local _, other = open_beside()
+					local win = state().wins.to_act
+					vim.api.nvim_set_current_win(win)
+					press("?")
+					local help = vim.api.nvim_get_current_win()
+					assert.are_not.equal(win, help)
+					press("q")
+					assert.is_false(vim.api.nvim_win_is_valid(help))
+					assert.equals(win, vim.api.nvim_get_current_win())
+					local function shown()
+						return state().preview_win ~= nil and vim.api.nvim_win_is_valid(state().preview_win)
+					end
+					local before = shown()
+					press("P")
+					if case[4] >= 50 then
+						assert.are_not.equal(before, shown())
+					end
+					assert.equals(win, vim.api.nvim_get_current_win())
+					press("q")
+					assert.is_nil(dashboard._state())
+					assert.is_true(vim.api.nvim_win_is_valid(other))
+				end)
+			end
+		end)
+
 		it("ignores the answers of a refresh that was superseded", function()
 			dashboard.open()
 			local first = fetches[1]
