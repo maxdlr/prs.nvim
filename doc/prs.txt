@@ -534,11 +534,16 @@ Stacks: a PR whose base branch is the head branch of another open PR of its
 repo is a child of it. The parent comes first, its children right after,
 indented with tree glyphs (`├─ └─ │`, as many levels as needed) and with no
 rule between them. A parent that is not in the section is shown once above
-its children as a context row: dimmed (`Comment`) and not actionable, with
-no preview, no menu and no key acting on it. Parents are looked for among
-every PR the dashboard loaded. A child shows `⊘` (`dashboard.icons.blocked`:
-its parent is open, so not merged), and `⚠` (`dashboard.icons.warn`) when it
-is approved while its parent is not.
+its children as a context row: dimmed (`Comment`), with no preview, and "in
+{section}" at its right when it fits: the section that holds it. Direct keys
+(`gb`, `go`, `K`, `yy`, `dashboard.keys`, the |<Plug>| mappings) act on it as
+on any row, when the action applies to that PR. `<CR>` jumps to its row in
+that section (opened, and its column unfolded, when they were folded); `<CR>`
+there opens the menu. When no section holds it, `<CR>` opens the menu on the
+context row. Parents are looked for among every PR the dashboard loaded. A
+child shows `⊘` (`dashboard.icons.blocked`: its parent is open, so not
+merged), and `⚠` (`dashboard.icons.warn`) when it is approved while its parent
+is not.
 
 Emoji shortcodes in a PR title (`:sparkles:`, the whole GitHub list) are
 shown as the emoji: in the rows, the preview, the PR buffer (its title and

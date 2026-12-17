@@ -200,6 +200,7 @@ M.REVIEW_HL = REVIEW_HL
 ---@class PrsDashboardRowOptions
 ---@field prefix string? the stack glyphs before the title
 ---@field context boolean? a dimmed row
+---@field home string? a context row: the title of the section that holds the PR
 ---@field new boolean? the PR changed since it was last seen
 ---@field author string? shown after the title
 ---@field badge integer? comments waiting on me
@@ -254,7 +255,11 @@ function M.format_row(pr, width, now, opts)
 	end
 
 	local suffix = {}
-	if not opts.context then
+	if opts.context then
+		if opts.home then
+			table.insert(suffix, { "in " .. opts.home, "Comment", 0 })
+		end
+	else
 		if opts.author then
 			table.insert(suffix, { "@" .. opts.author, "Comment", 2 })
 		end
@@ -448,11 +453,26 @@ end
 
 ---@param view LegolarView
 ---@param id string
----@return PrsInboxPr? nil on a context row: it is there to show a stack, not to act on
-local function pr_in_section(view, id)
+---@param with_context boolean? a context row counts too: a direct action may act on it
+---@return PrsInboxPr? nil on a context row unless `with_context`, and on a folded repo
+local function pr_in_section(view, id, with_context)
 	local win = section_win(view, id)
 	local pr = win and shown_of(id)[vim.api.nvim_win_get_cursor(win)[1]]
-	return pr and not pr.context and pr or nil
+	if not pr or pr.fold or (pr.context and not with_context) then
+		return nil
+	end
+	return pr
+end
+
+---The row under the cursor for a direct action, a context row included.
+---@return PrsInboxPr?
+---@return string? section id
+local function target_at_cursor()
+	local view, id = view_of_win(vim.api.nvim_get_current_win())
+	if not view or not id then
+		return nil
+	end
+	return pr_in_section(view, id, true), id
 end
 
 ---The PR under the cursor of the current window, when it is one of the sections.
@@ -725,6 +745,21 @@ local function badge_of(pr)
 	return model.badges[pr.url]
 end
 
+---The first section, in the order of the dashboard, that holds a PR as a row of its own.
+---@param url string
+---@return PrsInboxSection?
+local function home_of(url)
+	for _, section in ipairs(inbox.sections()) do
+		if section_status(section.id) == "ok" then
+			for _, pr in ipairs(section_prs(section.id)) do
+				if pr.url == url then
+					return section
+				end
+			end
+		end
+	end
+end
+
 ---@param id string
 ---@param inner integer width of the window
 ---@param height integer height of the window
@@ -761,6 +796,7 @@ local function section_content(id, inner, height)
 			rows[i] = M.format_row(pr, inner, nil, {
 				prefix = entry.prefix,
 				context = entry.context,
+				home = entry.context and (home_of(pr.url) or {}).title or nil,
 				new = track and not entry.context and seen.is_unseen(pr),
 				author = (not is_me(pr.author)) and pr.author or nil,
 				badge = entry.context and 0 or badge_of(pr),
@@ -1625,20 +1661,11 @@ end
 ---@param target PrsInboxPr
 ---@return boolean found false when no section shows the PR (or has room for it)
 local function reveal(view, target)
-	local id, column
-	for _, section in ipairs(inbox.sections()) do
-		if not id and section_status(section.id) == "ok" then
-			for _, pr in ipairs(section_prs(section.id)) do
-				if pr.url == target.url then
-					id, column = section.id, section.column
-					break
-				end
-			end
-		end
-	end
-	if not id then
+	local home = home_of(target.url)
+	if not home then
 		return false
 	end
+	local id, column = home.id, home.column
 	local folds, repo_key = model.folds, repo_fold_key(id, target.repo)
 	if folds.sections[id] or folds.repos[repo_key] or folds.columns[column] then
 		folds.sections[id], folds.repos[repo_key], folds.columns[column] = nil, nil, nil
@@ -2161,8 +2188,11 @@ function M.menu()
 			remember = "prs_dashboard",
 		})
 	end
-	local pr = M.pr_at_cursor()
+	local pr = target_at_cursor()
 	if not pr then
+		return
+	end
+	if pr.context and reveal(current_view() --[[@as LegolarView]], pr) then
 		return
 	end
 	local split_label = M.ACTIONS.split.label
@@ -2205,7 +2235,7 @@ function M.run(id)
 		notify.notify("Unknown Action", string.format('no dashboard action "%s"', id), vim.log.levels.ERROR)
 		return
 	end
-	local pr, section = M.pr_at_cursor()
+	local pr, section = target_at_cursor()
 	if action.global then
 		local view = current_view()
 		if view then
@@ -2226,6 +2256,8 @@ function M.run(id)
 	elseif not pr then
 		notify.notify("No PR", "no PR under the cursor", vim.log.levels.INFO)
 		return
+	elseif pr.context and action.enabled and not action.enabled(pr) then
+		return
 	end
 	action.run(pr, current_view() --[[@as LegolarView]], section)
 end
@@ -2233,7 +2265,7 @@ end
 local HELP = {
 	" PR dashboard",
 	"",
-	" <CR>            actions menu of the PR",
+	" <CR>            actions menu of the PR (on a dimmed parent: go to its row)",
 	" K               comments of the PR",
 	" gb              open the PR in a split to the right",
 	" yy              copy the PR (see dashboard.copy_format)",

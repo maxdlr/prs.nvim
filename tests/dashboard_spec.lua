@@ -2688,7 +2688,7 @@ describe("dashboard", function()
 			assert.is_nil(virt_lines_above("waiting_review")[2])
 		end)
 
-		it("puts a parent the section does not hold above its child, dimmed and not actionable", function()
+		it("puts a parent the section does not hold above its child, dimmed, without a preview", function()
 			dashboard.open()
 			local parent = numbered(41, { review_decision = "CHANGES_REQUESTED", head = "a", base = "main" })
 			answer("mine", { mine = { parent, stacked()[2] } })
@@ -2716,17 +2716,182 @@ describe("dashboard", function()
 			assert.equals(42, state().shown.waiting_review[2].number)
 		end)
 
-		it("does nothing from a context row", function()
-			local notes, restore_notes = helpers.capture_notifications()
-			dashboard.open()
-			answer("mine", { mine = { numbered(41, { head = "a", base = "main", is_draft = true }), stacked()[2] } })
-			answer("others", { requested = {}, reviewed = {} })
-			answer("mentions", { mentions = {} })
+		---The parent 41 is a draft: a row of Drafts, a context row of Waiting review above 42 and 43.
+		local function load_context()
+			load_mine({
+				numbered(41, { is_draft = true, head = "a", base = "main" }),
+				waiting(42, { head = "b", base = "a" }),
+				waiting(43, { head = "c", base = "b" }),
+			})
 			vim.api.nvim_set_current_win(state().wins.waiting_review)
 			vim.api.nvim_win_set_cursor(0, { 1, 0 })
-			press("yy")
-			restore_notes()
-			assert.is_truthy(notes[#notes].message:find("no PR", 1, true))
+		end
+
+		local function open_stub(repo)
+			local opened = {}
+			return opened, helpers.stub(require("prs.view"), {
+				open = function(repo_name, number, opts)
+					table.insert(opened, { repo_name, number, opts })
+				end,
+			})
+		end
+
+		describe("a context row", function()
+			it("answers the direct keys as any row does", function()
+				load_context()
+				local opened, restore_view = open_stub()
+				local browsed = {}
+				local restore_ui = helpers.stub(vim.ui, {
+					open = function(url)
+						table.insert(browsed, url)
+					end,
+				})
+				local commented = {}
+				local restore_comments = helpers.stub(dashboard, {
+					comments = function(pr)
+						table.insert(commented, pr.number)
+					end,
+				})
+				press("gb")
+				press("go")
+				press("K")
+				press("yy")
+				restore_comments()
+				restore_ui()
+				restore_view()
+				assert.same({ { "acme/api", 41, { win = state().host_win, split = true } } }, opened)
+				assert.same({ "https://github.com/acme/api/pull/41" }, browsed)
+				assert.same({ 41 }, commented)
+				assert.equals("https://github.com/acme/api/pull/41", vim.fn.getreg("+"))
+				assert.equals(state().wins.waiting_review, vim.api.nvim_get_current_win())
+			end)
+
+			it("answers the <Plug> mappings and the dashboard.keys of the user", function()
+				helpers.setup({ dashboard = { keys = { url = "gy", search_stack = "gs" } } })
+				dashboard._reset()
+				load_context()
+				press("gy")
+				assert.equals("https://github.com/acme/api/pull/41", vim.fn.getreg("+"))
+				vim.fn.setreg("+", "")
+				press("<Plug>(prs-dashboard-url)")
+				assert.equals("https://github.com/acme/api/pull/41", vim.fn.getreg("+"))
+			end)
+
+			it("skips an action that does not apply to the PR", function()
+				helpers.setup({ dashboard = { keys = { search_stack = "gs" } } })
+				dashboard._reset()
+				load_context()
+				local updated = 0
+				local restore = helpers.stub(require("prs.stack"), {
+					update = function()
+						updated = updated + 1
+					end,
+				})
+				press("gs")
+				restore()
+				assert.equals(0, updated)
+			end)
+
+			it("is not a row of the section: no PR for the readers of the section, nothing in a selection", function()
+				load_context()
+				assert.is_nil(dashboard.pr_at_cursor())
+				vim.api.nvim_win_set_cursor(0, { 1, 0 })
+				press("Vj")
+				press("y")
+				assert.equals("https://github.com/acme/api/pull/42", vim.fn.getreg("+"))
+				assert.is_true(state().shown.waiting_review[1].context)
+			end)
+
+			it("jumps to the real row on <CR>, the section opened, and the menu comes on the next one", function()
+				helpers.setup({ dashboard = { keys = { fold_section = "gz" } } })
+				dashboard._reset()
+				load_context()
+				vim.api.nvim_set_current_win(state().wins.drafts)
+				press("gz")
+				assert.is_true(state().folds.sections.drafts)
+				vim.api.nvim_set_current_win(state().wins.waiting_review)
+				vim.api.nvim_win_set_cursor(0, { 1, 0 })
+				local menus = {}
+				local restore = helpers.stub(require("honcho"), {
+					menu = function(title)
+						table.insert(menus, title)
+					end,
+				})
+				press("<CR>")
+				assert.same({}, menus)
+				assert.is_nil(state().folds.sections.drafts)
+				assert.equals(state().wins.drafts, vim.api.nvim_get_current_win())
+				assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+				assert.equals("n", vim.api.nvim_get_mode().mode)
+				assert.equals(41, dashboard.pr_at_cursor().number)
+				press("<CR>")
+				restore()
+				assert.same({ "acme/api#41" }, menus)
+			end)
+
+			describe("held by no section", function()
+				local restore_sections
+
+				before_each(function()
+					helpers.snacks()
+					load_context()
+					local sections = require("prs.inbox").sections
+					restore_sections = helpers.stub(inbox, {
+						sections = function()
+							return vim.tbl_filter(function(section)
+								return section.id ~= "drafts"
+							end, sections())
+						end,
+					})
+				end)
+
+				after_each(function()
+					helpers.close_pickers()
+					restore_sections()
+				end)
+
+				it("opens the menu right there, and gives the focus back when cancelled", function()
+					local win = state().wins.waiting_review
+					press("<CR>")
+					local picker = assert(helpers.picker())
+					assert.is_truthy(vim.iter(picker:items()):any(function(item)
+						return item.entry and item.entry.label == "Copy URL"
+					end))
+					picker:close()
+					vim.wait(100)
+					assert.equals(win, vim.api.nvim_get_current_win())
+					assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
+					assert.equals("n", vim.api.nvim_get_mode().mode)
+				end)
+
+				it("gives the focus back after an action of that menu", function()
+					local win = state().wins.waiting_review
+					press("<CR>")
+					local picker = assert(helpers.picker())
+					helpers.pick_item(picker, function(item)
+						return item.entry and item.entry.label
+					end, "Copy URL")
+					helpers.picker_action(picker, "confirm")
+					vim.wait(100)
+					assert.equals("https://github.com/acme/api/pull/41", vim.fn.getreg("+"))
+					assert.equals(win, vim.api.nvim_get_current_win())
+					assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
+					assert.equals("n", vim.api.nvim_get_mode().mode)
+				end)
+			end)
+
+			it("shows the section that holds the PR at its right, and drops it first when narrow", function()
+				load_context()
+				assert.is_truthy(section_lines("waiting_review")[1]:find(" in Drafts ", 1, true))
+				assert.is_nil(section_lines("waiting_review")[2]:find(" in ", 1, true))
+				local pr = numbered(41, { title = "A fairly long title for a narrow row" })
+				local wide = dashboard.format_row(pr, 70, nil, { context = true, home = "Drafts" })
+				local narrow = dashboard.format_row(pr, 30, nil, { context = true, home = "Drafts" })
+				assert.is_truthy(wide.text:find("in Drafts", 1, true))
+				assert.is_nil(narrow.text:find("in Drafts", 1, true))
+				assert.equals(1, #wide.spans)
+				assert.equals("Comment", wide.spans[1][3])
+			end)
 		end)
 	end)
 
