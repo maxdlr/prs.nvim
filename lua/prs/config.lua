@@ -38,6 +38,7 @@ local notify = require("prs.notify").notify
 ---@field query string A raw GitHub search, used as it is: neither `is:pr` nor the scope is added
 ---@field column string? `mine`, `others` (default), or the title of a column of your own: sections of one name share it
 ---@field group 'act'|'wait'|'rest'? default `rest`
+---@field folded boolean? folded into one line when the dashboard opens (default false)
 
 ---@class PrsDashboardIcons
 ---@field ci table<'success'|'failure'|'pending', string>? CI state of a row
@@ -288,6 +289,8 @@ local function validate(options)
 			problem = "`column` must be a non-empty string"
 		elseif group ~= nil and not vim.tbl_contains(M.DASHBOARD_GROUPS, group) then
 			problem = string.format("group must be one of %s", table.concat(M.DASHBOARD_GROUPS, ", "))
+		elseif section.folded ~= nil and type(section.folded) ~= "boolean" then
+			problem = "`folded` must be a boolean"
 		end
 		if problem then
 			notify("Config Error", string.format("dashboard.sections[%d] %s", i, problem), vim.log.levels.WARN)
@@ -298,6 +301,7 @@ local function validate(options)
 				query = section.query,
 				column = column or "others",
 				group = group or "rest",
+				folded = section.folded == true,
 			})
 		end
 	end

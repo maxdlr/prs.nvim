@@ -140,7 +140,7 @@ dashboard.sections  Sections of your own, each one GitHub search. Replaced,
                     never merged, and read when the dashboard opens: a
                     change shows after you reopen it. Entry: `{ name,
                     description, query, column,
-                    group }`. `name` is the short title in the border of
+                    group, folded }`. `name` is the short title in the border of
                     the section (`title` is read when there is no `name`,
                     for older configs). `description` (optional) is
                     drawn under the title, cut to the width. `query` is
@@ -152,8 +152,12 @@ dashboard.sections  Sections of your own, each one GitHub search. Replaced,
                     columns go mine, others, then yours in the order they
                     first appear here. `group` is "act", "wait" or
                     "rest" (default "rest"), and orders the sections
-                    inside each column. An invalid entry is reported and
-                    dropped. Any number of entries.
+                    inside each column. `folded = true` folds the
+                    section into one line when the dashboard opens
+                    (default false); "Fold the section" in the `<CR>`
+                    menu unfolds it. An
+                    invalid entry is reported and dropped. Any number of
+                    entries.
                     See |prs-dashboard|. Example:
 >lua
                     { name = "Team", group = "wait",

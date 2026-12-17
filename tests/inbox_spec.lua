@@ -635,7 +635,7 @@ describe("config dashboard.sections", function()
 	it("fills in the column and the group", function()
 		config.setup({ dashboard = { sections = { { title = "T", query = "is:pr" } } } })
 		assert.same(
-			{ { name = "T", query = "is:pr", column = "others", group = "rest" } },
+			{ { name = "T", query = "is:pr", column = "others", group = "rest", folded = false } },
 			config.options.dashboard.sections
 		)
 	end)
@@ -680,6 +680,23 @@ describe("config dashboard.sections", function()
 		assert.same({ "bumps & ff cleans", "mine" }, vim.tbl_map(function(section)
 			return section.column
 		end, config.options.dashboard.sections))
+	end)
+
+	it("keeps `folded`, and rejects a non-boolean one", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				sections = {
+					{ name = "A", query = "q", folded = true },
+					{ name = "B", query = "q", folded = "yes" },
+				},
+			},
+		})
+		restore()
+		assert.equals(1, #notified)
+		assert.equals(1, #config.options.dashboard.sections)
+		assert.is_true(config.options.dashboard.sections[1].folded)
+		assert.is_true(require("prs.inbox").sections()[#require("prs.inbox").sections()].folded)
 	end)
 
 	it("orders custom columns after mine and others, in config order, groups inside each", function()

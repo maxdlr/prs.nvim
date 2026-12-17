@@ -2525,6 +2525,11 @@ local function new_model()
 		discussions = {},
 		pending = {},
 	}
+	for _, section in ipairs(inbox.sections()) do
+		if section.folded then
+			model.folds.sections[section.id] = true
+		end
+	end
 	for _, request in ipairs(inbox.requests()) do
 		model.sources[request] = { status = "loading" }
 	end

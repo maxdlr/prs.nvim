@@ -43,6 +43,7 @@ local M = {}
 ---@field deps string[] the requests the section depends on
 ---@field query string? a custom section: the raw GitHub search, sent as it is
 ---@field description string? a custom section: what it is for, under its title
+---@field folded boolean? a custom section: folded when the dashboard opens
 
 ---@alias PrsInboxSources table<'mine'|'requested'|'reviewed'|'mentions', PrsInboxPr[]?>
 
@@ -102,6 +103,7 @@ function M.sections()
 			group = custom.group,
 			deps = { "custom_" .. i },
 			query = custom.query,
+			folded = custom.folded,
 		})
 	end
 	return sections
