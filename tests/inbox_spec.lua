@@ -625,19 +625,31 @@ describe("inbox.is_week_old", function()
 	end)
 end)
 
-describe("config dashboard.sections", function()
+describe("config dashboard, old shape", function()
 	local config = require("prs.config")
+
+	---@return table<string, string[]> the ids of the sections of each column, in order
+	local function shown()
+		local out = {}
+		for _, section in ipairs(inbox.sections()) do
+			out[section.column] = out[section.column] or {}
+			table.insert(out[section.column], section.id)
+		end
+		return out
+	end
 
 	after_each(function()
 		config.setup({})
 	end)
 
-	it("fills in the column and the group", function()
+	it("puts a section in the others column, after the built-in ones of its group", function()
 		config.setup({ dashboard = { sections = { { title = "T", query = "is:pr" } } } })
-		assert.same(
-			{ { name = "T", query = "is:pr", column = "others", group = "rest", folded = false } },
-			config.options.dashboard.sections
-		)
+		local columns = config.options.dashboard.columns
+		assert.same({ "mine", "others" }, vim.tbl_map(function(column)
+			return column.id
+		end, columns))
+		assert.same({ name = "T", query = "is:pr", folded = false, index = 1 }, columns[2].sections[#columns[2].sections])
+		assert.is_nil(config.options.dashboard.sections)
 	end)
 
 	it("takes the name, or the title of older configs, and keeps the description", function()
@@ -650,17 +662,13 @@ describe("config dashboard.sections", function()
 				},
 			},
 		})
-		local sections = config.options.dashboard.sections
-		assert.equals("N", sections[1].name)
-		assert.equals("What for", sections[1].description)
-		assert.equals("Old", sections[2].name)
-		assert.is_nil(sections[2].description)
-		assert.equals(2, #sections)
 		local built = vim.tbl_filter(function(section)
 			return section.query
 		end, inbox.sections())
 		assert.same({ "N", "Old" }, { built[1].title, built[2].title })
 		assert.equals("What for", built[1].description)
+		assert.is_nil(built[2].description)
+		assert.equals(2, #built)
 	end)
 
 	it("accepts any non-empty column name, and rejects empty or non-string ones", function()
@@ -677,9 +685,10 @@ describe("config dashboard.sections", function()
 		})
 		restore()
 		assert.equals(2, #notified)
-		assert.same({ "bumps & ff cleans", "mine" }, vim.tbl_map(function(section)
-			return section.column
-		end, config.options.dashboard.sections))
+		assert.same({ "mine", "others", "bumps & ff cleans" }, vim.tbl_map(function(column)
+			return column.id
+		end, config.options.dashboard.columns))
+		assert.equals("custom_4", shown().mine[#shown().mine])
 	end)
 
 	it("keeps `folded`, and rejects a non-boolean one", function()
@@ -694,9 +703,11 @@ describe("config dashboard.sections", function()
 		})
 		restore()
 		assert.equals(1, #notified)
-		assert.equals(1, #config.options.dashboard.sections)
-		assert.is_true(config.options.dashboard.sections[1].folded)
-		assert.is_true(require("prs.inbox").sections()[#require("prs.inbox").sections()].folded)
+		local customs = vim.tbl_filter(function(section)
+			return section.query
+		end, inbox.sections())
+		assert.equals(1, #customs)
+		assert.is_true(customs[1].folded)
 	end)
 
 	it("orders custom columns after mine and others, in config order, groups inside each", function()
@@ -717,29 +728,22 @@ describe("config dashboard.sections", function()
 			return section.query
 		end, inbox.sections()))
 		assert.same({ "mine:custom_5", "zed:custom_3", "zed:custom_1", "bumps:custom_4", "bumps:custom_2" }, order)
-		local columns, last = {}, nil
-		for _, section in ipairs(inbox.sections()) do
-			if section.column ~= last then
-				table.insert(columns, section.column)
-				last = section.column
-			end
-		end
-		assert.same({ "mine", "others", "zed", "bumps" }, columns)
+		assert.same({ "mine", "others", "zed", "bumps" }, vim.tbl_map(function(column)
+			return column.id
+		end, config.options.dashboard.columns))
 	end)
 
-	it("validates dashboard.columns, and falls back to the defaults", function()
-		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+	it("reads the widths of `dashboard.columns` as `dashboard.layout`, and falls back to the defaults", function()
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.layout)
 		local notified, restore = helpers.capture_notifications()
 		config.setup({ dashboard = { columns = { min_width = "wide", folded_width = 1 } } })
 		restore()
 		assert.equals(2, #notified)
-		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+		assert.is_truthy(notified[1].message:find("dashboard.columns.min_width", 1, true))
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.layout)
 		config.setup({ dashboard = { columns = { min_width = 60, folded_width = 8 } } })
-		assert.same({ min_width = 60, folded_width = 8 }, config.options.dashboard.columns)
-		local _, restore_again = helpers.capture_notifications()
-		config.setup({ dashboard = { columns = "no" } })
-		restore_again()
-		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.columns)
+		assert.same({ min_width = 60, folded_width = 8 }, config.options.dashboard.layout)
+		assert.is_true(config.legacy_dashboard)
 	end)
 
 	it("warns about and drops an invalid entry, keeps the valid ones", function()
@@ -758,22 +762,233 @@ describe("config dashboard.sections", function()
 		})
 		restore()
 		assert.equals(5, #notified)
-		assert.same(
-			{ "Good" },
-			vim.tbl_map(function(section)
-				return section.name
-			end, config.options.dashboard.sections)
-		)
+		local customs = vim.tbl_filter(function(section)
+			return section.query
+		end, inbox.sections())
+		assert.same({ "Good" }, vim.tbl_map(function(section)
+			return section.title
+		end, customs))
 	end)
 
-	it("has a stack_below of 120, and falls back to it when it is not a width", function()
-		assert.equals(120, config.options.dashboard.stack_below)
-		local _, restore = helpers.capture_notifications()
-		config.setup({ dashboard = { stack_below = "wide" } })
+	it("hides a disabled built-in section, and reports an unknown id", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { disable = { "ready", "nope" } } })
 		restore()
-		assert.equals(120, config.options.dashboard.stack_below)
-		config.setup({ dashboard = { stack_below = 90 } })
-		assert.equals(90, config.options.dashboard.stack_below)
+		assert.equals(1, #notified)
+		assert.is_truthy(notified[1].message:find("nope", 1, true))
+		assert.same({ "to_act", "waiting_review", "ci_failing", "drafts" }, shown().mine)
+	end)
+
+	it("makes the same sections as the new shape written for it, and only warns in the health check", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				disable = { "ready" },
+				columns = { min_width = 50, folded_width = 10 },
+				sections = {
+					{ title = "Team", column = "others", group = "wait", query = "q1" },
+					{ title = "Reviewed", column = "others", group = "wait", folded = true, query = "q2" },
+					{ title = "Bumps", column = "misc", group = "wait", folded = true, query = "q3" },
+					{ title = "Clean", column = "misc", group = "wait", query = "q4" },
+				},
+			},
+		})
+		restore()
+		assert.same({}, notified)
+		local old = shown()
+		local old_titles = vim.tbl_map(function(section)
+			return section.title
+		end, inbox.sections())
+		config.setup({
+			dashboard = {
+				layout = { min_width = 50, folded_width = 10 },
+				columns = {
+					{ id = "mine", sections = { "to_act", "waiting_review", "ci_failing", "drafts" } },
+					{
+						id = "others",
+						sections = {
+							"to_review",
+							"back_to_me",
+							"waiting_reply",
+							"waiting_author",
+							{ title = "Team", query = "q1" },
+							{ title = "Reviewed", folded = true, query = "q2" },
+							"mentioned",
+						},
+					},
+					{
+						title = "misc",
+						sections = { { title = "Bumps", folded = true, query = "q3" }, { title = "Clean", query = "q4" } },
+					},
+				},
+			},
+		})
+		assert.is_false(config.legacy_dashboard)
+		assert.same(old, shown())
+		assert.same(old_titles, vim.tbl_map(function(section)
+			return section.title
+		end, inbox.sections()))
+		assert.same({ min_width = 50, folded_width = 10 }, config.options.dashboard.layout)
+	end)
+end)
+
+describe("config dashboard.columns", function()
+	local config = require("prs.config")
+
+	---@return string[] "column:id" of every section, in order
+	local function placed()
+		return vim.tbl_map(function(section)
+			return section.column .. ":" .. section.id
+		end, inbox.sections())
+	end
+
+	after_each(function()
+		config.setup({})
+	end)
+
+	it("defaults to the built-in sections in their columns, in their order", function()
+		local expected = {}
+		for _, section in ipairs(inbox.SECTIONS) do
+			table.insert(expected, section.column .. ":" .. section.id)
+		end
+		assert.same(expected, placed())
+		assert.is_false(config.legacy_dashboard)
+		assert.same({ "My PRs", "Others' PRs" }, vim.tbl_map(function(column)
+			return column.title
+		end, config.options.dashboard.columns))
+	end)
+
+	it("shows the sections as written: columns left to right, sections top to bottom", function()
+		config.setup({
+			dashboard = {
+				columns = {
+					{ title = "Z", sections = { "mentioned", { title = "Mine", query = "q" }, "to_act" } },
+					{ id = "others", sections = { "drafts", "to_review" } },
+				},
+			},
+		})
+		assert.same({ "Z:mentioned", "Z:custom_1", "Z:to_act", "others:drafts", "others:to_review" }, placed())
+	end)
+
+	it("hides a built-in section no column lists", function()
+		config.setup({ dashboard = { columns = { { id = "mine", sections = { "to_act", "drafts" } } } } })
+		assert.same({ "mine:to_act", "mine:drafts" }, placed())
+		assert.is_nil(config.options.dashboard.disable)
+	end)
+
+	it("titles a column: its title, else the built-in one, else its id; the id defaults to the title", function()
+		config.setup({
+			dashboard = {
+				columns = {
+					{ id = "mine", sections = { "to_act" } },
+					{ id = "others", title = "Theirs", sections = { "to_review" } },
+					{ title = "Bumps & co", sections = { "drafts" } },
+					{ id = "plain", sections = { "mentioned" } },
+				},
+			},
+		})
+		local columns = config.options.dashboard.columns
+		assert.same({ "My PRs", "Theirs", "Bumps & co", "plain" }, vim.tbl_map(function(column)
+			return column.title
+		end, columns))
+		assert.same({ "mine", "others", "Bumps & co", "plain" }, vim.tbl_map(function(column)
+			return column.id
+		end, columns))
+		assert.equals("Theirs", inbox.column_title("others"))
+		assert.equals("Bumps & co", inbox.sections()[3].column_title)
+	end)
+
+	it("reports an unknown built-in id and drops it", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { columns = { { id = "mine", sections = { "to_act", "nope" } } } } })
+		restore()
+		assert.equals(1, #notified)
+		assert.is_truthy(notified[1].message:find("nope", 1, true))
+		assert.same({ "mine:to_act" }, placed())
+	end)
+
+	it("reports an id listed twice and keeps the first", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				columns = {
+					{ id = "mine", sections = { "to_act" } },
+					{ id = "others", sections = { "to_review", "to_act" } },
+				},
+			},
+		})
+		restore()
+		assert.equals(1, #notified)
+		assert.is_truthy(notified[1].message:find("already placed", 1, true))
+		assert.same({ "mine:to_act", "others:to_review" }, placed())
+	end)
+
+	it("reports a column without sections, with a bad type, or with a taken id, and keeps the others", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				columns = {
+					{ title = "No sections" },
+					{ title = "Empty", sections = {} },
+					{ title = "Bad sections", sections = "to_act" },
+					{ title = 5, sections = { "to_act" } },
+					{ id = "", sections = { "to_act" } },
+					{ sections = { "to_act" } },
+					{ title = "Bad collapsed", collapsed = "yes", sections = { "to_act" } },
+					"nope",
+					{ id = "ok", sections = { "to_act" } },
+					{ id = "ok", sections = { "drafts" } },
+				},
+			},
+		})
+		restore()
+		assert.equals(9, #notified)
+		assert.same({ "ok:to_act" }, placed())
+	end)
+
+	it("checks the sections of your own like the old ones, without `column`", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({
+			dashboard = {
+				columns = {
+					{
+						title = "C",
+						sections = {
+							{ title = "No query" },
+							{ query = "q" },
+							{ title = "T", query = "q", folded = 1 },
+							{ title = "T", query = "q", description = 4 },
+							{ title = "Good", description = "d", query = "q", folded = true, group = "wait" },
+						},
+					},
+				},
+			},
+		})
+		restore()
+		assert.equals(4, #notified)
+		local custom = inbox.sections()[1]
+		assert.same({ "Good", "d", "q", true, "custom_1" }, { custom.title, custom.description, custom.query, custom.folded, custom.id })
+	end)
+
+	it("uses the defaults, and says so, when no column is valid or the value is no list", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { columns = { { title = "Nope" } } } })
+		config.setup({ dashboard = { columns = "no" } })
+		restore()
+		assert.equals(3, #notified)
+		assert.equals(10, #inbox.sections())
+	end)
+
+	it("reads the widths of `dashboard.layout`, and falls back to the defaults", function()
+		local notified, restore = helpers.capture_notifications()
+		config.setup({ dashboard = { layout = { min_width = "wide", folded_width = 1 } } })
+		restore()
+		assert.equals(2, #notified)
+		assert.is_truthy(notified[1].message:find("dashboard.layout.min_width", 1, true))
+		assert.same({ min_width = 50, folded_width = 6 }, config.options.dashboard.layout)
+		config.setup({ dashboard = { layout = { min_width = 60 } } })
+		assert.same({ min_width = 60, folded_width = 6 }, config.options.dashboard.layout)
+		assert.is_false(config.legacy_dashboard)
 	end)
 end)
 
@@ -836,7 +1051,6 @@ describe("Waiting on my reply", function()
 		local notified, restore = helpers.capture_notifications()
 		config.setup({ dashboard = { disable = { "waiting_reply", "nope" } } })
 		restore()
-		assert.same({ "waiting_reply" }, config.options.dashboard.disable)
 		assert.is_truthy(notified[1].message:find("nope", 1, true))
 		assert.is_nil(vim.iter(inbox.sections()):find(function(section)
 			return section.id == "waiting_reply"

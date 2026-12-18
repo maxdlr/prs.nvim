@@ -45,9 +45,6 @@ local AGE_WIDTH = 4
 local HINT = "R refresh · ? help "
 local AGE_STEP = "newer than a week"
 
----The title of the built-in columns; a column of your own is titled with its name.
----@type table<string, string>
-local COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
 ---@type table<PrsInboxGroup, string>
 local GROUP_TITLES = { act = "To do", wait = "Waiting", rest = "The rest" }
 
@@ -1119,7 +1116,7 @@ function M.strip_lines(name, stats, width, height)
 		table.insert(lines, { text = " " .. fit(text, math.max(1, width - 2)), hl = hl })
 	end
 	local marker = config.options.dashboard.ascii and ">" or "▸"
-	add(marker .. " " .. (COLUMN_TITLES[name] or name), "PrsDashboardGroup")
+	add(marker .. " " .. inbox.column_title(name), "PrsDashboardGroup")
 	add(tostring(stats.count), "PrsDashboardColumn")
 	if stats.new > 0 then
 		add(icon("new") .. stats.new, "PrsDashboardNew")
@@ -1151,24 +1148,15 @@ function M.strip_width(name, stats)
 	return widest + 1
 end
 
----The columns of the sections, in order: `mine`, `others`, then the others by first appearance.
+---The columns of the sections, in the order written.
 ---@param sections PrsInboxSection[]
 ---@return string[]
 local function column_order(sections)
-	local present, order = {}, {}
+	local seen, order = {}, {}
 	for _, section in ipairs(sections) do
-		present[section.column] = true
-	end
-	for _, name in ipairs({ "mine", "others" }) do
-		if present[name] then
-			table.insert(order, name)
-			present[name] = nil
-		end
-	end
-	for _, section in ipairs(sections) do
-		if present[section.column] then
+		if not seen[section.column] then
+			seen[section.column] = true
 			table.insert(order, section.column)
-			present[section.column] = nil
 		end
 	end
 	return order
@@ -1226,7 +1214,7 @@ local function section_props()
 				rows = fit_rules.screen_rows(select(2, section_plan(id)))
 			end
 			local text, note = collapsed_line(id)
-			local column_title = counted[section.column] == 0 and (COLUMN_TITLES[section.column] or section.column)
+			local column_title = counted[section.column] == 0 and section.column_title
 			counted[section.column] = counted[section.column] + 1
 			local group_title
 			if last_group[section.column] ~= section.group then
@@ -2696,6 +2684,15 @@ local function new_model()
 	for _, section in ipairs(inbox.sections()) do
 		if section.folded then
 			model.folds.sections[section.id] = true
+		end
+	end
+	---The last open column does not fold: when every column is collapsed, the first stays open.
+	local collapsed = vim.tbl_filter(function(column)
+		return column.collapsed
+	end, config.options.dashboard.columns)
+	for i, column in ipairs(collapsed) do
+		if #collapsed < #config.options.dashboard.columns or i > 1 then
+			model.folds.columns[column.id] = true
 		end
 	end
 	for _, request in ipairs(inbox.requests()) do

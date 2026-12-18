@@ -27,7 +27,7 @@ function M.legolar_options()
 	return {
 		stack_below = dashboard.stack_below,
 		hysteresis = M.HYSTERESIS,
-		min_width = dashboard.columns.min_width or 0,
+		min_width = dashboard.layout.min_width or 0,
 		min_height = M.MIN_HEIGHT,
 		fold = "line",
 		cut_marker = "line",
@@ -114,7 +114,7 @@ function M.tree(columns, preview_buf)
 		wo = { wrap = true, linebreak = true, conceallevel = 2 },
 	})
 	return layout.col({
-		layout.row(children, { id = "columns", folded_width = config.options.dashboard.columns.folded_width }),
+		layout.row(children, { id = "columns", folded_width = config.options.dashboard.layout.folded_width }),
 		preview,
 	})
 end

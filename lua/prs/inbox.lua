@@ -4,7 +4,7 @@ local ui = require("prs.ui")
 
 local M = {}
 
----@alias PrsInboxColumn string `mine`, `others`, or the name of the column of a custom section
+---@alias PrsInboxColumn string `mine`, `others`, or the id of a column of your own
 ---@alias PrsInboxGroup 'act'|'wait'|'rest'
 ---@alias PrsInboxCi 'success'|'failure'|'pending'
 
@@ -40,7 +40,8 @@ local M = {}
 ---@field id string
 ---@field title string
 ---@field column PrsInboxColumn
----@field group PrsInboxGroup
+---@field column_title string? shown title of the column
+---@field group PrsInboxGroup? built-in sections only: the group title above it
 ---@field deps string[] the requests the section depends on
 ---@field query string? a custom section: the raw GitHub search, sent as it is
 ---@field description string? a custom section: what it is for, under its title
@@ -75,39 +76,49 @@ M.SECTIONS = {
 	},
 }
 
----The `dashboard.sections` of the config, after the built-in ones of their group, in config order.
----Their id (`custom_1`, ...) is also the name of their request.
+---The sections of `dashboard.columns`, in the order written: columns left to right, sections top to
+---bottom. A built-in section listed nowhere is not there. The id of a section of your own (`custom_1`,
+---...) is also the name of its request.
 ---@return PrsInboxSection[]
 function M.sections()
-	local disabled = require("prs.config").options.dashboard.disable
-	local sections = vim.tbl_filter(function(section)
-		return not vim.tbl_contains(disabled, section.id)
-	end, M.SECTIONS)
-	local rank = { act = 1, wait = 2, rest = 3 }
-	for i, custom in ipairs(require("prs.config").options.dashboard.sections) do
-		local at, first = 0, nil
-		for index, section in ipairs(sections) do
-			if section.column == custom.column then
-				first = first or index
-				if rank[section.group] <= rank[custom.group] then
-					at = index
-				end
+	local by_id = {}
+	for _, section in ipairs(M.SECTIONS) do
+		by_id[section.id] = section
+	end
+	local sections, count = {}, 0
+	for _, column in ipairs(require("prs.config").options.dashboard.columns) do
+		for _, entry in ipairs(column.sections) do
+			if type(entry) == "string" then
+				table.insert(sections, vim.tbl_extend("force", by_id[entry], { column = column.id, column_title = column.title }))
+			else
+				count = count + 1
+				local id = "custom_" .. (entry.index or count)
+				table.insert(sections, {
+					id = id,
+					title = entry.name,
+					description = entry.description,
+					column = column.id,
+					column_title = column.title,
+					deps = { id },
+					query = entry.query,
+					folded = entry.folded,
+				})
 			end
 		end
-		---A group before the first one of its column, or a column that is new: at the end.
-		local place = at > 0 and at + 1 or (first or #sections + 1)
-		table.insert(sections, place, {
-			id = "custom_" .. i,
-			title = custom.name,
-			description = custom.description,
-			column = custom.column,
-			group = custom.group,
-			deps = { "custom_" .. i },
-			query = custom.query,
-			folded = custom.folded,
-		})
 	end
 	return sections
+end
+
+---@param name string id of a column
+---@return string title the one of `dashboard.columns`, else the built-in one, else the id
+function M.column_title(name)
+	local config = require("prs.config")
+	for _, column in ipairs(config.options.dashboard.columns) do
+		if column.id == name then
+			return column.title
+		end
+	end
+	return config.DASHBOARD_COLUMN_TITLES[name] or name
 end
 
 ---@return string[] every request of a load: the three built-in ones, then one per custom section

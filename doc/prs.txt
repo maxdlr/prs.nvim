@@ -80,9 +80,17 @@ The plugin sets no global keymap.
       dashboard = {
         keys = {},
         scope = { orgs = {}, repos = {} },
-        sections = {},
         stack_below = 120,
-        columns = { min_width = 50, folded_width = 6 },
+        layout = { min_width = 50, folded_width = 6 },
+        columns = {
+          { id = "mine", title = "My PRs", sections = {
+            "to_act", "waiting_review", "ready", "ci_failing", "drafts",
+          } },
+          { id = "others", title = "Others' PRs", sections = {
+            "to_review", "back_to_me", "waiting_reply", "waiting_author",
+            "mentioned",
+          } },
+        },
         stack = {
           long_lived = {
             "main", "master", "develop", "development", "dev", "trunk",
@@ -95,7 +103,6 @@ The plugin sets no global keymap.
         focus_refresh = 5,
         icons = {},
         ascii = false,
-        disable = {},
         preview = { min_height = 8, hide_when_small = false },
       },
       linked = { sort = "status" },
@@ -136,42 +143,74 @@ dashboard.scope     Where the dashboard looks: `orgs` (owners, orgs or
                     users) and `repos` (`owner/name`), any of them matching.
                     Both empty (default): all of GitHub. Example:
                     `{ orgs = { "my-org" } }`.
-dashboard.sections  Sections of your own, each one GitHub search. Replaced,
-                    never merged, and read when the dashboard opens: a
-                    change shows after you reopen it. Entry: `{ name,
-                    description, query, column,
-                    group, folded }`. `name` is the short title in the border of
-                    the section (`title` is read when there is no `name`,
-                    for older configs). `description` (optional) is
-                    drawn under the title, cut to the width. `query` is
-                    sent as it is: `is:pr` and the scope are NOT added,
-                    so write the whole search. `column` is "mine",
-                    "others" (default "others") or any other non-empty
-                    text: a column of your own, titled with that exact
-                    text, shared by the sections of the same name. The
-                    columns go mine, others, then yours in the order they
-                    first appear here. `group` is "act", "wait" or
-                    "rest" (default "rest"), and orders the sections
-                    inside each column. `folded = true` draws the whole
-                    section as one line, `▸ Title (count)`, while the
-                    focus is elsewhere, and opens it in full when the
-                    focus comes in (default false); "Fold the section"
-                    in the `<CR>` menu turns that off or on. An
-                    invalid entry is reported and dropped. Any number of
-                    entries.
+dashboard.columns   The columns of the dashboard, left to right, and the
+                    sections in each, top to bottom: what you write is
+                    what you see. Replaced, never merged, and read when
+                    the dashboard opens: a change shows after you reopen
+                    it. A column: `{ title, id, collapsed, sections }`.
+                    `sections` (required) lists the built-in sections by
+                    id (to_act, waiting_review, ready, ci_failing, drafts,
+                    to_review, back_to_me, waiting_reply, waiting_author,
+                    mentioned) and your own, each one GitHub search.
+                    A built-in id written nowhere is hidden. An unknown
+                    id is reported and dropped; an id written twice is
+                    reported and the first one is kept. `id` is "mine"
+                    or "others" for the two built-in columns (they keep
+                    their titles "My PRs" and "Others' PRs" unless you
+                    give a `title`), else any name (default: the title).
+                    `title` is shown as given. `collapsed = true`: the
+                    column opens folded, as after `-`; `=` opens it
+                    (default false; when every column is collapsed the
+                    first stays open). A section of your own: `{ name,
+                    description, query, folded }`. `name` is the short
+                    title in the border of the section (`title` is read
+                    when there is no `name`). `description` (optional)
+                    is drawn under the title, cut to the width. `query`
+                    is sent as it is: `is:pr` and the scope are NOT
+                    added, so write the whole search. `folded = true`
+                    draws the section as one line, `▸ Title (count)`,
+                    while the focus is elsewhere, and opens it in full
+                    when the focus comes in (default false); "Fold the
+                    section" in the `<CR>` menu turns that off or on.
+                    There is no `group` any more: the order written is
+                    the order shown, and a `group` is ignored. An
+                    invalid column or section is reported and dropped;
+                    with no valid column the defaults are used.
                     See |prs-dashboard|. Example:
 >lua
-                    { name = "Team", group = "wait",
-                      description = "PRs of the team, not assigned to me",
-                      query = "is:pr is:open repo:o/r -assignee:@me" }
+                    columns = {
+                      { title = "My PRs", id = "mine", sections = {
+                        "to_act", "waiting_review", "drafts",
+                      } },
+                      { title = "Others' PRs", id = "others", sections = {
+                        "to_review",
+                        { title = "Team", query = "is:pr is:open repo:o/r" },
+                        { title = "Reviewed", folded = true,
+                          query = "is:pr is:open reviewed-by:@me" },
+                      } },
+                      { title = "misc", collapsed = true, sections = {
+                        { title = "Bumps", query = "is:pr Bump in:title" },
+                      } },
+                    }
 <
+                    DEPRECATED, old shape, still read: `dashboard.sections`
+                    (entries with `column` and `group`: "act", "wait" or
+                    "rest", which put each section after the built-in
+                    ones of its group), `dashboard.disable` (ids of
+                    built-in sections to leave out) and
+                    `dashboard.columns = { min_width, folded_width }`
+                    (now `dashboard.layout`). They are turned into the
+                    new shape when the config is read, with the same
+                    result as before, and `:checkhealth prs` warns "old
+                    dashboard config shape". Nothing is notified at
+                    startup.
 dashboard.stack_below  Width of the dashboard window under which the
-                    columns become one (My PRs, Others' PRs, then yours).
+                    columns become one (the columns in the order written).
                     Default 120. It stays one column up to two more
                     columns, so the layout does not flicker. It also
-                    counts with `dashboard.columns.min_width`: the
+                    counts with `dashboard.layout.min_width`: the
                     columns stack under the larger of the two widths.
-dashboard.columns   `{ min_width = 50, folded_width = 6 }`. The open
+dashboard.layout    `{ min_width = 50, folded_width = 6 }`. The open
                     columns share the width equally. `min_width`: least
                     width of an open column; with N open columns the
                     dashboard stacks under `min_width * N` (plus the
@@ -224,11 +263,6 @@ dashboard.icons     Icons of the rows, over the defaults: `ci` (`success`,
 dashboard.ascii     `true`: ASCII default icons (`+ x ~`, `+ x ?`, `*`,
                     `!`, `#`, `@`, `&`, and `o - M x` for the states of the
                     linked PRs) for fonts without the Unicode ones.
-dashboard.disable   Built-in sections to leave out, by id: to_act,
-                    waiting_review, ready, ci_failing, drafts, to_review,
-                    back_to_me, waiting_reply, waiting_author, mentioned.
-                    An unknown id is reported and dropped. The PRs of a
-                    disabled `ready` go to Waiting review, none is lost.
 dashboard.preview   The preview under the sections: `min_height` (default
                     8, at least 4) is what it shrinks to, before any
                     section is folded into one line; `hide_when_small`
@@ -528,15 +562,16 @@ Right column, the others':
                    you. Your own PRs are left out (To act has them).
   Mentioned        You are mentioned and no other section holds the PR.
 
-The sections of each column come in three groups, titled "To do", "Waiting"
-and "The rest" (a group without a visible section has no title):
+The built-in sections come in three groups, titled "To do", "Waiting" and
+"The rest" when the group changes down a column (the sections of your own have
+no group title). Where they sit is `dashboard.columns`; by default:
   My PRs      To do: To act. Waiting: Waiting review. The rest: Ready to
               merge, CI failing, Drafts.
   Others' PRs To do: Review requested, Back to me, Waiting on my reply.
               Waiting: Waiting author.
               The rest: Mentioned.
-A section of `dashboard.sections` joins its group, after the built-in
-sections; any number of them work. It has its own request and its own loading
+A section of your own, in `dashboard.columns`, sits where you wrote it; any
+number of them work. It has its own request and its own loading
 and error state (the scope does not apply), and may hold PRs another section
 holds too. At most 50 PRs per search are read. It shows its `name` in the
 border, no group title above it, and its `description` as a faint line under
@@ -619,10 +654,9 @@ successful `gh` call clears the state.
 
 The header shows the scope at the left (the orgs and repos of
 `dashboard.scope`, or "all of GitHub"), the totals and the keys at the right.
-Under `dashboard.stack_below` columns (or `dashboard.columns.min_width` per
-open column), the columns become one: My PRs, Others' PRs, then the columns of
-your own, each section as wide as the window. <C-j> and <C-k> follow the order
-on screen.
+Under `dashboard.stack_below` columns (or `dashboard.layout.min_width` per
+open column), the columns become one, in the order written, each section as
+wide as the window. <C-j> and <C-k> follow the order on screen.
 
 A column has three levels: 0 folded (a strip), 1 open, 2 isolated (every
 other column folded). `=` goes one level up and `-` one level down (actions
@@ -635,8 +669,8 @@ the column". The cursor stays in its section when a column is isolated, and
 goes to the nearest open column when its own folds.
 
 Side by side, a folded column becomes a strip as wide as its name (at least
-`dashboard.columns.folded_width`), and the other columns share the rest, never
-going under `dashboard.columns.min_width`. The first line of the strip is the
+`dashboard.layout.folded_width`), and the other columns share the rest, never
+going under `dashboard.layout.min_width`. The first line of the strip is the
 fold marker and the whole name; under it, one a line, the number of PRs, then
 when not zero `●n` (changed), `↩n` (comments waiting on you), the failing CI
 count and the approved count. Stacked, the sections of the column go to one

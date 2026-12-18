@@ -33,12 +33,19 @@ local notify = require("prs.notify").notify
 
 ---@class PrsDashboardSectionConfig
 ---@field name string? Short title, in the border of the section
----@field title string? Same as `name`, kept for older configs: used when there is no `name`
+---@field title string? Same as `name`: used when there is no `name`
 ---@field description string? What the section is for: a line under its title, cut to the width; the whole text is in the PR menu
 ---@field query string A raw GitHub search, used as it is: neither `is:pr` nor the scope is added
----@field column string? `mine`, `others` (default), or the title of a column of your own: sections of one name share it
----@field group 'act'|'wait'|'rest'? default `rest`
 ---@field folded boolean? folded into one line when the dashboard opens (default false)
+---@field column string? Old shape only (`dashboard.sections`): `mine`, `others` (default), or the title of a column of your own
+---@field group 'act'|'wait'|'rest'? Old shape only: orders the sections of a column (default `rest`)
+---@field index integer? Set by the translation of the old shape: its place in `dashboard.sections`, the number in the id
+
+---@class PrsDashboardColumnConfig
+---@field title string? Shown title; `mine` and `others` have one by default
+---@field id string? `mine` or `others` for the built-in columns; any name otherwise (default: the title)
+---@field collapsed boolean? opens folded, like after `-` (default false)
+---@field sections (string|PrsDashboardSectionConfig)[] Built-in section ids (`config.DASHBOARD_BUILTINS`) and sections of your own, top to bottom
 
 ---@class PrsDashboardIcons
 ---@field ci table<'success'|'failure'|'pending', string>? CI state of a row
@@ -57,7 +64,7 @@ local notify = require("prs.notify").notify
 ---@field min_height integer Rows the preview shrinks to, before a section is folded into one line
 ---@field hide_when_small boolean The preview goes when the sections still do not fit with it at `min_height`
 
----@class PrsDashboardColumns
+---@class PrsDashboardLayout
 ---@field min_width integer Least width of an open column: under it the columns stack
 ---@field folded_width integer Least width of a folded column (its strip is as wide as the name when that is more)
 
@@ -73,12 +80,11 @@ local notify = require("prs.notify").notify
 ---@field focus_refresh integer Minutes of age of the data past which the cursor entering the dashboard refreshes it; 0 = never
 ---@field icons PrsDashboardIcons Icons of the rows, over the defaults
 ---@field ascii boolean ASCII default icons instead of the Unicode ones
----@field disable string[] Ids of built-in sections to leave out (`config.DASHBOARD_BUILTINS`)
 ---@field keys table<string, string> Buffer-local mappings of the dashboard's actions, by action (`config.DASHBOARD_ACTIONS`); none by default
 ---@field scope PrsDashboardScope Where the dashboard looks
----@field sections PrsDashboardSectionConfig[] Sections of your own, after the built-in ones of their group
+---@field columns PrsDashboardColumnConfig[] The columns, left to right, and the sections in each, top to bottom; a built-in section left out is hidden
 ---@field stack_below integer Host width under which the columns become one, My PRs first
----@field columns PrsDashboardColumns Width of the columns
+---@field layout PrsDashboardLayout Width of the columns
 ---@field preview PrsDashboardPreview The preview under the sections
 
 ---@class PrsConfig
@@ -157,6 +163,8 @@ M.DASHBOARD_BUILTINS = {
 	"mentioned",
 }
 M.DASHBOARD_COLUMNS = { "mine", "others" }
+---The title of the built-in columns; a column of your own is titled with its `title`.
+M.DASHBOARD_COLUMN_TITLES = { mine = "My PRs", others = "Others' PRs" }
 M.DASHBOARD_COLUMNS_MIN_WIDTH = 10
 M.DASHBOARD_FOLDED_WIDTH_MIN = 3
 M.DASHBOARD_GROUPS = { "act", "wait", "rest" }
@@ -192,9 +200,20 @@ local defaults = {
 	dashboard = {
 		keys = {},
 		scope = { orgs = {}, repos = {} },
-		sections = {},
 		stack_below = 120,
-		columns = { min_width = 50, folded_width = 6 },
+		layout = { min_width = 50, folded_width = 6 },
+		columns = {
+			{
+				id = "mine",
+				title = "My PRs",
+				sections = { "to_act", "waiting_review", "ready", "ci_failing", "drafts" },
+			},
+			{
+				id = "others",
+				title = "Others' PRs",
+				sections = { "to_review", "back_to_me", "waiting_reply", "waiting_author", "mentioned" },
+			},
+		},
 		stack = { long_lived = { "main", "master", "develop", "development", "dev", "trunk" }, shared_base = 5 },
 		seen = true,
 		copy_format = "url",
@@ -202,7 +221,6 @@ local defaults = {
 		focus_refresh = 5,
 		icons = {},
 		ascii = false,
-		disable = {},
 		preview = { min_height = 8, hide_when_small = false },
 	},
 	linked = { sort = "status" },
@@ -211,7 +229,188 @@ local defaults = {
 
 M.options = vim.deepcopy(defaults)
 
-local function validate(options)
+local function filled(value)
+	return type(value) == "string" and vim.trim(value) ~= ""
+end
+
+---One section of your own, as the config has it.
+---@param section any
+---@param legacy boolean? the old shape, which also has `column` and `group`
+---@return PrsDashboardSectionConfig? section nil when invalid
+---@return string? problem
+local function parse_custom(section, legacy)
+	if type(section) ~= "table" then
+		return nil, "is not a table"
+	elseif not filled(section.name) and not filled(section.title) then
+		return nil, "needs a `name`"
+	elseif section.description ~= nil and type(section.description) ~= "string" then
+		return nil, "`description` must be a string"
+	elseif not filled(section.query) then
+		return nil, "needs a `query`"
+	end
+	local column, group = section.column, section.group
+	if legacy and column ~= nil and not filled(column) then
+		return nil, "`column` must be a non-empty string"
+	elseif legacy and group ~= nil and not vim.tbl_contains(M.DASHBOARD_GROUPS, group) then
+		return nil, string.format("group must be one of %s", table.concat(M.DASHBOARD_GROUPS, ", "))
+	elseif section.folded ~= nil and type(section.folded) ~= "boolean" then
+		return nil, "`folded` must be a boolean"
+	end
+	return {
+		name = filled(section.name) and section.name or section.title,
+		description = filled(section.description) and section.description or nil,
+		query = section.query,
+		folded = section.folded == true,
+		column = legacy and (column or "others") or nil,
+		group = legacy and (group or "rest") or nil,
+	}
+end
+
+local function warn(message)
+	notify("Config Error", message, vim.log.levels.WARN)
+end
+
+---The old shape (`dashboard.sections` with `column` and `group`, `dashboard.disable`) as the list of
+---columns: the sections go where the old rules put them, the built-in ones in their order.
+---@param raw_sections any
+---@param raw_disable any
+---@return PrsDashboardColumnConfig[]
+local function translate_legacy(raw_sections, raw_disable)
+	local disabled = {}
+	for _, id in ipairs(type(raw_disable) == "table" and raw_disable or {}) do
+		if vim.tbl_contains(M.DASHBOARD_BUILTINS, id) then
+			disabled[id] = true
+		else
+			warn(string.format('dashboard.disable: unknown section "%s"', tostring(id)))
+		end
+	end
+	local flat = {}
+	for _, section in ipairs(require("prs.inbox").SECTIONS) do
+		if not disabled[section.id] then
+			table.insert(flat, { column = section.column, group = section.group, entry = section.id })
+		end
+	end
+	local rank = { act = 1, wait = 2, rest = 3 }
+	for i, raw in ipairs(type(raw_sections) == "table" and raw_sections or {}) do
+		local custom, problem = parse_custom(raw, true)
+		if custom then
+			local at, first = 0, nil
+			for index, item in ipairs(flat) do
+				if item.column == custom.column then
+					first = first or index
+					if rank[item.group] <= rank[custom.group] then
+						at = index
+					end
+				end
+			end
+			---A group before the first one of its column, or a column that is new: at the end.
+			local place = at > 0 and at + 1 or (first or #flat + 1)
+			table.insert(flat, place, { column = custom.column, group = custom.group, entry = custom })
+			custom.column, custom.group, custom.index = nil, nil, i
+		else
+			warn(string.format("dashboard.sections[%d] %s", i, problem))
+		end
+	end
+	local by_id, order = {}, {}
+	for _, item in ipairs(flat) do
+		if not by_id[item.column] then
+			by_id[item.column] = { id = item.column, title = M.DASHBOARD_COLUMN_TITLES[item.column] or item.column, collapsed = false, sections = {} }
+			table.insert(order, item.column)
+		end
+		table.insert(by_id[item.column].sections, item.entry)
+	end
+	local columns = {}
+	for _, id in ipairs(M.DASHBOARD_COLUMNS) do
+		if by_id[id] then
+			table.insert(columns, by_id[id])
+			by_id[id] = nil
+		end
+	end
+	for _, id in ipairs(order) do
+		if by_id[id] then
+			table.insert(columns, by_id[id])
+		end
+	end
+	return columns
+end
+
+---`dashboard.columns` of the new shape, every entry checked: what is invalid is reported and dropped.
+---@param raw any
+---@return PrsDashboardColumnConfig[]
+local function validate_columns(raw)
+	local columns, ids, placed = {}, {}, {}
+	if type(raw) ~= "table" or not vim.islist(raw) then
+		warn("dashboard.columns: not a list of columns, using the defaults")
+		return vim.deepcopy(defaults.dashboard.columns)
+	end
+	for i, column in ipairs(raw) do
+		local where = string.format("dashboard.columns[%d]", i)
+		local id, title = type(column) == "table" and column.id, type(column) == "table" and column.title
+		local problem
+		if type(column) ~= "table" then
+			problem = "is not a table"
+		elseif title ~= nil and not filled(title) then
+			problem = "`title` must be a non-empty string"
+		elseif id ~= nil and not filled(id) then
+			problem = "`id` must be a non-empty string"
+		elseif not filled(title) and not filled(id) then
+			problem = "needs a `title`"
+		elseif column.collapsed ~= nil and type(column.collapsed) ~= "boolean" then
+			problem = "`collapsed` must be a boolean"
+		elseif type(column.sections) ~= "table" or not vim.islist(column.sections) or #column.sections == 0 then
+			problem = "needs a `sections` list"
+		end
+		if not problem then
+			id = id or title
+			if ids[id] then
+				problem = string.format("`id` %q is already used by an earlier column", id)
+			end
+		end
+		if problem then
+			warn(string.format("%s %s", where, problem))
+		else
+			ids[id] = true
+			local entries = {}
+			for j, entry in ipairs(column.sections) do
+				local at = string.format("%s.sections[%d]", where, j)
+				if type(entry) == "string" then
+					if not vim.tbl_contains(M.DASHBOARD_BUILTINS, entry) then
+						warn(string.format('%s: unknown built-in section "%s"', at, entry))
+					elseif placed[entry] then
+						warn(string.format('%s: "%s" is already placed, the first one is kept', at, entry))
+					else
+						placed[entry] = true
+						table.insert(entries, entry)
+					end
+				else
+					local custom, why = parse_custom(entry)
+					if custom then
+						table.insert(entries, custom)
+					else
+						warn(string.format("%s %s", at, why))
+					end
+				end
+			end
+			if #entries > 0 then
+				table.insert(columns, {
+					id = id,
+					title = filled(title) and title or M.DASHBOARD_COLUMN_TITLES[id] or id,
+					collapsed = column.collapsed == true,
+					sections = entries,
+				})
+			else
+				warn(where .. " has no valid section")
+			end
+		end
+	end
+	if #columns == 0 then
+		warn("dashboard.columns: no valid column, using the defaults")
+		return vim.deepcopy(defaults.dashboard.columns)
+	end
+	return columns
+end
+
+local function validate(options, legacy)
 	local known = {}
 	for _, action in ipairs(M.ACTIONS) do
 		known[action] = true
@@ -271,42 +470,11 @@ local function validate(options)
 		repos = names("repos", "^[%w][%w%-]*/[%w%-%._]+$"),
 	}
 
-	local function filled(value)
-		return type(value) == "string" and vim.trim(value) ~= ""
+	if legacy then
+		options.dashboard.columns = translate_legacy(legacy.sections, legacy.disable)
+	else
+		options.dashboard.columns = validate_columns(options.dashboard.columns)
 	end
-	local sections = {}
-	for i, section in ipairs(type(options.dashboard.sections) == "table" and options.dashboard.sections or {}) do
-		local column, group = type(section) == "table" and section.column, type(section) == "table" and section.group
-		local problem
-		if type(section) ~= "table" then
-			problem = "is not a table"
-		elseif not filled(section.name) and not filled(section.title) then
-			problem = "needs a `name`"
-		elseif section.description ~= nil and type(section.description) ~= "string" then
-			problem = "`description` must be a string"
-		elseif not filled(section.query) then
-			problem = "needs a `query`"
-		elseif column ~= nil and not filled(column) then
-			problem = "`column` must be a non-empty string"
-		elseif group ~= nil and not vim.tbl_contains(M.DASHBOARD_GROUPS, group) then
-			problem = string.format("group must be one of %s", table.concat(M.DASHBOARD_GROUPS, ", "))
-		elseif section.folded ~= nil and type(section.folded) ~= "boolean" then
-			problem = "`folded` must be a boolean"
-		end
-		if problem then
-			notify("Config Error", string.format("dashboard.sections[%d] %s", i, problem), vim.log.levels.WARN)
-		else
-			table.insert(sections, {
-				name = filled(section.name) and section.name or section.title,
-				description = filled(section.description) and section.description or nil,
-				query = section.query,
-				column = column or "others",
-				group = group or "rest",
-				folded = section.folded == true,
-			})
-		end
-	end
-	options.dashboard.sections = sections
 
 	local dashboard = options.dashboard
 	if not vim.tbl_contains(M.DASHBOARD_COPY_FORMATS, dashboard.copy_format) then
@@ -328,15 +496,6 @@ local function validate(options)
 	if type(dashboard.icons) ~= "table" then
 		dashboard.icons = {}
 	end
-	local disabled = {}
-	for _, id in ipairs(type(dashboard.disable) == "table" and dashboard.disable or {}) do
-		if vim.tbl_contains(M.DASHBOARD_BUILTINS, id) then
-			table.insert(disabled, id)
-		else
-			notify("Config Error", string.format('dashboard.disable: unknown section "%s"', tostring(id)), vim.log.levels.WARN)
-		end
-	end
-	dashboard.disable = disabled
 	local stack = type(dashboard.stack) == "table" and dashboard.stack or {}
 	if dashboard.stack ~= nil and type(dashboard.stack) ~= "table" then
 		notify("Config Error", "dashboard.stack: not a table, using the defaults", vim.log.levels.WARN)
@@ -400,26 +559,27 @@ local function validate(options)
 		options.dashboard.stack_below = 120
 	end
 
-	local widths = type(dashboard.columns) == "table" and dashboard.columns or {}
-	if dashboard.columns ~= nil and type(dashboard.columns) ~= "table" then
-		notify("Config Error", "dashboard.columns: not a table, using the defaults", vim.log.levels.WARN)
+	local label = legacy and legacy.widths and "dashboard.columns" or "dashboard.layout"
+	local widths = type(dashboard.layout) == "table" and dashboard.layout or {}
+	if dashboard.layout ~= nil and type(dashboard.layout) ~= "table" then
+		notify("Config Error", label .. ": not a table, using the defaults", vim.log.levels.WARN)
 	end
 	local function width_of(field, least)
 		local value = widths[field]
-		local default = defaults.dashboard.columns[field]
+		local default = defaults.dashboard.layout[field]
 		if value == nil then
 			return default
 		elseif type(value) ~= "number" or value < least or value ~= math.floor(value) then
 			notify(
 				"Config Error",
-				string.format("dashboard.columns.%s: %s is not a width from %d, using %d", field, tostring(value), least, default),
+				string.format("%s.%s: %s is not a width from %d, using %d", label, field, tostring(value), least, default),
 				vim.log.levels.WARN
 			)
 			return default
 		end
 		return value
 	end
-	dashboard.columns = {
+	dashboard.layout = {
 		min_width = width_of("min_width", M.DASHBOARD_COLUMNS_MIN_WIDTH),
 		folded_width = width_of("folded_width", M.DASHBOARD_FOLDED_WIDTH_MIN),
 	}
@@ -437,6 +597,19 @@ local function validate(options)
 	options.linked = { sort = vim.tbl_contains(M.LINKED_SORTS, sort) and sort or "status" }
 end
 
+---The old shape of the dashboard: `sections`, `disable`, or widths in `columns`.
+---@param raw table the `dashboard` option as given
+---@return boolean
+local function is_legacy(raw)
+	if raw.sections ~= nil or raw.disable ~= nil then
+		return true
+	end
+	return type(raw.columns) == "table" and next(raw.columns) ~= nil and not vim.islist(raw.columns)
+end
+
+---True while the config given to `setup` has the old dashboard shape: `:checkhealth prs` says so.
+M.legacy_dashboard = false
+
 ---@param opts PrsConfig?
 function M.setup(opts)
 	local options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
@@ -444,13 +617,28 @@ function M.setup(opts)
 	if opts and opts.lists then
 		options.lists = vim.deepcopy(opts.lists)
 	end
-	if opts and opts.dashboard and opts.dashboard.sections then
-		options.dashboard.sections = vim.deepcopy(opts.dashboard.sections)
-	end
 	if opts and opts.menu and opts.menu.actions then
 		options.menu.actions = vim.deepcopy(opts.menu.actions)
 	end
-	validate(options)
+	local raw = opts and type(opts.dashboard) == "table" and opts.dashboard or {}
+	local legacy
+	options.dashboard.columns = vim.deepcopy(defaults.dashboard.columns)
+	if raw.columns ~= nil then
+		options.dashboard.columns = vim.deepcopy(raw.columns)
+	end
+	if is_legacy(raw) then
+		legacy = { sections = vim.deepcopy(raw.sections), disable = vim.deepcopy(raw.disable) }
+		if raw.layout == nil and type(raw.columns) == "table" and next(raw.columns) ~= nil then
+			legacy.widths = true
+			options.dashboard.layout = vim.deepcopy(raw.columns)
+		end
+	end
+	if raw.layout ~= nil then
+		options.dashboard.layout = vim.deepcopy(raw.layout)
+	end
+	options.dashboard.sections, options.dashboard.disable = nil, nil
+	validate(options, legacy)
+	M.legacy_dashboard = legacy ~= nil
 	M.options = options
 end
 

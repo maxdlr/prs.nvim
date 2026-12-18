@@ -120,6 +120,14 @@ local function check_config(items, options)
 	if type(options.protected_branches) ~= "table" then
 		problem("`protected_branches` must be a list of branch names")
 	end
+	if require("prs.config").legacy_dashboard then
+		add(
+			items,
+			"warn",
+			"old dashboard config shape (`dashboard.sections`, `dashboard.disable`, widths in `dashboard.columns`): "
+				.. "it still works; see `:help prs-config` (`dashboard.columns`, `dashboard.layout`)"
+		)
+	end
 	if valid then
 		add(items, "ok", "configuration is valid")
 	end

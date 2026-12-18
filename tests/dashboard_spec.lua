@@ -919,7 +919,7 @@ describe("dashboard", function()
 
 		it("sizes the strip to the column name, never under folded_width", function()
 			vim.o.columns = 210
-			require("prs.config").setup({ dashboard = { sections = sections, columns = { folded_width = 14 } } })
+			require("prs.config").setup({ dashboard = { sections = sections, layout = { folded_width = 14 } } })
 			load_custom()
 			vim.api.nvim_set_current_win(state().wins.to_act)
 			press("-")
@@ -979,6 +979,62 @@ describe("dashboard", function()
 			press("<C-h>")
 			assert.equals(state().wins.to_act, vim.api.nvim_get_current_win())
 			assert.is_true(state().folds.columns.others)
+		end)
+
+		it("opens a collapsed column folded, and `=` opens it", function()
+			vim.o.columns = 210
+			require("prs.config").setup({
+				dashboard = {
+					columns = {
+						{ id = "mine", sections = { "to_act" } },
+						{ id = "others", collapsed = true, sections = { "to_review" } },
+					},
+				},
+			})
+			dashboard.open()
+			answer_all()
+			assert.is_true(state().folds.columns.others)
+			assert.is_nil(state().folds.columns.mine)
+			assert.is_not_nil(state().labels["strip:others"])
+			vim.api.nvim_set_current_win(state().wins.to_act)
+			press("<C-l>")
+			press("=")
+			assert.is_nil(state().folds.columns.others)
+			assert.is_nil(state().labels["strip:others"])
+			assert.equals(state().wins.to_review, vim.api.nvim_get_current_win())
+		end)
+
+		it("keeps the first column open when every column is collapsed", function()
+			vim.o.columns = 210
+			require("prs.config").setup({
+				dashboard = {
+					columns = {
+						{ id = "mine", collapsed = true, sections = { "to_act" } },
+						{ id = "others", collapsed = true, sections = { "to_review" } },
+					},
+				},
+			})
+			dashboard.open()
+			answer_all()
+			assert.is_nil(state().folds.columns.mine)
+			assert.is_true(state().folds.columns.others)
+		end)
+
+		it("draws the columns in the order written, with the title given", function()
+			vim.o.columns = 210
+			require("prs.config").setup({
+				dashboard = {
+					columns = {
+						{ id = "others", title = "Theirs", sections = { "to_review" } },
+						{ id = "mine", sections = { "to_act" } },
+					},
+				},
+			})
+			dashboard.open()
+			answer_all()
+			local at = rects()
+			assert.is_true(at.to_review.col < at.to_act.col)
+			assert.same({ " Theirs" }, label_lines("column:to_review"))
 		end)
 
 		it("unfolds a strip with `=` and focuses the first section of its column", function()
@@ -2199,7 +2255,7 @@ describe("dashboard", function()
 
 	describe("layout", function()
 		it("narrows the floats when a PR buffer opens beside the dashboard", function()
-			require("prs.config").setup({ dashboard = { stack_below = 40, columns = { min_width = 10 } } })
+			require("prs.config").setup({ dashboard = { stack_below = 40, layout = { min_width = 10 } } })
 			dashboard.open()
 			answer_all()
 			local before = vim.api.nvim_win_get_width(state().wins.to_act)

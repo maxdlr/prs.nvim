@@ -50,6 +50,15 @@ describe("prs.health", function()
 		assert.is_true(has(items, "ok", "configuration is valid"))
 	end)
 
+	it("warns about the old dashboard config shape, and not about the new one", function()
+		local config = require("prs.config")
+		config.setup({ dashboard = { disable = { "ready" } } })
+		assert.is_true(has(health.collect(), "warn", "old dashboard config shape"))
+		config.setup({ dashboard = { columns = { { id = "mine", sections = { "to_act" } } } } })
+		assert.is_false(has(health.collect(), "warn", "old dashboard config shape"))
+		config.setup({})
+	end)
+
 	it("errors when snacks, gh and git are missing", function()
 		installed = {}
 		health.executable = function()
