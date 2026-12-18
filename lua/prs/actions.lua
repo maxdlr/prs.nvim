@@ -167,23 +167,91 @@ local function blocked_by_protection(pr)
 	return true
 end
 
+---@param numbers integer[]
+---@return string "#1, #2"
+local function hashes(numbers)
+	return table.concat(vim.tbl_map(function(n)
+		return "#" .. n
+	end, numbers), ", ")
+end
+
+---GitHub's asynchronous merge: the only one that merges a PR in a stack.
 ---@param session PrsSession
 ---@param method PrsMergeMethod
-local function confirm_merge(session, method)
+---@param below integer[] the open PRs below, merged along
+local function merge_async(session, method, below)
 	local pr = session.pr
+	local text = string.format("Merging #%d...", pr.number)
+	if #below > 0 then
+		text = string.format("%s (stack: also merges %s below)", text, hashes(below))
+	end
+	notify.notify("Merge", text, vim.log.levels.INFO)
+	pr_api.merge_async(pr.repo, pr.number, method, pr.head_oid, function(result, err)
+		if err then
+			notify.error(err)
+		elseif result.status == "failed" then
+			notify.error({ category = "Merge failed", message = result.message or "GitHub refused the merge" })
+		else
+			local done = result.status == "enqueued" and "added to the merge queue" or "merged into " .. pr.base
+			view().after_write(session, done)(true, nil)
+		end
+	end)
+end
+
+---@param session PrsSession
+---@param method PrsMergeMethod
+---@param below integer[]
+local function run_merge(session, method, below)
+	local pr = session.pr
+	if #below > 0 then
+		merge_async(session, method, below)
+		return
+	end
+	local after = view().after_write(session, "merged into " .. pr.base)
+	pr_api.merge(pr.repo, pr.number, method, function(ok, err)
+		if err and err.message:find("part of a stack", 1, true) then
+			merge_async(session, method, {})
+		else
+			after(ok, err)
+		end
+	end)
+end
+
+---@param session PrsSession
+---@param method PrsMergeMethod
+---@param below integer[] the open PRs below in its GitHub stack, merged along
+local function confirm_merge(session, method, below)
+	local pr = session.pr
+	local lines = {
+		string.format("Merges \"%s\"", require("prs.emoji").replace(pr.title)),
+		string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
+	}
+	if #below > 0 then
+		table.insert(lines, string.format("Also merges the open PRs below it in the stack: %s.", hashes(below)))
+	end
+	vim.list_extend(lines, {
+		"The PR can't be reopened as merged: this can't be undone from here.",
+		"Your branch (remote and local) is left as it is.",
+	})
 	honcho.confirm({
 		title = string.format("Merge #%d", pr.number),
-		lines = {
-			string.format("Merges \"%s\"", require("prs.emoji").replace(pr.title)),
-			string.format("into %s as %s, right now on GitHub.", pr.base, MERGE_METHODS[method].phrase),
-			"The PR can't be reopened as merged: this can't be undone from here.",
-			"Your branch (remote and local) is left as it is.",
-		},
+		lines = lines,
 		label = "Yes, merge",
 		on_confirm = function()
-			pr_api.merge(pr.repo, pr.number, method, view().after_write(session, "merged into " .. pr.base))
+			run_merge(session, method, below)
 		end,
 	})
+end
+
+---Asks GitHub which open PRs a merge also takes along; no answer means none.
+---@param session PrsSession
+---@param method PrsMergeMethod
+local function prepare_merge(session, method)
+	local stack = require("prs.stack")
+	local pr = session.pr
+	stack.native(pr.repo, pr.number, function(stacks, err)
+		confirm_merge(session, method, err and {} or stack.downstack(stacks, pr.number))
+	end)
 end
 
 ---@param session PrsSession
@@ -202,7 +270,7 @@ function M.merge(session)
 			return
 		end
 		if #methods == 1 then
-			confirm_merge(session, methods[1])
+			prepare_merge(session, methods[1])
 			return
 		end
 		local choices = vim.tbl_map(function(method)
@@ -210,7 +278,7 @@ function M.merge(session)
 		end, methods)
 		honcho.choose("Merge method", choices, {}, function(chosen)
 			if chosen[1] then
-				confirm_merge(session, chosen[1])
+				prepare_merge(session, chosen[1])
 			end
 		end)
 	end)

@@ -302,6 +302,14 @@ re-request a review, diff, checks, update branch, checkout, draft or ready,
 merge, close, assignees, reviewers, labels, base branch, open in the browser,
 copy the URL, the Airtable actions (|prs-airtable|), refresh.
 
+"Merge" asks first, then merges on GitHub. A PR in a GitHub stack is merged
+with the asynchronous merge API (`PUT .../merge-async`), the only one that
+accepts it: this also merges the open PRs below it, and the question lists
+them. A PR whose merge GraphQL refuses as "part of a stack" is retried once
+that way. The result is read in the background (2s, 4s, 8s... up to 3 min): a
+notification says when it is merged, added to the merge queue, or failed
+(with GitHub's message).
+
 "Approve" is in that menu on an open, non-draft PR of someone else. It asks
 first ("Approve <title>?", the cursor on Cancel), then sends a plain approval
 (no comment) to GitHub in the background, tells you, and reloads the buffer

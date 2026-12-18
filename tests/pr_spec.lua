@@ -461,3 +461,139 @@ describe("pr writes", function()
 		assert.equals("GraphQL: not allowed", err.message)
 	end)
 end)
+
+describe("prs.pr merge_async", function()
+	local calls, restore, restore_notify, answers, timers, ensure
+	local base = "repos/owner/repo/pulls/7/merge-async"
+
+	before_each(function()
+		helpers.setup()
+		answers, timers = {}, { started = 0, closed = 0 }
+		calls, restore = helpers.stub_system(function(cmd)
+			local answer = table.remove(answers, 1)
+			return answer or {}
+		end)
+		pr_api.POLL_MS = { 5, 5 }
+		pr_api.POLL_TIMEOUT_MS = 100
+		local new_timer = vim.uv.new_timer
+		ensure = helpers.stub(vim.uv, {
+			new_timer = function()
+				local timer = new_timer()
+				local close = timer.close
+				timers.started = timers.started + 1
+				return setmetatable({
+					close = function()
+						timers.closed = timers.closed + 1
+						return close(timer)
+					end,
+				}, {
+					__index = function(_, name)
+						return function(_, ...)
+							return timer[name](timer, ...)
+						end
+					end,
+				})
+			end,
+		})
+		local _
+		_, restore_notify = helpers.capture_notifications()
+	end)
+
+	after_each(function()
+		restore()
+		ensure()
+		restore_notify()
+		pr_api.POLL_MS = { 2000, 4000, 8000, 16000, 30000 }
+		pr_api.POLL_TIMEOUT_MS = 180000
+	end)
+
+	local function run()
+		local got
+		pr_api.merge_async("owner/repo", 7, "squash", "abc", function(result, err)
+			got = { result = result, err = err }
+		end)
+		helpers.wait_for(function()
+			return got ~= nil
+		end)
+		return got
+	end
+
+	local function json(tbl)
+		return { stdout = vim.json.encode(tbl) }
+	end
+
+	it("sends sha and merge_method on stdin to the merge-async endpoint with the stacks version", function()
+		answers = { json({ status = "merged", details = { message = "ok" } }) }
+		local got = run()
+		assert.equals("merged", got.result.status)
+		local cmd = table.concat(calls[1].cmd, " ")
+		assert.matches("%-X PUT", cmd)
+		assert.matches("X%-GitHub%-Api%-Version: 2026%-03%-10", cmd)
+		assert.matches(base, cmd, 1, true)
+		assert.same({ merge_method = "squash", sha = "abc" }, vim.json.decode(calls[1].opts.stdin))
+	end)
+
+	it("polls a 202 until merged, then stops its timers", function()
+		answers = {
+			json({ status = "pending", details = { uuid = "u1" } }),
+			json({ status = "pending", details = { uuid = "u1" } }),
+			json({ status = "merged", details = { message = "done", sha = "m" } }),
+		}
+		local got = run()
+		assert.equals("merged", got.result.status)
+		assert.equals(3, #calls)
+		assert.equals(base .. "/u1", calls[2].cmd[#calls[2].cmd])
+		assert.is_true(timers.started >= 2)
+		assert.equals(timers.started, timers.closed)
+	end)
+
+	it("passes on enqueued and failed with GitHub's message", function()
+		answers = { json({ status = "enqueued", details = { message = "queued" } }) }
+		assert.equals("enqueued", run().result.status)
+		answers = { json({ status = "failed", details = { message = "conflict" } }) }
+		local got = run()
+		assert.equals("failed", got.result.status)
+		assert.equals("conflict", got.result.message)
+	end)
+
+	it("attaches to the pending request on a 409", function()
+		answers = {
+			{ code = 1, stderr = "gh: Conflict (HTTP 409)", stdout = vim.json.encode({ status = "pending", details = { uuid = "u9" } }) },
+			json({ status = "merged", details = {} }),
+		}
+		local got = run()
+		assert.equals("merged", got.result.status)
+		assert.equals(base .. "/u9", calls[2].cmd[#calls[2].cmd])
+	end)
+
+	it("reports a 400 as an error", function()
+		answers = { { code = 1, stderr = "Pull request is closed (HTTP 400)", stdout = "{}" } }
+		local got = run()
+		assert.matches("HTTP 400", got.err.message)
+		assert.equals(1, #calls)
+	end)
+
+	it("gives up after the timeout and closes every timer", function()
+		for _ = 1, 30 do
+			table.insert(answers, json({ status = "pending", details = { uuid = "u1" } }))
+		end
+		local got = run()
+		assert.matches("still pending", got.err.message)
+		assert.equals(timers.started, timers.closed)
+	end)
+
+	it("never blocks: gh is called with a callback only", function()
+		answers = { json({ status = "merged", details = {} }) }
+		local waited = false
+		local system = require("prs.gh").system
+		local undo = helpers.stub(require("prs.gh"), {
+			system = function(cmd, opts, on_exit)
+				waited = waited or on_exit == nil
+				return system(cmd, opts, on_exit)
+			end,
+		})
+		run()
+		undo()
+		assert.is_false(waited)
+	end)
+end)

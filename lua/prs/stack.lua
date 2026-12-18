@@ -584,6 +584,20 @@ local function native_numbers(stacks, number)
 	end
 end
 
+---The open PRs a merge of this one also merges: the ones below it in its GitHub stack.
+---@param stacks any the answer of `M.native`
+---@param number integer
+---@return integer[] below bottom first, empty when the PR is in no stack or is at the bottom
+function M.downstack(stacks, number)
+	local list = native_numbers(stacks, number) or {}
+	for index, member in ipairs(list) do
+		if member == number then
+			return vim.list_slice(list, 1, index - 1)
+		end
+	end
+	return {}
+end
+
 ---@param numbers integer[]
 ---@param glue string
 ---@return string

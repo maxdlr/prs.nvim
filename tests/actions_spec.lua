@@ -259,6 +259,9 @@ describe("PR actions", function()
 			next_choice = { "squash" }
 			actions.merge(session)
 			assert.same({ "merge", "squash" }, values(choose_calls[1].choices))
+			helpers.wait_for(function()
+				return #confirms == 1
+			end)
 			assert.equals(1, #confirms)
 			assert.matches("squash", confirms[1].lines[2])
 			assert.equals(0, #writes)
@@ -275,6 +278,9 @@ describe("PR actions", function()
 			})
 			actions.merge(session)
 			assert.equals(0, #choose_calls)
+			helpers.wait_for(function()
+				return #confirms == 1
+			end)
 			assert.matches("rebase", confirms[1].lines[2])
 		end)
 
@@ -320,9 +326,100 @@ describe("PR actions", function()
 			})
 			next_choice = { "merge" }
 			actions.merge(session)
+			helpers.wait_for(function()
+				return #confirms == 1
+			end)
 			confirms[1].on_confirm()
 			assert.equals(0, refreshed)
 			assert.equals("not mergeable", notified[#notified].message)
+		end)
+
+		describe("in a stack", function()
+			local stack = require("prs.stack")
+			local async_calls, async_result
+
+			local function confirm_now()
+				next_choice = { "squash" }
+				actions.merge(session)
+				helpers.wait_for(function()
+					return #confirms == 1
+				end)
+			end
+
+			before_each(function()
+				async_calls, async_result = {}, { status = "merged" }
+				session.pr.head_oid = "abc123"
+				stub(stack, {
+					native = function(_, _, cb)
+						cb({ { number = 1, pull_requests = {
+							{ number = 5, state = "open" },
+							{ number = 6, state = "open" },
+							{ number = 7, state = "open" },
+							{ number = 8, state = "open" },
+						} } }, nil)
+					end,
+				})
+				stub(pr_api, {
+					merge_async = function(repo, number, method, sha, cb)
+						table.insert(async_calls, { repo = repo, number = number, method = method, sha = sha })
+						cb(async_result, nil)
+					end,
+				})
+			end)
+
+			it("names the downstack PRs in the confirm and merges async with sha and method", function()
+				confirm_now()
+				assert.matches("#5, #6", table.concat(confirms[1].lines, "\n"))
+				confirms[1].on_confirm()
+				assert.same({ { repo = "owner/repo", number = 7, method = "squash", sha = "abc123" } }, async_calls)
+				assert.same({}, writes)
+				assert.matches("also merges #5, #6", notified[1].message)
+				assert.equals(1, refreshed)
+			end)
+
+			it("says a queued merge is in the merge queue", function()
+				async_result = { status = "enqueued" }
+				confirm_now()
+				confirms[1].on_confirm()
+				assert.matches("merge queue", notified[#notified].message)
+			end)
+
+			it("reports GitHub's message when the merge failed, without refreshing", function()
+				async_result = { status = "failed", message = "checks are failing" }
+				confirm_now()
+				confirms[1].on_confirm()
+				assert.equals("checks are failing", notified[#notified].message)
+				assert.equals(0, refreshed)
+			end)
+
+			it("lists nothing for the bottom PR and keeps the GraphQL path", function()
+				session.number, session.pr.number = 5, 5
+				confirm_now()
+				assert.is_nil(table.concat(confirms[1].lines, "\n"):match("also merges"))
+				assert.is_nil(table.concat(confirms[1].lines, "\n"):match("Also merges"))
+				confirms[1].on_confirm()
+				assert.equals(0, #async_calls)
+				assert.equals(1, #writes)
+			end)
+
+			it("retries once with the async merge when GraphQL says the PR is in a stack", function()
+				stub(stack, {
+					native = function(_, _, cb)
+						cb({}, nil)
+					end,
+				})
+				stub(pr_api, {
+					merge = function(_, number, method, cb)
+						table.insert(writes, { kind = "merge", number = number, method = method })
+						cb(false, { category = "gh pr", message = "GraphQL: This pull request is part of a stack and must be merged using the asynchronous merge REST API (mergePullRequest)" })
+					end,
+				})
+				confirm_now()
+				confirms[1].on_confirm()
+				assert.equals(1, #writes)
+				assert.equals(1, #async_calls)
+				assert.equals(1, refreshed)
+			end)
 		end)
 	end)
 end)

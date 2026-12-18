@@ -484,6 +484,103 @@ function M.merge(repo, number, method, callback)
 	gh.run(pr_args(repo, number, { "merge", "--" .. method }), nil, gh.ok(callback))
 end
 
+---Waits between two reads of an async merge (ms): the last one repeats.
+M.POLL_MS = { 2000, 4000, 8000, 16000, 30000 }
+---An async merge still pending after this long (ms) is given up on: GitHub goes on without us.
+M.POLL_TIMEOUT_MS = 180000
+
+---@class PrsAsyncMerge
+---@field status 'merged'|'enqueued'|'failed'
+---@field message string?
+
+---@param repo string
+---@param number integer
+---@param uuid string?
+---@return string[] args of `gh api`, a read when `uuid` is given
+local function merge_async_args(repo, number, uuid)
+	local path = string.format("repos/%s/pulls/%d/merge-async", repo, number)
+	local args = { "api", "-H", "X-GitHub-Api-Version: " .. require("prs.stack").API_VERSION }
+	if uuid then
+		table.insert(args, path .. "/" .. uuid)
+	else
+		vim.list_extend(args, { "-X", "PUT", path, "--input", "-" })
+	end
+	return args
+end
+
+---Reads the result of an async merge until it is final, waiting longer each time.
+---@param callback fun(result: PrsAsyncMerge?, err: PrsError?)
+local function poll_async_merge(repo, number, uuid, callback)
+	local waited, step = 0, 0
+	local read
+	local function wait_then_read()
+		step = step + 1
+		local delay = M.POLL_MS[math.min(step, #M.POLL_MS)]
+		if waited + delay > M.POLL_TIMEOUT_MS then
+			callback(nil, {
+				category = "Merge",
+				message = string.format("still pending after %ds: check the PR on GitHub", waited / 1000),
+			})
+			return
+		end
+		waited = waited + delay
+		local timer = assert(vim.uv.new_timer())
+		timer:start(
+			delay,
+			0,
+			vim.schedule_wrap(function()
+				timer:stop()
+				timer:close()
+				read()
+			end)
+		)
+	end
+	function read()
+		gh.json(merge_async_args(repo, number, uuid), nil, function(data, err)
+			if err then
+				callback(nil, err)
+			elseif data and data.status == "pending" then
+				wait_then_read()
+			elseif data and (data.status == "merged" or data.status == "enqueued" or data.status == "failed") then
+				callback({ status = data.status, message = data.details and data.details.message }, nil)
+			else
+				callback(nil, { category = "Response Error", message = "unexpected answer to the merge request" })
+			end
+		end)
+	end
+	wait_then_read()
+end
+
+---Merges with GitHub's asynchronous API, the only one for a PR in a stack (it also merges the
+---open PRs below). Calls back once, when the merge is final.
+---@param method PrsMergeMethod
+---@param sha string? the head the caller saw: GitHub cancels the merge when the head moved
+---@param callback fun(result: PrsAsyncMerge?, err: PrsError?)
+function M.merge_async(repo, number, method, sha, callback)
+	local body = { merge_method = method, sha = sha }
+	gh.json(merge_async_args(repo, number), { stdin = vim.json.encode(body) }, function(data, err)
+		if err then
+			-- 409: a merge of this PR is already pending, its UUID is in the body.
+			local ok, held = pcall(vim.json.decode, err.stdout or "", { luanil = { object = true, array = true } })
+			local uuid = ok and type(held) == "table" and held.details and held.details.uuid
+			if err.message:find("HTTP 409", 1, true) and uuid then
+				poll_async_merge(repo, number, uuid, callback)
+			else
+				callback(nil, err)
+			end
+			return
+		end
+		local uuid = data and data.details and data.details.uuid
+		if data and data.status == "pending" and uuid then
+			poll_async_merge(repo, number, uuid, callback)
+		elseif data and (data.status == "merged" or data.status == "enqueued" or data.status == "failed") then
+			callback({ status = data.status, message = data.details and data.details.message }, nil)
+		else
+			callback(nil, { category = "Response Error", message = "unexpected answer to the merge request" })
+		end
+	end)
+end
+
 function M.close(repo, number, callback)
 	gh.run(pr_args(repo, number, { "close" }), nil, gh.ok(callback))
 end

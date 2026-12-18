@@ -9,6 +9,7 @@ local M = {}
 ---@field message string
 ---@field type string? GraphQL error type, e.g. `RATE_LIMIT`
 ---@field skipped boolean? never sent: the queue stopped on a rate limit
+---@field stdout string? what the command printed before it failed (the JSON body of an HTTP error)
 
 -- Replaced in specs to stub every gh/git call.
 M.system = vim.system
@@ -29,7 +30,7 @@ end
 ---@return PrsError? err
 local function handle(result, cmd)
 	if result.code ~= 0 then
-		return nil, { category = cmd[1] .. " " .. (cmd[2] or ""), message = error_message(result.stderr, result.stdout) }
+		return nil, { category = cmd[1] .. " " .. (cmd[2] or ""), message = error_message(result.stderr, result.stdout), stdout = result.stdout }
 	end
 	return result.stdout or "", nil
 end
