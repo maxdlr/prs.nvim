@@ -615,6 +615,10 @@ local function set_keymaps(session)
 		return ""
 	end, "Open the review thread's file / goto file", true)
 
+	map("n", "R", function()
+		M.refresh(session)
+	end, "Refresh the PR")
+
 	map("n", "]t", function()
 		jump_thread(session, 1)
 	end, "Next review thread")

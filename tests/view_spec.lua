@@ -250,6 +250,24 @@ describe("PR buffer", function()
 		assert.equals(before, vim.api.nvim_win_get_buf(asked_from))
 	end)
 
+	it("R fetches the PR again and says so", function()
+		local session = open()
+		local fetches = 0
+		local fetch = pr_api.fetch
+		pr_api.fetch = function(...)
+			fetches = fetches + 1
+			return fetch(...)
+		end
+		vim.api.nvim_set_current_buf(session.buf)
+		vim.api.nvim_feedkeys("R", "xt", false)
+		assert.is_true(helpers.wait_for(function()
+			return notified[#notified] and notified[#notified].message == string.format("#%d reloaded", current_pr.number)
+		end))
+		pr_api.fetch = fetch
+		assert.equals(1, fetches)
+		assert.equals("n", vim.api.nvim_get_mode().mode)
+	end)
+
 	describe("on a PR link", function()
 		local function on_link()
 			local session = open(helpers.pr({ body = "See https://github.com/owner/repo/pull/9 too" }))

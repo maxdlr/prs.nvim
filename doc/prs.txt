@@ -191,11 +191,18 @@ dashboard.stack    What is a stack of PRs: a PR is under another when its
 dashboard.seen      `false`: no dot on the PRs that changed since you last
                     previewed or opened them, and no file written. The
                     file is `stdpath("state")/prs/dashboard_seen.json`.
-dashboard.copy_format  What `yy`, visual `y` and "Copy the section as a
-                    list" copy, one PR a line: "url" (default),
+dashboard.copy_format  What `yy`, visual `y` and the "Links" choice of "Copy
+                    the section as a list" and "Copy the stack" copy, one
+                    PR a line: "url" (default),
                     "markdown" (`[title](url)`) or "title_url"
                     (`title -- url`). Another value is reported and "url"
                     is used.
+                    Those two actions first ask: "Links" (first, as above)
+                    or "Titles and links": the title (emoji shown, cut to
+                    40 cells with `…`), the URL on the next line, a blank
+                    line between two PRs. A preview under the menu shows
+                    what Enter copies; Esc copies nothing. Bind them with
+                    `dashboard.keys` (`copy_section`, `copy_stack`).
 dashboard.refresh   Minutes between two refreshes while a window shows the
                     dashboard (default 5). `0`: no timer.
 dashboard.focus_refresh
@@ -356,6 +363,8 @@ All buffer-local to the PR buffer:
 
   <CR>      Actions for what is under the cursor, then the PR's.
   ]t, [t    Next, previous review thread.
+  R         Refresh the PR from GitHub (also "Refresh" in the <CR> menu).
+            Unsaved edits are kept.
   gf        On a thread: open its file at its line. Elsewhere: the usual `gf`.
   go        Open the URL under the cursor.
   gb        Open the linked PR in a split to the right: on a PR URL, on

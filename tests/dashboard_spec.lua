@@ -111,6 +111,21 @@ local function press(keys)
 	vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
 end
 
+local function copied()
+	return vim.fn.getreg("+")
+end
+
+---Picks `label` in the open copy menu and confirms it.
+---@param label string
+local function confirm_copy(label)
+	local picker = assert(helpers.picker())
+	helpers.pick_item(picker, function(item)
+		return item.text
+	end, label)
+	helpers.picker_action(picker, "confirm")
+	vim.wait(100)
+end
+
 describe("dashboard", function()
 	local restores, deliver, fetches, preview_fetches, old_size, notified, seen_file
 
@@ -3414,6 +3429,7 @@ describe("dashboard", function()
 			vim.api.nvim_set_current_win(state().wins.waiting_review)
 			vim.api.nvim_win_set_cursor(0, { 3, 0 })
 			press("gK")
+			confirm_copy("Links")
 			assert.equals(
 				"https://github.com/acme/api/pull/41\nhttps://github.com/acme/api/pull/42\nhttps://github.com/acme/api/pull/43",
 				copied()
@@ -3456,10 +3472,178 @@ describe("dashboard", function()
 			dashboard._reset()
 			load_mine({ waiting(11), waiting(12) })
 			press("gS")
+			confirm_copy("Links")
 			assert.equals(
 				"[PR 11](https://github.com/acme/api/pull/11)\n[PR 12](https://github.com/acme/api/pull/12)",
 				copied()
 			)
+		end)
+	end)
+
+	describe("copy list choice", function()
+		after_each(helpers.close_pickers)
+
+		local function labels(picker)
+			return vim.tbl_map(function(item)
+				return item.text
+			end, picker:items())
+		end
+
+		local function setup_section(titles)
+			helpers.setup({ dashboard = { keys = { copy_section = "gS", copy_stack = "gK" } } })
+			dashboard._reset()
+			local prs = {}
+			for i, title in ipairs(titles) do
+				table.insert(prs, waiting(10 + i, { title = title }))
+			end
+			load_mine(prs)
+		end
+
+		it("offers Links first, then Titles and links, and copies links on Enter", function()
+			setup_section({ "one", "two" })
+			press("gS")
+			local picker = assert(helpers.picker())
+			assert.same({ "Links", "Titles and links" }, labels(picker))
+			assert.equals("Links", picker:current().text)
+			helpers.picker_action(picker, "confirm")
+			vim.wait(100)
+			assert.equals("https://github.com/acme/api/pull/11\nhttps://github.com/acme/api/pull/12", copied())
+		end)
+
+		it("copies title, URL and a blank line between PRs, none after the last", function()
+			setup_section({ "short", "x" .. string.rep("y", 60), ":sparkles: shiny", "  padded  " })
+			press("gS")
+			confirm_copy("Titles and links")
+			local cut = "x" .. string.rep("y", 38) .. "…"
+			assert.equals(40, vim.fn.strdisplaywidth(cut))
+			assert.equals(
+				table.concat({
+					"short\nhttps://github.com/acme/api/pull/11",
+					cut .. "\nhttps://github.com/acme/api/pull/12",
+					"✨ shiny\nhttps://github.com/acme/api/pull/13",
+					"padded\nhttps://github.com/acme/api/pull/14",
+				}, "\n\n"),
+				copied()
+			)
+		end)
+
+		it("counts display cells, not bytes, and leaves a 40-cell title alone", function()
+			assert.equals(string.rep("é", 40), dashboard.titled_text({ { title = string.rep("é", 40), url = "" } }):match("^[^\n]+"))
+			local wide = dashboard.titled_text({ { title = string.rep("世", 30), url = "" } }):match("^[^\n]+")
+			assert.is_true(vim.fn.strdisplaywidth(wide) <= 40)
+			assert.equals("…", wide:sub(-3))
+		end)
+
+		it("copies the stack as titles and links, bottom first", function()
+			helpers.setup({ dashboard = { keys = { copy_stack = "gK" } } })
+			dashboard._reset()
+			load_mine({
+				waiting(41, { head = "a", base = "main", title = "base" }),
+				waiting(42, { head = "b", base = "a", title = "top" }),
+			})
+			vim.api.nvim_set_current_win(state().wins.waiting_review)
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			press("gK")
+			confirm_copy("Titles and links")
+			assert.equals(
+				"base\nhttps://github.com/acme/api/pull/41\n\ntop\nhttps://github.com/acme/api/pull/42",
+				copied()
+			)
+		end)
+
+		local function preview_lines()
+			for _, win in ipairs(vim.api.nvim_list_wins()) do
+				local cfg = vim.api.nvim_win_get_config(win)
+				local buf = vim.api.nvim_win_get_buf(win)
+				if cfg.relative ~= "" and vim.bo[buf].filetype == "honcho_preview" then
+					return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+				end
+			end
+		end
+
+		it("previews what Enter copies, and follows the cursor", function()
+			setup_section({ "one", "two" })
+			press("gS")
+			local picker = assert(helpers.picker())
+			helpers.wait_for(function()
+				return preview_lines() ~= nil
+			end)
+			assert.same({
+				"https://github.com/acme/api/pull/11",
+				"https://github.com/acme/api/pull/12",
+			}, preview_lines())
+			helpers.pick_item(picker, function(item)
+				return item.text
+			end, "Titles and links")
+			helpers.wait_for(function()
+				return preview_lines()[1] == "one"
+			end)
+			assert.same({
+				"one",
+				"https://github.com/acme/api/pull/11",
+				"",
+				"two",
+				"https://github.com/acme/api/pull/12",
+			}, preview_lines())
+			picker:close()
+		end)
+
+		it("cuts a long preview and counts what is left", function()
+			local titles = {}
+			for i = 1, 30 do
+				titles[i] = "t" .. i
+			end
+			setup_section(titles)
+			press("gS")
+			assert(helpers.picker())
+			helpers.wait_for(function()
+				return preview_lines() ~= nil
+			end)
+			local lines = preview_lines()
+			assert.is_true(#lines <= 12)
+			assert.equals(string.format("+%d more", 30 - (#lines - 1)), lines[#lines])
+		end)
+
+		it("closes the preview on Esc and on confirm", function()
+			setup_section({ "one" })
+			press("gS")
+			local picker = assert(helpers.picker())
+			helpers.wait_for(function()
+				return preview_lines() ~= nil
+			end)
+			picker:close()
+			helpers.wait_for(function()
+				return preview_lines() == nil and vim.api.nvim_get_current_win() == state().wins.waiting_review
+			end)
+			press("gS")
+			confirm_copy("Links")
+			assert.is_nil(preview_lines())
+		end)
+
+		it("copies nothing on Esc and gives the exact focus back", function()
+			setup_section({ "one", "two" })
+			vim.fn.setreg("+", "before")
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			local win = vim.api.nvim_get_current_win()
+			press("gS")
+			local picker = assert(helpers.picker())
+			picker:close()
+			vim.wait(100)
+			assert.equals("before", copied())
+			assert.equals(win, vim.api.nvim_get_current_win())
+			assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(win))
+			assert.equals("n", vim.api.nvim_get_mode().mode)
+		end)
+
+		it("gives the exact focus back after a confirm", function()
+			setup_section({ "one", "two" })
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			local win = vim.api.nvim_get_current_win()
+			press("gS")
+			confirm_copy("Titles and links")
+			assert.equals(win, vim.api.nvim_get_current_win())
+			assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(win))
+			assert.equals("n", vim.api.nvim_get_mode().mode)
 		end)
 	end)
 

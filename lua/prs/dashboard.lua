@@ -1585,15 +1585,61 @@ function M.copy_text(prs, format)
 	return table.concat(lines, "\n")
 end
 
+M.TITLE_CELLS = 40
+
+---The title of a PR cut to `TITLE_CELLS` display cells, the `…` counted inside.
+---@param title string
+---@return string
+local function short_title(title)
+	return fit(vim.trim(emoji.replace(title)), M.TITLE_CELLS)
+end
+
+---Title then URL for each PR, a blank line between two PRs.
 ---@param prs PrsInboxPr[]
-local function copy(prs)
+---@return string
+function M.titled_text(prs)
+	local blocks = vim.tbl_map(function(pr)
+		return short_title(pr.title) .. "\n" .. pr.url
+	end, prs)
+	return table.concat(blocks, "\n\n")
+end
+
+---@param prs PrsInboxPr[]
+---@param text string?  default: `copy_text(prs)`
+local function copy(prs, text)
 	if #prs == 0 then
 		return
 	end
-	local text = M.copy_text(prs)
+	text = text or M.copy_text(prs)
 	vim.fn.setreg("+", text)
 	vim.fn.setreg('"', text)
 	notify.notify("Copied", #prs == 1 and text or string.format("%d PRs", #prs), vim.log.levels.INFO)
+end
+
+---Asks for the shape of the list, then copies it. Esc copies nothing.
+---@param prs PrsInboxPr[]
+local function copy_list(prs)
+	if #prs == 0 then
+		return
+	end
+	local choices = {
+		{ value = "links", label = "Links", desc = "one URL a line" },
+		{ value = "titles", label = "Titles and links", desc = "title, URL, blank line" },
+	}
+	local opts = {
+		border_color = config.options.menu.border_color,
+		preview = function(row)
+			local text = row.choice.value == "titles" and M.titled_text(prs) or M.copy_text(prs, "url")
+			return vim.split(text, "\n", { plain = true })
+		end,
+	}
+	honcho.choose("Copy " .. #prs .. " PRs", choices, opts, function(chosen)
+		if chosen[1] == "titles" then
+			copy(prs, M.titled_text(prs))
+		elseif chosen[1] == "links" then
+			copy(prs)
+		end
+	end)
 end
 
 ---Leaves the section as it is and draws it again from the folds.
@@ -1870,7 +1916,7 @@ M.ACTIONS = {
 			return string.format("%d PRs, bottom first", #M.stack_of(pr))
 		end,
 		run = function(pr)
-			copy(M.stack_of(pr))
+			copy_list(M.stack_of(pr))
 		end,
 	},
 	copy_section = {
@@ -1885,7 +1931,7 @@ M.ACTIONS = {
 					table.insert(prs, entry.pr)
 				end
 			end
-			copy(prs)
+			copy_list(prs)
 		end,
 	},
 	checkout = {
